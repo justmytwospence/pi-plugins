@@ -89,9 +89,9 @@ test("numeric-aware newest and OpenAI generation siblings, premium newest regist
 });
 
 test("Google/Muse offer only registered stable route candidates, premium only when registered", () => {
-  const google = registry("google", ["gemini-3.8-flash-lite", "gemini-3.8-flash", "gemini-4-argon", "antigravity-gemini-3.8-flash", "antigravity-gemini-4-argon", "antigravity-claude-sonnet-5-5", "antigravity-claude-opus-5-5", "gemini-4-argon-preview"]);
-  expect(providerTiers("google/gemini-4-argon", {}, {}, google)).toEqual({ fast: "google/gemini-3.8-flash-lite", balanced: "google/gemini-3.8-flash", strong: "google/gemini-4-argon" });
-  expect(providerTiers("google/antigravity-gemini-4-argon", {}, {}, google)).toEqual({ fast: "google/antigravity-gemini-3.8-flash", balanced: "google/antigravity-gemini-3.8-flash", strong: "google/antigravity-gemini-4-argon" });
+  const google = registry("google", ["gemini-3.8-flash-lite", "gemini-3.8-flash", "gemini-4-neon", "gemini-4-argon", "antigravity-gemini-3.8-flash", "antigravity-gemini-4-neon", "antigravity-gemini-4-argon", "antigravity-claude-sonnet-5-5", "antigravity-claude-opus-5-5", "gemini-4-neon-preview"]);
+  expect(providerTiers("google/gemini-4-neon", {}, {}, google)).toEqual({ fast: "google/gemini-3.8-flash-lite", balanced: "google/gemini-3.8-flash", strong: "google/gemini-4-neon" });
+  expect(providerTiers("google/antigravity-gemini-4-neon", {}, {}, google)).toEqual({ fast: "google/antigravity-gemini-3.8-flash", balanced: "google/antigravity-gemini-3.8-flash", strong: "google/antigravity-gemini-4-neon" });
   const gemini4 = registry("google", ["gemini-3.8-flash-lite", "gemini-3.8-flash", "gemini-4-hydrogen", "gemini-4-argon", "gemini-4-neon", "gemini-4-carbon", "antigravity-gemini-3.8-flash", "antigravity-gemini-4-hydrogen", "antigravity-gemini-4-argon", "antigravity-gemini-4-neon", "antigravity-gemini-4-carbon"]);
   expect(providerTiers("google/gemini-4-carbon", {}, {}, gemini4)).toEqual({ fast: "google/gemini-3.8-flash-lite", balanced: "google/gemini-4-hydrogen", strong: "google/gemini-4-neon", premium: "google/gemini-4-carbon" });
   expect(providerTiers("google/antigravity-gemini-4-neon", {}, {}, gemini4)).toEqual({ fast: "google/antigravity-gemini-4-hydrogen", balanced: "google/antigravity-gemini-4-hydrogen", strong: "google/antigravity-gemini-4-neon", premium: "google/antigravity-gemini-4-carbon" });

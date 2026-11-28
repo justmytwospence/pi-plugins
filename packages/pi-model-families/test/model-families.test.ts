@@ -4,7 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   BUILTIN_ROUTES, type ModelInfo, parentRoute, compareGeneration, confirmFamily, derivePairs, describeTable, familyOf, familyTable,
-  ignoreFamily, loadFamilyTable, markSeen, modelFamiliesPath, parseId, readFamiliesFile, routeOf, tierModels, writeFamiliesFile,
+  ignoreFamily, isIgnoredModel, loadFamilyTable, markSeen, modelFamiliesPath, parseId, readFamiliesFile, routeOf, tierModels, writeFamiliesFile,
 } from "../src/model-families.ts";
 
 const m = (provider: string, id: string, input = 0, output = 0): ModelInfo => ({ provider, id, cost: { input, output } });
@@ -20,7 +20,7 @@ const anthropic = [
   m("anthropic", "claude-fable-5-2", 10, 50), m("anthropic", "claude-opus-5-5", 4, 20), m("anthropic", "claude-sonnet-5-5", 2, 10),
   m("anthropic", "claude-haiku-5-5", 0.1, 0.5), m("anthropic", "claude-sonnet-4-5-20250929", 3, 15), m("anthropic", "claude-opus-4-8", 4, 20),
 ];
-const openai = ["gpt-5-mini", "gpt-5.6-cyber", "gpt-6-astra", "gpt-6-luna", "gpt-6-sol", "gpt-6.1-sol", "gpt-6.1-terra"].map((id) => m("openai", id, 1, 5));
+const openai = ["gpt-5-mini", "gpt-5.6-cyber", "gpt-6-cyber-pro", "gpt-6-healthcare", "gpt-6-astra", "gpt-6-luna", "gpt-6-sol", "gpt-6.1-sol", "gpt-6.1-terra"].map((id) => m("openai", id, 1, 5));
 const catalog = [...google, ...anthropic, ...openai];
 const route = (id: string) => BUILTIN_ROUTES.find((r) => r.id === id)!;
 let dir: string;
@@ -61,21 +61,34 @@ describe("discovery", () => {
   it("prices Antigravity families through their API twin and places them like the nearest cheaper family", () => {
     expect(familyTable(catalog).routes.find((r) => r.id === "google/antigravity-gemini")!.families.find((f) => f.id === "hydrogen")!.price).toBe(9);
     const ag = route("google/antigravity-gemini");
-    const unaware = { ...ag, pairs: undefined, families: ag.families.filter((f) => !["hydrogen", "neon", "carbon"].includes(f.id)) };
+    const unaware = { ...ag, pairs: undefined, families: ag.families.filter((f) => !["hydrogen", "carbon"].includes(f.id)) };
     const table = familyTable(catalog, { version: 1 }, undefined, [unaware, route("google/gemini")]);
     expect(table.discoveries.map((d) => [d.family, d.tiers, d.basis])).toEqual([
-      ["carbon", ["strong"], "priced like Argon"],
+      ["carbon", ["fast", "balanced"], "priced like Flash"],
       ["hydrogen", ["fast", "balanced"], "priced like Flash"],
-      ["neon", ["strong"], "priced like Argon"],
     ]);
     const placed = table.routes[0]!.families.map((f) => `${f.id}:${f.source}`);
-    expect(placed).toEqual(["carbon:provisional", "neon:provisional", "argon:builtin", "pro:builtin", "hydrogen:provisional", "flash:builtin"]);
+    expect(placed).toEqual(["neon:builtin", "pro:builtin", "carbon:provisional", "hydrogen:provisional", "flash:builtin"]);
   });
   it("skips families below the route's newest generation and ignored families", () => {
-    const withCyber = familyTable([...catalog, m("openai", "gpt-6.1-newname", 3, 9), m("openai", "gpt-5.6-cyber", 1, 5)]);
-    expect(withCyber.discoveries.map((d) => d.family)).toEqual(["newname"]);
+    const withIgnored = familyTable([
+      ...catalog,
+      m("openai", "gpt-6.1-newname", 3, 9),
+      m("openai", "gpt-6.1-cyber", 3, 9),
+      m("openai", "gpt-6.1-healthcare", 3, 9),
+      m("openai", "gpt-5.6-legacy", 1, 5),
+    ]);
+    expect(withIgnored.discoveries.map((d) => d.family)).toEqual(["newname"]);
+    expect(isIgnoredModel(withIgnored, "openai", "gpt-6.1-cyber")).toBe(true);
+    expect(isIgnoredModel(withIgnored, "openai-codex", "gpt-6-cyber-pro")).toBe(true);
+    expect(isIgnoredModel(withIgnored, "openai-codex", "gpt-6-healthcare")).toBe(true);
+    expect(isIgnoredModel(withIgnored, "google", "antigravity-gemini-4-argon")).toBe(true);
+    expect(isIgnoredModel(withIgnored, "google", "gemini-4-argon")).toBe(true);
+    expect(isIgnoredModel(withIgnored, "openai", "gpt-6.1-sol")).toBe(false);
+    expect(isIgnoredModel(withIgnored, "google", "antigravity-gemini-4-neon")).toBe(false);
     const ignored = familyTable([...catalog, m("openai", "gpt-6.1-newname", 3, 9)], { version: 1, routes: { openai: { ignore: ["newname"] } } });
     expect(ignored.discoveries).toEqual([]);
+    expect(isIgnoredModel(ignored, "openai", "gpt-6.1-newname")).toBe(true);
   });
   it("never puts a discovery in premium, even above every ranked price", () => {
     const table = familyTable([...catalog, m("openai", "gpt-6.2-giga", 50, 200)]);
@@ -104,14 +117,14 @@ describe("discovery", () => {
 describe("tiers and pairs", () => {
   const table = familyTable(catalog);
   it("orders tier models by family preference then generation", () => {
-    expect(tierModels(table, "google/antigravity-gemini-4-argon", google, "balanced")).toEqual([
+    expect(tierModels(table, "google/antigravity-gemini-4-neon", google, "balanced")).toEqual([
       "google/antigravity-gemini-4-hydrogen", "google/antigravity-gemini-3.8-flash",
     ]);
-    expect(tierModels(table, "google/antigravity-gemini-4-argon", google, "strong")).toEqual([
-      "google/antigravity-gemini-4-neon", "google/antigravity-gemini-4-argon",
+    expect(tierModels(table, "google/antigravity-gemini-4-neon", google, "strong")).toEqual([
+      "google/antigravity-gemini-4-neon",
     ]);
-    expect(tierModels(table, "google/antigravity-gemini-4-argon", google, "premium")).toEqual(["google/antigravity-gemini-4-carbon"]);
-    expect(tierModels(table, "google/gemini-4-argon", google, "fast")).toEqual(["google/gemini-3.5-flash-lite"]);
+    expect(tierModels(table, "google/antigravity-gemini-4-neon", google, "premium")).toEqual(["google/antigravity-gemini-4-carbon"]);
+    expect(tierModels(table, "google/gemini-4-neon", google, "fast")).toEqual(["google/gemini-3.5-flash-lite"]);
     expect(tierModels(table, "google/antigravity-claude-opus-5-5", google, "fast")).toEqual(["google/antigravity-claude-sonnet-5-5"]);
     expect(tierModels(table, "anthropic/claude-opus-5-5", anthropic, "balanced")).toEqual(["anthropic/claude-sonnet-5-5"]);
     expect(tierModels(table, "lmstudio/qwen", anthropic, "fast")).toEqual([]);

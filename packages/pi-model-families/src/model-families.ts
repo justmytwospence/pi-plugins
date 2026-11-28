@@ -112,6 +112,7 @@ export const BUILTIN_ROUTES: readonly RouteDef[] = [
       { id: "terra", tiers: ["balanced"] },
       { id: "luna", tiers: ["fast"] },
     ],
+    ignore: ["cyber", "healthcare"],
   },
   {
     id: "google/antigravity-claude",
@@ -141,11 +142,11 @@ export const BUILTIN_ROUTES: readonly RouteDef[] = [
     families: [
       { id: "carbon", tiers: ["premium"] },
       { id: "neon", tiers: ["strong"] },
-      { id: "argon", tiers: ["strong"] },
       { id: "pro", tiers: ["strong"] },
       { id: "hydrogen", tiers: ["fast", "balanced"] },
       { id: "flash", tiers: ["fast", "balanced"] },
     ],
+    ignore: ["argon"],
   },
   {
     id: "google/gemini",
@@ -159,12 +160,12 @@ export const BUILTIN_ROUTES: readonly RouteDef[] = [
     families: [
       { id: "carbon", tiers: ["premium"] },
       { id: "neon", tiers: ["strong"] },
-      { id: "argon", tiers: ["strong"] },
       { id: "pro", tiers: ["strong"] },
       { id: "hydrogen", tiers: ["balanced"] },
       { id: "flash", tiers: ["balanced"] },
       { id: "flash-lite", tiers: ["fast"] },
     ],
+    ignore: ["argon"],
   },
   {
     id: "muse-code",
@@ -494,6 +495,21 @@ export function familyOf(
   const parsed = route && parseId(route, id);
   const family = parsed && route.families.find((candidate) => candidate.id === parsed.family);
   return route && parsed && family ? { route, family, generation: parsed.generation } : undefined;
+}
+
+/** Whether a model belongs to an ignored family on its route (including variants such as `gpt-6-cyber-pro`). */
+export function isIgnoredModel(table: FamilyTable, provider: string, id: string): boolean {
+  const route = routeOf(table.routes, provider, id);
+  if (!route?.ignore?.length) return false;
+  const parsed = parseId(route, id);
+  if (parsed) return route.ignore.includes(parsed.family);
+  const tokens = id.slice(route.prefix.length).toLowerCase().split(/[-_/]/).filter(Boolean);
+  return route.ignore.some((ignored) => {
+    const parts = ignored.toLowerCase().split("-").filter(Boolean);
+    return (
+      parts.length > 0 && tokens.some((_, index) => parts.every((part, offset) => tokens[index + offset] === part))
+    );
+  });
 }
 
 /**

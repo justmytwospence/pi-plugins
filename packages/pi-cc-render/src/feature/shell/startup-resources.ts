@@ -24,6 +24,7 @@ import { renderContextTreemap } from "./startup-treemap.ts";
 import { attachStartupHost, disposeStartupHost } from "./startup-state.ts";
 import { queryWaterfall, type WaterfallRung, type WaterfallSnapshot } from "../../waterfall-contract.ts";
 import { querySystem1State, type System1Status } from "../../system1-contract.ts";
+import { isIgnoredModel, loadFamilyTable, MODEL_FAMILIES_CHANGED } from "../../model-families.ts";
 import { createInteractiveSection, createSplashActionController } from "./startup-interactions.ts";
 export { GLYPHS } from "./startup-style.ts";
 
@@ -1268,13 +1269,15 @@ export function buildModelsSection(
 	}
 	// Assessed rungs carry state; until the first assessment, the waterfall's fixed order still
 	// decides which providers belong and where they go.
+	const families = loadFamilyTable(available);
 	const rungs = waterfall?.rungs ?? [];
 	const ladder: Array<{ provider: string }> = rungs.length ? rungs : waterfall?.order ?? [];
 	const rungOf = (provider: string) => ladder.findIndex((rung) => vendorOf(rung.provider) === vendorOf(provider));
 	for (const [provider, list] of availableProviders) {
 		if (ladder.length && rungOf(provider) < 0) continue;
-		const current = currentGeneration(list.map((model) => model.id));
-		const rest = list.filter((model) => current.has(model.id) && !favoriteKeys.has(key(model)));
+		const visible = list.filter((model) => !isIgnoredModel(families, model.provider, model.id));
+		const current = currentGeneration(visible.map((model) => model.id));
+		const rest = visible.filter((model) => current.has(model.id) && !favoriteKeys.has(key(model)));
 		for (const model of rest.sort((a, b) => compareNames(a.id, b.id) || priority(a) - priority(b))) add(model);
 	}
 	if (current && byKey.has(key(current))) add(byKey.get(key(current))!);
@@ -1642,7 +1645,12 @@ export function replaceSections(mode: any, options: unknown, pi?: ExtensionAPI):
 }
 
 export function installStartupResources(pi?: ExtensionAPI): void {
-	pi?.on("session_shutdown", disposeStartupResources);
+	const unsubscribeFamilies = pi?.events?.on?.(MODEL_FAMILIES_CHANGED, refreshStartupHosts);
+	const stopAll = () => {
+		unsubscribeFamilies?.();
+		disposeStartupResources();
+	};
+	pi?.on("session_shutdown", stopAll);
 	pi?.on("model_select", refreshStartupHosts);
 	pi?.on("session_tree", refreshStartupHosts);
 	pi?.on("session_compact", refreshStartupHosts);
@@ -1660,7 +1668,7 @@ export function installStartupResources(pi?: ExtensionAPI): void {
 			: prototype.showLoadedResources;
 	const patch: StartupResourcesPatch = {
 		active: true,
-		stop: disposeStartupResources,
+		stop: stopAll,
 		original,
 		installed: function (this: any, ...args: any[]) {
 			const result = original.apply(this, args);

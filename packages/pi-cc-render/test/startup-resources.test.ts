@@ -1379,6 +1379,33 @@ describe("waterfall-ordered models", () => {
 		expect(pinned.groups[0]!.prefixes![0]).toBeDefined();
 		expect(pinned.groups[0]!.marks![1]).toBeDefined();
 	});
+
+	test("omits ignored model families (cyber, healthcare, argon) from the splash unless favorited or current", async () => {
+		const { buildModelsSection } = await import("../src/feature/shell/startup-resources.ts");
+		const models = [
+			{ provider: "openai-codex", id: "gpt-6-astra", contextWindow: 272_000 },
+			{ provider: "openai-codex", id: "gpt-6-luna", contextWindow: 272_000 },
+			{ provider: "openai-codex", id: "gpt-6-cyber-pro", contextWindow: 272_000 },
+			{ provider: "openai-codex", id: "gpt-6-healthcare", contextWindow: 272_000 },
+			{ provider: "openai-codex", id: "gpt-6.1-sol", contextWindow: 272_000 },
+			{ provider: "openai-codex", id: "gpt-6.1-terra", contextWindow: 272_000 },
+			{ provider: "google", id: "antigravity-gemini-4-carbon", contextWindow: 1_000_000 },
+			{ provider: "google", id: "antigravity-gemini-4-neon", contextWindow: 1_000_000 },
+			{ provider: "google", id: "antigravity-gemini-4-argon", contextWindow: 1_000_000 },
+			{ provider: "google", id: "antigravity-gemini-4-hydrogen", contextWindow: 1_000_000 },
+		];
+		const rungs = [
+			{ provider: "openai", model: "gpt-6.1-sol", state: "available" as const },
+			{ provider: "google", model: "antigravity-gemini-4-neon", state: "available" as const },
+		];
+		const section = buildModelsSection(models, [], undefined, { rungs })!;
+		expect(section.groups.map((group) => [group.label, group.items])).toEqual([
+			["1 openai", ["gpt-6-astra", "gpt-6-luna", "gpt-6.1-sol", "gpt-6.1-terra"]],
+			["2 google", ["gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-neon"]],
+		]);
+		const withCurrent = buildModelsSection(models, [], { provider: "google", id: "antigravity-gemini-4-argon" }, { rungs })!;
+		expect(withCurrent.groups[1]!.items).toContain("gemini-4-argon");
+	});
 });
 
 describe("/splash", () => {
