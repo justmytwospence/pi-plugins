@@ -66,12 +66,14 @@ export function implementersFor(
     const candidates =
       step === 1 && override
         ? ranked.filter((family) => family.id === override)
-        : ranked.filter((family) => family.tiers.includes(tier) && !used.has(family.id));
+        : ranked.filter((family) => family.tiers.includes(tier));
     for (const family of candidates) {
       const found = bestFamily(available, session.provider, family.id, own.route.id);
       if (!found || (found.provider === session.provider && found.modelId === session.modelId)) continue;
-      out.push(found);
-      used.add(family.id);
+      if (!used.has(family.id)) {
+        out.push(found);
+        used.add(family.id);
+      }
       break;
     }
   }

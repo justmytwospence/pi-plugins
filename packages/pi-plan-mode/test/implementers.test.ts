@@ -111,6 +111,19 @@ test("Carbon stays on its Antigravity lane", () => {
     ),
     [],
   );
+  // Hydrogen fills both balanced and fast on Antigravity Gemini: Neon offers Hydrogen once and does not fall through to older Flash.
+  assert.deepEqual(
+    ids(
+      "google/antigravity-gemini-4-neon",
+      catalog(
+        "google/antigravity-gemini-4-carbon",
+        "google/antigravity-gemini-4-neon",
+        "google/antigravity-gemini-4-hydrogen",
+        "google/antigravity-gemini-3.8-flash",
+      ),
+    ),
+    ["google/antigravity-gemini-4-hydrogen"],
+  );
 });
 
 test("a route's pairs override picks the one-tier-down worker", () => {
