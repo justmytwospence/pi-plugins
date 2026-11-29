@@ -22,8 +22,9 @@ import type {
   UINode,
 } from "./contract.ts";
 
-/** What the adapter uses of its context; `setContribution` is missing on the oldest hosts. */
-export type AdapterContext = Pick<HostContext, "state" | "features"> & Partial<Pick<HostContext, "setContribution">>;
+/** What the adapter uses of its context; `setContribution` and `runCommand` are missing on older hosts. */
+export type AdapterContext = Pick<HostContext, "state" | "features"> &
+  Partial<Pick<HostContext, "setContribution" | "runCommand">>;
 export type Claim = Omit<HostClaim, "toPiResponse"> & {
   toPiResponse(resp: InteractionResponse): { value: string } | { cancelled: true };
 };
@@ -228,7 +229,18 @@ export function modesOf(statuses: Partial<Record<StatusName, string>>): Modes {
 const MODE_TRACKER = "mode";
 const MODE_BADGE = "mode-badge";
 
-/** Contract v2: the Mode tracker and, away from work and auto approvals, a badge. */
+const WORKFLOW_ACTIONS = ["work", "chat", "plan"] as const;
+const APPROVAL_ACTIONS = ["auto", "yolo"] as const;
+
+const MODE_COMMANDS: Record<string, string> = {
+  "workflow:work": "/mode work",
+  "workflow:chat": "/mode chat",
+  "workflow:plan": "/mode plan",
+  "approvals:auto": "/approvals auto",
+  "approvals:yolo": "/approvals yolo",
+};
+
+/** Contract v2: the Mode tracker (with interactive controls on `adapter.commands.v1`) and a badge when off defaults. */
 export function renderModes(ctx: AdapterContext): void {
   if (!ctx.setContribution || !supports(ctx, "adapter.trackers.v1")) return;
   const m = modesOf(ctx.state.get<Partial<Record<StatusName, string>>>("status") ?? {});
@@ -239,15 +251,49 @@ export function renderModes(ctx: AdapterContext): void {
     ...(m.prompts ? [{ label: "Permission prompts", value: m.prompts }] : []),
     ...(m.gate ? [{ label: "Gate", value: m.gate }] : []),
   ];
+  const extraFacts = [
+    ...(m.prompts ? [{ label: "Permission prompts", value: m.prompts }] : []),
+    ...(m.gate ? [{ label: "Gate", value: m.gate }] : []),
+  ];
+  const interactive = supports(ctx, "adapter.commands.v1") && typeof ctx.runCommand === "function";
+  const node: UINode = interactive
+    ? {
+        t: "section",
+        children: [
+          {
+            t: "actions",
+            label: "Workflow",
+            layout: "segmented",
+            actions: WORKFLOW_ACTIONS.map((w) => ({
+              id: `workflow:${w}`,
+              label: w[0]!.toUpperCase() + w.slice(1),
+              active: m.workflow === w,
+            })),
+          },
+          {
+            t: "actions",
+            label: "Approvals",
+            layout: "segmented",
+            actions: APPROVAL_ACTIONS.map((a) => ({
+              id: `approvals:${a}`,
+              label: a[0]!.toUpperCase() + a.slice(1),
+              ...(a === "yolo" ? { tone: "danger" as const } : {}),
+              active: m.approvals === a,
+            })),
+          },
+          ...(extraFacts.length > 0 ? [{ t: "facts" as const, items: extraFacts }] : []),
+        ],
+      }
+    : supports(ctx, "ui.nodes.v2")
+      ? { t: "facts", items: facts }
+      : { t: "table", columns: ["Mode", "Value"], rows: facts.map((f) => [f.label, f.value]) };
   ctx.setContribution(
     MODE_TRACKER,
     summary
       ? {
           placement: "composer.tracker",
           title: "Mode",
-          node: supports(ctx, "ui.nodes.v2")
-            ? { t: "facts", items: facts }
-            : { t: "table", columns: ["Mode", "Value"], rows: facts.map((f) => [f.label, f.value]) },
+          node,
           mobileFallback: facts.map((f) => `${f.label}: ${f.value}`).join("\n"),
           tracker: {
             count: summary.slice(0, 24),
@@ -299,5 +345,11 @@ export default {
     ctx.state.set("status", statuses);
     renderModes(ctx);
     return true;
+  },
+
+  onAction(actionId: string, _payload: unknown, ctx: AdapterContext): void {
+    const cmd = MODE_COMMANDS[actionId];
+    if (!cmd || typeof ctx.runCommand !== "function") return;
+    ctx.runCommand(cmd);
   },
 };

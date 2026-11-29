@@ -342,5 +342,25 @@ describe("contract v2", () => {
     adapter.onRestore(ctx);
     expect(contributions.size).toBe(0);
   });
+
+  it("renders segmented workflow and approval controls on adapter.commands.v1 and dispatches commands", () => {
+    const commands: string[] = [];
+    const { ctx, contributions } = makeCtx(["adapter.trackers.v1", "ui.nodes.v2", "adapter.commands.v1"]);
+    const interactiveCtx = { ...ctx, runCommand: (cmd: string) => commands.push(cmd) };
+    expect(adapter.onStatus("workflow-mode", workflowStatus("work", undefined), interactiveCtx)).toBe(true);
+    expect(adapter.onStatus("permission-mode", modeStatus("bypassPermissions", undefined), interactiveCtx)).toBe(true);
+    const mode = contributions.get("mode") as any;
+    expect(mode.node).toMatchObject({
+      t: "section",
+      children: [
+        { t: "actions", label: "Workflow", layout: "segmented" },
+        { t: "actions", label: "Approvals", layout: "segmented" },
+      ],
+    });
+    adapter.onAction("workflow:plan", undefined, interactiveCtx);
+    adapter.onAction("approvals:auto", undefined, interactiveCtx);
+    adapter.onAction("unknown", undefined, interactiveCtx);
+    expect(commands).toEqual(["/mode plan", "/approvals auto"]);
+  });
 });
 

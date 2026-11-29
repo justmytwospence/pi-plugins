@@ -415,11 +415,11 @@ test("unlimited offers retain the full text even when rendered output is clipped
   expect(s.ctx.ui.editorText).toBe(text);
 });
 
-test.each(["disabled", "config-disabled", "rpc", "print", "no-ui", "unattached", "focus", "embedded", "autocomplete", "vim-autocomplete", "external"])("concrete blocker protects the editor and ownership (%s)", async mode => {
+test.each(["disabled", "config-disabled", "rpc-no-ui", "print", "no-ui", "unattached", "focus", "embedded", "autocomplete", "vim-autocomplete", "external"])("concrete blocker protects the editor and ownership (%s)", async mode => {
   const s = await setup({
     enabled: mode === "config-disabled" ? false : undefined,
     attach: mode !== "unattached",
-    context: mode === "rpc" || mode === "print" ? { mode } : mode === "no-ui" ? { hasUI: false } : {},
+    context: mode === "rpc-no-ui" ? { mode: "rpc", hasUI: false } : mode === "print" ? { mode } : mode === "no-ui" ? { hasUI: false } : {},
   });
   if (mode === "disabled") await s.h.commands.get("next-prompt").handler("off", s.ctx);
   if (mode === "focus") s.ctx.ui.focus({});
@@ -429,7 +429,7 @@ test.each(["disabled", "config-disabled", "rpc", "print", "no-ui", "unattached",
   if (mode === "external") s.h.pi.events.emit("prompt:offer", { source: "other", text: "external owner text" });
   const result = await s.execute();
   const reason = mode.includes("disabled") ? "disabled"
-    : ["rpc", "print", "no-ui", "unattached"].includes(mode) ? "UI"
+    : ["rpc-no-ui", "print", "no-ui", "unattached"].includes(mode) ? "UI"
     : mode === "external" ? "another extension" : "focused";
   expectBlocked(result, reason);
   expect(s.ctx.ui.editorWrites).toEqual([]);
@@ -437,6 +437,13 @@ test.each(["disabled", "config-disabled", "rpc", "print", "no-ui", "unattached",
     expect(s.ctx.ui.press(TAB)).toBe(true);
     expect(s.ctx.ui.editorText).toBe("external owner text");
   } else expect(s.ctx.ui.widgets.size).toBe(0);
+  expectNoSubmission(s);
+});
+
+test("RPC with hasUI displays offer_prompt on portable surface and publishes entry", async () => {
+  const s = await setup({ context: { mode: "rpc", hasUI: true } });
+  const result = await s.execute("/reload");
+  expect(result.details).toMatchObject({ status: "displayed", kind: "prompt", text: "/reload", surface: "portable" });
   expectNoSubmission(s);
 });
 

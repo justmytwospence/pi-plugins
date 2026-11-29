@@ -5,10 +5,10 @@
     "entrypoints": ["src/index.ts"],
     "extension": "@justmytwospence/pi-next-prompt",
     "versionRange": ">=0.1.0 <1.0.0",
-    "testedVersions": ["0.1.112"]
+    "testedVersions": ["0.1.118"]
   },
   "protocolVersion": 1,
   "server": "adapter.ts",
   "webRenderer": null,
-  "capabilities": ["toolCards"]
+  "capabilities": ["toolCards", "panels", "state"]
 }

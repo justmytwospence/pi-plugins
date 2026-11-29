@@ -71,17 +71,17 @@ test('tree navigation invalidates a late classifier response and its status', as
   expect(ctx.ui.notes.at(-1).message).toContain('none yet');
 });
 
-test('RPC hasUI is not terminal UI', async () => {
+test('RPC hasUI runs in portable UI mode without terminal listeners', async () => {
   const h = harness(); nextPrompt(h.pi);
   const ctx = h.ctx({ mode: 'rpc', hasUI: true });
   await h.emit('session_start', {}, ctx);
   const options = { sections: {} };
   await h.emit('before_agent_start', { prompt: 'x', systemPromptOptions: options }, ctx);
-  expect(options.sections).toEqual({});
+  expect(options.sections).toHaveProperty('next_prompt');
   expect(ctx.ui.inputHandlers).toHaveLength(0);
   await h.commands.get('next-prompt').handler('status', ctx);
-  expect(ctx.ui.notes.at(-1).message).toContain('instruction not injected (not terminal UI (rpc))');
-  expect(ctx.ui.notes.at(-1).message).toContain('UI: not terminal UI (rpc)');
+  expect(ctx.ui.notes.at(-1).message).toContain('instruction injected');
+  expect(ctx.ui.notes.at(-1).message).toContain('UI: RPC UI (portable)');
 });
 
 test('status reports unavailable focus inspection distinctly from model omission', async () => {

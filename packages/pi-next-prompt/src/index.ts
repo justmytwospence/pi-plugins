@@ -28,6 +28,7 @@ export const DEFAULT_CONFIG: NextPromptConfig = {
 };
 
 export const SECTION = "next_prompt";
+export const OFFER_ENTRY = "next-prompt:offer";
 const WIDGET_KEY = "next-prompt";
 const PROBE_KEY = "next-prompt-probe";
 /** The editor's software cursor on an empty line: a reverse-video space. */
@@ -146,7 +147,7 @@ type DiagnosticState = {
   offerId: number | null; generation: number; busy: boolean; settled: boolean; suspended: boolean;
   focus: string; editorEmpty: boolean | null; patchCurrent: boolean;
 };
-type RenderObservation = DiagnosticState & { surface: "ghost" | "widget"; visible: boolean; reason: string };
+type RenderObservation = DiagnosticState & { surface: "ghost" | "widget" | "portable"; visible: boolean; reason: string };
 type DiagnosticEvent = DiagnosticState & { event: string; reason: string };
 export interface Diagnostics {
   state: DiagnosticState;
@@ -234,7 +235,7 @@ export default function nextPrompt(pi: ExtensionAPI) {
   let generation = 0;
   let vetting: { generation: number; key: string; controller: AbortController } | undefined;
   let automaticOffer: { generation: number; key: string } | undefined;
-  type Surface = "ghost" | "widget";
+  type Surface = "ghost" | "widget" | "portable";
   type OfferKind = "prompt" | "terminal";
   type OfferDetails = { status: "displayed" | "queued" | "blocked"; kind?: OfferKind; text?: string; reason?: string; surface?: Surface; acceptAfterTurn?: boolean };
   type ExplicitOffer = { id: number; kind: OfferKind; text: string; surface?: Surface; acknowledged: boolean; queued: boolean; finish?: (details: OfferDetails) => void };
@@ -247,6 +248,20 @@ export default function nextPrompt(pi: ExtensionAPI) {
   let lastTag = "none yet";
   let instruction = "not evaluated yet";
   let uiState = "not attached";
+  let rpcUi = false;
+  let publishedOfferKey = "";
+  const publishOffer = (offer: { text: string; kind: "prompt" | "command" } | null) => {
+    const key = offer ? `${offer.kind}:${offer.text}` : "";
+    if (key === publishedOfferKey) return;
+    publishedOfferKey = key;
+    try {
+      pi.appendEntry(OFFER_ENTRY, offer ? { version: 1, text: offer.text, kind: offer.kind } : { version: 1, text: null });
+    } catch {
+      // Session may not accept entries during shutdown or in minimal unit harnesses.
+    }
+  };
+  const suggestionKind = (text: string): "prompt" | "command" =>
+    explicit?.kind === "terminal" || text.startsWith("!i ") || text.startsWith("/") ? "command" : "prompt";
   let vetState = "not run";
   let vetProvenance: System1DecisionProvenance | undefined;
   let mainEditor: Renderable | undefined;
@@ -390,6 +405,7 @@ export default function nextPrompt(pi: ExtensionAPI) {
     offerSource = undefined;
     automaticOffer = undefined;
     conceal(reason);
+    publishOffer(null);
   };
 
   // Events are an optimization: interactions and delayed completion always reread the target.
@@ -560,10 +576,19 @@ export default function nextPrompt(pi: ExtensionAPI) {
   };
 
   const show = (text: string) => {
-    if (!ui) return;
+    if (!ui) {
+      if (!rpcUi) return;
+      offered = text;
+      shown = text;
+      suspended = false;
+      record("show", explicit ? "explicit (portable)" : "automatic or external (portable)");
+      publishOffer({ text, kind: suggestionKind(text) });
+      return;
+    }
     const editor = mainFocused();
     if (editor) bindEditorChanges(editor);
     offered = text;
+    publishOffer({ text, kind: suggestionKind(text) });
     if (ui.getEditorText() !== "") { concealDraft(); return; }
     unpatch("show replacement");
     ui.setWidget(WIDGET_KEY, undefined);
@@ -602,8 +627,12 @@ export default function nextPrompt(pi: ExtensionAPI) {
   };
 
   // Keep terminal eligibility ahead of its shell probe; both tools share these guards.
-  const explicitBlocker = (signal: AbortSignal | undefined, ctx: ExtensionContext): string | undefined => {
+  const explicitBlocker = (kind: OfferKind, signal: AbortSignal | undefined, ctx: ExtensionContext): string | undefined => {
     if (!active()) return "next-prompt is disabled";
+    if (kind === "prompt" && ctx.mode === "rpc" && ctx.hasUI && rpcUi) {
+      if (signal?.aborted) return "tool aborted";
+      return undefined;
+    }
     if (ctx.mode !== "tui" || !ctx.hasUI || !ui || !terminal) return `terminal UI is not attached (${uiState})`;
     if (!mainFocused()) {
       if (explicit) {
@@ -620,9 +649,24 @@ export default function nextPrompt(pi: ExtensionAPI) {
     const failDetails = (reason: string): OfferDetails => ({ ...blocked(reason), kind });
     if (config.maxChars > 0 && text.length > config.maxChars) return failDetails(kind === "terminal"
       ? "command exceeds maxChars; shell commands are never truncated" : "prompt exceeds maxChars; prompts are never truncated");
-    const reason = explicitBlocker(signal, ctx);
+    const reason = explicitBlocker(kind, signal, ctx);
     if (reason) return failDetails(reason);
     if (offerSource !== undefined) return failDetails("another extension owns the current offer");
+    if (kind === "prompt" && !ui && rpcUi) {
+      if (explicit) {
+        if (explicit.kind !== kind || explicit.text !== text) return failDetails("a different explicit offer is outstanding");
+        if (explicit.acknowledged && shown === text) return displayed(explicit);
+      }
+      visibilityToken = undefined;
+      automaticOffer = undefined;
+      const offer: ExplicitOffer = { id: ++generation, kind, text, surface: "portable", acknowledged: true, queued: false };
+      explicit = offer;
+      beforeSettlement = undefined;
+      afterSettlement = undefined;
+      record("create", kind);
+      show(text);
+      return displayed(offer);
+    }
     if (explicit) {
       if (explicit.kind !== kind || explicit.text !== text) return failDetails("a different explicit offer is outstanding");
       if (ui?.getEditorText() !== "") { concealDraft(); return queued(explicit); }
@@ -733,7 +777,7 @@ export default function nextPrompt(pi: ExtensionAPI) {
       if (/^!!?i(?:\s|$)/u.test(command.trimStart())) return result(blocked("provide the raw command without !i or !!i prefix"));
       const text = `!i ${command}`;
       if (config.maxChars > 0 && text.length > config.maxChars) return result(blocked("command exceeds maxChars; shell commands are never truncated"));
-      const reason = explicitBlocker(signal, ctx);
+      const reason = explicitBlocker("terminal", signal, ctx);
       if (reason) return result(blocked(reason));
       let shell: { available?: boolean; layout?: string; source?: string; reason?: string; shape?: unknown; rendererMode?: string } | undefined;
       pi.events.emit("interactive-shell:inspect", { reply: (info: typeof shell) => { shell = info; } });
@@ -807,7 +851,8 @@ export default function nextPrompt(pi: ExtensionAPI) {
     releaseEditorChanges();
     unsubscribe?.();
     unsubscribe = undefined;
-    uiState = ctx.mode !== "tui" ? `not terminal UI (${ctx.mode})` : !ctx.hasUI ? "no UI" : "terminal UI";
+    rpcUi = ctx.mode === "rpc" && ctx.hasUI;
+    uiState = rpcUi ? "RPC UI (portable)" : ctx.mode !== "tui" ? `not terminal UI (${ctx.mode})` : !ctx.hasUI ? "no UI" : "terminal UI";
     ui = ctx.mode === "tui" && ctx.hasUI ? ctx.ui : undefined;
     terminal = ui ? grabTui(ui) : undefined;
     if (ui && typeof (terminal as (TUI & { getFocusedComponent?(): unknown }) | undefined)?.getFocusedComponent !== "function") {
@@ -867,6 +912,8 @@ export default function nextPrompt(pi: ExtensionAPI) {
     unsubscribe?.();
     unsubscribe = undefined;
     ui = undefined;
+    rpcUi = false;
+    publishedOfferKey = "";
     uiState = "session shut down";
     mainEditor = undefined;
     terminal = undefined;
@@ -888,10 +935,10 @@ export default function nextPrompt(pi: ExtensionAPI) {
     config = loadConfig("next-prompt", DEFAULT_CONFIG, ctx.cwd);
     if ("prompt" in event) userPrompt = event.prompt;
     // Only interactive sessions get the instruction: print mode and subagents have nowhere to show it.
-    instruction = !active() ? "not injected (disabled)" : ctx.mode !== "tui" || !ctx.hasUI || !ui ? `not injected (${uiState})` : "injected";
+    instruction = !active() ? "not injected (disabled)" : !(ui || rpcUi) ? `not injected (${uiState})` : "injected";
     if (instruction !== "injected") return undefined;
     let interactive = false;
-    pi.events.emit("interactive-shell:probe", { reply: () => { interactive = true; } });
+    if (ui) pi.events.emit("interactive-shell:probe", { reply: () => { interactive = true; } });
     event.systemPromptOptions.sections[SECTION] = INSTRUCTION + PROMPT_OFFER_INSTRUCTION + (interactive ? INTERACTIVE_INSTRUCTION : "");
     // A hidden message, not a system prompt change, so the prompt cache survives.
     const gone = withdrawn;
@@ -916,7 +963,7 @@ export default function nextPrompt(pi: ExtensionAPI) {
       if (offerSource === source) hide("external withdrawal");
       return;
     }
-    if (!active() || !ui || busy) return;
+    if (!active() || !(ui || rpcUi) || busy) return;
     if (offered !== undefined && offerSource === undefined) return;
     visibilityToken = undefined;
     generation++;
@@ -953,7 +1000,7 @@ export default function nextPrompt(pi: ExtensionAPI) {
     pending = undefined;
     if (explicit) {
       if (outcome !== "completed") hide(outcome === "failed" ? "turn failed" : outcome === "aborted" ? "turn aborted" : outcome === "error" ? "turn error" : "turn not completed");
-      else {
+      else if (ui) {
         const reason = renderBlocker();
         if (reason === "editor contains a draft") concealDraft();
         else if (reason === "main editor lost focus" && canSuspend()) suspend();
@@ -963,7 +1010,7 @@ export default function nextPrompt(pi: ExtensionAPI) {
     }
     // Consuming an explicit offer already chose this run's handoff, even if the editor is empty again.
     if (explicitTakenThisTurn) return;
-    if (!candidate || outcome !== "completed" || !active() || !ui) return;
+    if (!candidate || outcome !== "completed" || !active() || !(ui || rpcUi)) return;
     const mine = ++generation;
     const request = { generation: mine, key: resolveSystem1Target(config.jev).key, controller: new AbortController() };
     vetting?.controller.abort();
@@ -971,7 +1018,7 @@ export default function nextPrompt(pi: ExtensionAPI) {
     vetState = "pending";
     vetProvenance = undefined;
     const verdict = await vet(ctx.modelRegistry, config.jev, candidate, request.controller.signal);
-    if (mine !== generation || vetting !== request || !ui) return;
+    if (mine !== generation || vetting !== request || !(ui || rpcUi)) return;
     syncSystem1();
     if (mine !== generation || vetting !== request) return;
     vetting = undefined;

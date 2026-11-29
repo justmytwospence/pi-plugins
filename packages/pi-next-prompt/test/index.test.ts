@@ -65,7 +65,7 @@ test("custom starts retain guidance and the last user prompt", async () => {
   expect(jev.calls.at(-1)?.state.last_user_prompt).toBe("fix the tests");
 });
 
-test.each([{ hasUI: false }, { mode: "rpc" }, { mode: "print" }])("noninteractive contexts get neither instruction (%j)", async overrides => {
+test.each([{ hasUI: false }, { mode: "rpc", hasUI: false }, { mode: "print" }])("noninteractive contexts get neither instruction (%j)", async overrides => {
   const h = harness();
   nextPrompt(h.pi);
   const ctx = h.ctx(overrides);
