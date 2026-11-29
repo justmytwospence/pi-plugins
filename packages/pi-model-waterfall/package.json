@@ -1,6 +1,6 @@
 {
   "name": "@justmytwospence/pi-model-waterfall",
-  "version": "0.1.119",
+  "version": "0.1.120",
   "description": "Starts new Pi sessions on the first subscription model under quota.",
   "type": "module",
   "private": true,
