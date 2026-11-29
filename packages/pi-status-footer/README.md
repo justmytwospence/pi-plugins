@@ -300,7 +300,7 @@ Timers (including the working row's one-second refresh and the MCP poll), Git
 subscriptions and direct child processes are cleaned up on shutdown, reload and
 session replacement, and pi's working message is restored. Generation checks
 reject late asynchronous work.
-Print, JSON and RPC modes do not start footer work. tmux window-tab state comes
+Print and JSON modes do not start footer work. RPC mode runs only the lightweight subscription-usage updater (no footer, editor, Git, or MCP work) and publishes a `subscription-usage` status that the bundled Switchyard adapter (`src/switchyard/`) renders as a composer tracker pill and facts popover (or as a generic Status entry when the adapter is absent). tmux window-tab state comes
 from the [tmux-agents](https://github.com/justmytwospence/tmux-agents) plugin, not from this footer.
 
 ## Development

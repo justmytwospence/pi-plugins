@@ -1,0 +1,14 @@
+{
+  "id": "status-footer",
+  "version": "0.1.0",
+  "target": {
+    "entrypoints": ["src/index.ts"],
+    "extension": "@justmytwospence/pi-status-footer",
+    "versionRange": ">=0.1.0 <0.2.0",
+    "testedVersions": ["0.1.117"]
+  },
+  "protocolVersion": 1,
+  "server": "adapter.ts",
+  "webRenderer": null,
+  "capabilities": ["panels", "state"]
+}

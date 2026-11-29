@@ -290,10 +290,83 @@ export interface AbsorbedStatuses { reload?: { reason: string }; workflow?: Work
 //   workflow-mode    (pi-tool-gate, pi-plan-mode) "workflow: plan (shift+tab to cycle)" -> Workflow
 //   permission-mode  (pi-tool-gate) "⏵⏵ auto mode on (alt+a to cycle)" -> Approvals
 // Everything else (plan, gate, mcp, ...) stays in the status row.
+export const SUBSCRIPTION_USAGE_STATUS_KEY = "subscription-usage";
+
+function shortReset(resetMs: number | undefined, now: number): string | undefined {
+  if (resetMs === undefined || !Number.isFinite(resetMs)) return undefined;
+  const diffSec = Math.max(0, Math.round((resetMs - now) / 1000));
+  if (diffSec < 60) return "soon";
+  const mins = Math.floor(diffSec / 60);
+  if (mins < 60) return `${mins}m`;
+  const hours = Math.floor(mins / 60);
+  const remMins = mins % 60;
+  if (hours < 24) return remMins > 0 ? `${hours}h ${remMins}m` : `${hours}h`;
+  const days = Math.floor(hours / 24);
+  const remHours = hours % 24;
+  return remHours > 0 ? `${days}d ${remHours}h` : `${days}d`;
+}
+
+function providerUsageLabel(provider: string): string {
+  if (provider === "anthropic") return "Claude";
+  if (provider === "openai-codex") return "Codex";
+  if (provider === "google") return "Google";
+  if (provider === "muse") return "Muse";
+  return provider.slice(0, 1).toUpperCase() + provider.slice(1);
+}
+
+/**
+ * Format the active provider's subscription usage into a compact, human-readable status string
+ * for remote clients (Switchyard's `status-footer` adapter parses it; generic Status panels
+ * display it as-is). Returns undefined when no quota data is available (never invents zero).
+ */
+export function formatUsageStatus(input: {
+  provider: string;
+  claude?: Quota;
+  providerUsage?: ProviderUsage[];
+  now: number;
+}): string | undefined {
+  const { provider, claude, providerUsage, now } = input;
+  if (provider === "anthropic") {
+    if (!claude || (claude.windows.length === 0 && !claude.extra?.enabled)) return undefined;
+    const parts = ["Claude"];
+    for (const w of claude.windows) {
+      const pct = Math.round(w.used);
+      const reset = shortReset(w.reset, now);
+      parts.push(reset ? `${w.label} ${pct}% (resets ${reset})` : `${w.label} ${pct}%`);
+    }
+    if (claude.extra?.enabled) {
+      if (claude.extra.capReached) parts.push("extra capped");
+      else if (claude.extra.used !== undefined && claude.extra.limit !== undefined) {
+        parts.push(`extra $${claude.extra.used.toFixed(0)}/$${claude.extra.limit.toFixed(0)}`);
+      } else if (claude.extra.used !== undefined) {
+        parts.push(`extra $${claude.extra.used.toFixed(0)}`);
+      }
+    }
+    return parts.length > 1 ? parts.join(" · ") : undefined;
+  }
+  const row = providerUsage?.find((r) => r.provider === provider) ?? providerUsage?.[0];
+  if (!row || row.state === "not-applicable") return undefined;
+  const label = providerUsageLabel(row.provider);
+  const parts = [label];
+  if (row.state === "ready") {
+    for (const w of row.windows) {
+      if (w.used === undefined) continue;
+      const pct = Math.round(w.used);
+      const reset = shortReset(w.reset, now);
+      parts.push(reset ? `${w.label} ${pct}% (resets ${reset})` : `${w.label} ${pct}%`);
+    }
+    if (row.access?.limitReached) parts.push("limit reached");
+  } else if (row.reason) {
+    parts.push(row.reason);
+  }
+  return parts.length > 1 ? parts.join(" · ") : undefined;
+}
+
 export function absorbStatuses(statuses: ReadonlyMap<string, string>, options: { claudeRow: boolean }): AbsorbedStatuses {
   const result: AbsorbedStatuses = { rest: [] };
   const notebooks: Array<[number, MarimoStatus]> = [];
   for (const [key, text] of [...statuses.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+    if (key === SUBSCRIPTION_USAGE_STATUS_KEY) continue;
     const plainText = clean(text);
     const lean = key === "lean-context" ? /^lean: (.+)$/.exec(plainText) : null;
     if (lean) { result.lean = lean[1]; continue; }
@@ -1477,7 +1550,7 @@ export default function statusFooter(pi: ExtensionAPI): void {
           if (active && epoch === generation && parsed.windows.length) { claudePiAccount = false; claude = parsed; }
         } catch { /* Keep last good snapshot; its timestamp makes staleness visible. */ }
       }
-      if (active && epoch === generation) requestRender?.();
+      if (active && epoch === generation) { publishUsageStatus(); requestRender?.(); }
     } finally { if (epoch === generation) quotaBusy = false; }
     };
     const pending = read();
@@ -1500,6 +1573,7 @@ export default function statusFooter(pi: ExtensionAPI): void {
       // Presentation names the signed-in account, not its applicability to inference.
       // Unavailable or changed credentials must never retain the previous allowance.
       codex = { ...reading, source: "Codex account", reason: reading.state === "ready" ? undefined : reading.reason };
+      publishUsageStatus();
       requestRender?.();
     } finally {
       if (codexAbort === controller) codexAbort = undefined;
@@ -1742,7 +1816,7 @@ export default function statusFooter(pi: ExtensionAPI): void {
       const reading = await usageCollector.refresh(source);
       if (!active || epoch !== generation || selectionEpoch !== providerSelectionEpoch || providerIdentities.get(id) !== identity) return;
       providerReadings.set(id, reading);
-      if (JSON.stringify(previous) !== JSON.stringify(reading)) requestRender?.();
+      if (JSON.stringify(previous) !== JSON.stringify(reading)) { publishUsageStatus(); requestRender?.(); }
     }));
   };
   /** Main's detached presentation snapshot, prepared only outside rendering. */
@@ -1957,15 +2031,18 @@ export default function statusFooter(pi: ExtensionAPI): void {
   // once the session ends, and putting back the previous factory would make Pi
   // build an editor from it at once, after its owners (pi-vim, pi-stash) have
   // already shut down. The next start unwraps our stale wrapper anyway.
+  let usageOnly = false;
+  let lastUsageStatus: string | undefined;
   const stop = (restoreEditor = true) => {
     // Invalidate and detach everything locally before any cleanup can throw or
     // re-enter us. Saved callbacks must stay inert even after another start.
     const context = ctx, interval = timer, controller = codexAbort;
     const footer = releaseFooter, editor = releaseEditor, input = releaseInput, processes = [...children];
     const runInterval = workingTimer, mcpInterval = mcpTimer, shownWorking = workingShown;
+    const wasUsageOnly = usageOnly, hadUsageStatus = lastUsageStatus !== undefined;
     cycles.cancel("footer closed");
     releaseCycleGuard?.(); releaseCycleGuard = undefined;
-    active = false; generation++; interactionGeneration++;
+    active = false; usageOnly = false; lastUsageStatus = undefined; generation++; interactionGeneration++;
     ctx = undefined; requestRender = undefined;
     mainEditor = undefined; mainTui = undefined; mainKeys = undefined; releaseInput = undefined;
     refreshSnapshot = undefined; prepared = undefined; discoveredActions = {}; discoveredSystem1 = undefined;
@@ -1991,55 +2068,79 @@ export default function statusFooter(pi: ExtensionAPI): void {
     // Own disposal too: setFooter may throw before Pi calls dispose().
     if (input) cleanup(input);
     if (footer) cleanup(footer);
-    if (context) cleanup(() => context.ui.setFooter(undefined));
+    if (context && !wasUsageOnly) cleanup(() => context.ui.setFooter(undefined));
+    if (context && hadUsageStatus) cleanup(() => context.ui.setStatus(SUBSCRIPTION_USAGE_STATUS_KEY, undefined));
     if (editor && restoreEditor) cleanup(editor);
     if (errors.length === 1) throw errors[0];
     if (errors.length > 1) throw new AggregateError(errors, "Status footer cleanup failed");
+  };
+  const publishUsageStatus = () => {
+    if (!active || !ctx) return;
+    const { routed, physical: physicalModel, thinking } = activeRoute(ctx);
+    const provider = routed?.provider ?? ctx.model?.provider ?? "no provider";
+    const usage = routed && !physicalModel
+      ? undefined
+      : selectedUsage(provider, physicalModel?.id, thinking).rows;
+    const next = formatUsageStatus({ provider, claude, providerUsage: usage, now: Date.now() });
+    if (next === lastUsageStatus) return;
+    lastUsageStatus = next;
+    try { ctx.ui.setStatus(SUBSCRIPTION_USAGE_STATUS_KEY, next); } catch { /* Ignore detached UI. */ }
   };
   pi.on("session_start", (_event, context) => {
     // Retiring UI can already be invalidated on replacement. stop() completes
     // local cleanup before reporting errors; those must not block a fresh start.
     try { stop(); } catch { /* Shutdown still reports teardown errors. */ }
-    if (context.mode !== "tui") return;
-    ctx = context; active = true;
+    if (context.mode !== "tui" && context.mode !== "rpc") return;
+    ctx = context; active = true; usageOnly = context.mode === "rpc"; lastUsageStatus = undefined;
     git = { ...emptyGit(), unavailable: true }; claude = undefined; claudeHeaders = undefined; codex = undefined; claudePiAccount = false; claudeCredentialHash = undefined; claudeReason = undefined;
     gitBusy = quotaBusy = codexBusy = false; gitChecked = quotaChecked = 0;
     phase = undefined;
+    const epoch = generation;
+    if (usageOnly) {
+      void updateQuota(true); void updateCodex(); void updateProviderUsage();
+      timer = setInterval(() => {
+        if (!active || epoch !== generation) return;
+        void updateQuota(); void updateCodex(); void updateProviderUsage(); publishUsageStatus();
+      }, 300_000);
+      timer.unref();
+      return;
+    }
     restorePreferences(context);
     account(); wrapEditor(context); attach();
     void updateGit(true); void updateQuota(true); void updateCodex(); void updateMcp(); void updateProviderUsage();
-    const epoch = generation;
     mcpTimer = setInterval(() => { if (active && epoch === generation) void updateMcp(); }, MCP_TICK_MS);
     mcpTimer.unref();
     timer = setInterval(() => {
       if (!active || epoch !== generation) return;
-      account(); void updateGit(); void updateQuota(); void updateCodex(); void updateProviderUsage(); requestRender?.();
+      account(); void updateGit(); void updateQuota(); void updateCodex(); void updateProviderUsage(); publishUsageStatus(); requestRender?.();
     }, TICK_MS);
     timer.unref();
   });
-  pi.on("mcp_servers_change", () => { void updateMcp(); });
-  pi.on("before_agent_start", () => { if (active && showWorking && !runStarted) runStarted = Date.now(); });
+  pi.on("mcp_servers_change", () => { if (!usageOnly) void updateMcp(); });
+  pi.on("before_agent_start", () => { if (active && !usageOnly && showWorking && !runStarted) runStarted = Date.now(); });
   pi.on("turn_start", (_event, context) => {
-    if (!active) return;
+    if (!active || usageOnly) return;
     ctx = context; phase = undefined; working.reset(); startRun(); syncWorking();
   });
   pi.on("message_update", (event, context) => {
-    if (!active || !runStarted || !showWorking) return;
+    if (!active || usageOnly || !runStarted || !showWorking) return;
     ctx = context;
     const update = event.assistantMessageEvent;
     if (!update) return;
     working.apply(update); startRun(); syncWorking();
   });
   // Back to pi's idle text at once: no completion message lingers between turns.
-  pi.on("turn_end", () => { if (active) endTurn(); });
-  pi.on("agent_end", () => { if (active) endRun(); });
+  pi.on("turn_end", () => { if (active && !usageOnly) endTurn(); });
+  pi.on("agent_end", () => { if (active && !usageOnly) endRun(); });
   pi.on("session_shutdown", () => stop(false));
   pi.on("model_select", (_event, context) => {
     if (!active) return;
     // Codex limits are per account, not per model; keep them across switches.
     ctx = context; phase = undefined;
     invalidateGoogleUsage();
-    account(); void updateQuota(true); void updateCodex(); void updateProviderUsage(); requestRender?.();
+    if (!usageOnly) account();
+    publishUsageStatus();
+    void updateQuota(true); void updateCodex(); void updateProviderUsage(); requestRender?.();
   });
   pi.on("thinking_level_select", (_event, context) => {
     if (!active) return;
@@ -2047,9 +2148,9 @@ export default function statusFooter(pi: ExtensionAPI): void {
     invalidateGoogleUsage();
     void updateProviderUsage(); requestRender?.();
   });
-  pi.on("session_info_changed", () => requestRender?.());
+  pi.on("session_info_changed", () => { if (!usageOnly) requestRender?.(); });
   pi.on("session_tree", (_event, context) => {
-    if (!active) return;
+    if (!active || usageOnly) return;
     // Branch navigation keeps the editor but retires pending action ownership.
     // Do not invalidate the session's gauge/factory closures by bumping their epoch.
     interactionGeneration++;
@@ -2062,21 +2163,24 @@ export default function statusFooter(pi: ExtensionAPI): void {
     restorePreferences(context); account(); attach(); void updateProviderUsage(); requestRender?.();
   });
   pi.on("message_end", (event, context) => {
-    if (!active) return;
+    if (!active || usageOnly) return;
     ctx = context; account();
     if (event.message.role === "assistant") phase = event.message.stopReason === "error" ? "error" : undefined;
     requestRender?.();
   });
   pi.on("agent_settled", (_event, context) => {
     if (!active) return;
-    ctx = context; account(); void updateGit(true); void updateQuota(); void updateCodex(); void updateMcp(); void updateProviderUsage();
+    ctx = context;
+    if (!usageOnly) { account(); void updateGit(true); void updateMcp(); }
+    void updateQuota(); void updateCodex(); void updateProviderUsage();
+    publishUsageStatus();
     requestRender?.();
   });
-  pi.on("ui_prompt_start", () => { if (active) { promptDepth++; phase = "waiting"; requestRender?.(); } });
-  pi.on("ui_prompt_end", () => { if (active) { promptDepth = Math.max(0, promptDepth - 1); phase = promptDepth ? "waiting" : undefined; requestRender?.(); } });
-  pi.on("session_before_compact", () => { if (active) { phase = "compacting"; requestRender?.(); } });
-  pi.on("session_compact", () => { if (active) { phase = undefined; account(); requestRender?.(); } });
-  pi.on("session_compact_failed", () => { if (active) { phase = "compact failed"; requestRender?.(); } });
+  pi.on("ui_prompt_start", () => { if (active && !usageOnly) { promptDepth++; phase = "waiting"; requestRender?.(); } });
+  pi.on("ui_prompt_end", () => { if (active && !usageOnly) { promptDepth = Math.max(0, promptDepth - 1); phase = promptDepth ? "waiting" : undefined; requestRender?.(); } });
+  pi.on("session_before_compact", () => { if (active && !usageOnly) { phase = "compacting"; requestRender?.(); } });
+  pi.on("session_compact", () => { if (active && !usageOnly) { phase = undefined; account(); requestRender?.(); } });
+  pi.on("session_compact_failed", () => { if (active && !usageOnly) { phase = "compact failed"; requestRender?.(); } });
   pi.on("after_provider_response", (event, context) => {
     if (!active) return;
     // This event carries headers but no authenticated physical identity. For
@@ -2085,7 +2189,7 @@ export default function statusFooter(pi: ExtensionAPI): void {
     if (respondingProvider === "anthropic") {
       // Only subscription responses carry these, so they describe Pi's own login.
       const quota = parseClaudeHeaders(event.headers, Date.now());
-      if (quota) { claudePiAccount = true; claudeHeaders = quota; claude = mergeQuota(claude, quota); requestRender?.(); }
+      if (quota) { claudePiAccount = true; claudeHeaders = quota; claude = mergeQuota(claude, quota); publishUsageStatus(); requestRender?.(); }
       return;
     }
     // Passive responses and stream events lack an authenticated account
