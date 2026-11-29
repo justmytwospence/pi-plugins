@@ -129,6 +129,7 @@ function renderTracker(ctx: AdapterContext & Required<Pick<AdapterContext, "setC
             count: s.count,
             status: s.active ? "running" : s.open ? "idle" : "ok",
             ...(s.step ? { step: s.step } : {}),
+            ...(supports(ctx, "composer.footer.v1") ? { role: "activity" as const } : {}),
           },
         }
       : null,

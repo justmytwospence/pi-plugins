@@ -18,9 +18,9 @@ import type {
   UIRow,
 } from "./contract.ts";
 
-/** What the adapter uses of its context; `setContribution` is missing on the oldest hosts. */
+/** What the adapter uses of its context; `setContribution` and `runCommand` are missing on older hosts. */
 export type AdapterContext = Pick<HostContext, "state" | "setPanel" | "features"> &
-  Partial<Pick<HostContext, "setContribution">>;
+  Partial<Pick<HostContext, "setContribution" | "runCommand">>;
 
 /** Contract v2 feature guard: `ctx.features` is undefined on a host from before v2. */
 const supports = (ctx: { readonly features?: readonly string[] }, feature: AdapterFeature): boolean =>
@@ -215,7 +215,17 @@ function renderTracker(ctx: AdapterContext & Required<Pick<AdapterContext, "setC
   const first = running.find((t) => t.kind === "job") ?? running[0] ?? queued[0];
   const step = first ? [first.name, first.status === "queued" ? "queued" : percentOf(first)].filter(Boolean).join(" ") : undefined;
   const count = [running.length ? `${running.length} running` : undefined, queued.length ? `${queued.length} queued` : undefined].filter(Boolean).join(" · ");
-  const rows = tasks.map((t) => taskRow(t, now));
+  const interactiveRows =
+    supports(ctx, "composer.footer.v1") &&
+    supports(ctx, "adapter.commands.v1") &&
+    typeof ctx.runCommand === "function";
+  const rows: UIRow[] = tasks.map((t) => {
+    const row = taskRow(t, now);
+    if (interactiveRows && (t.status === "running" || t.status === "queued")) {
+      return { ...row, actions: [{ id: `stop:${t.id}`, label: "Stop", tone: "danger" }] };
+    }
+    return row;
+  });
   ctx.setContribution("bg-tracker", {
     placement: "composer.tracker",
     title: "Background",
@@ -227,6 +237,7 @@ function renderTracker(ctx: AdapterContext & Required<Pick<AdapterContext, "setC
       ...(count ? { count } : {}),
       status: live ? "running" : failed ? "error" : "ok",
       ...(step ? { step: step.slice(0, 120) } : {}),
+      ...(supports(ctx, "composer.footer.v1") ? { role: "activity" as const } : {}),
     },
   });
 }
@@ -302,5 +313,15 @@ export default {
     if (key !== STATUS_KEY) return false;
     if (!ctx.setContribution || !supports(ctx, "adapter.trackers.v1")) update(ctx, { ...current(ctx), lines: lines ?? [] });
     return true;
+  },
+
+  onAction(actionId: string, _payload: unknown, ctx: AdapterContext): void {
+    if (typeof ctx.runCommand !== "function") return;
+    if (actionId === "stop-all") {
+      ctx.runCommand("/stop");
+      return;
+    }
+    const match = /^stop:([a-zA-Z0-9._-]+)$/.exec(actionId);
+    if (match) ctx.runCommand(`/stop ${match[1]}`);
   },
 };

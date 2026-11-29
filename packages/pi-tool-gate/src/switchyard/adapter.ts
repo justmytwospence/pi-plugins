@@ -297,6 +297,7 @@ export function renderModes(ctx: AdapterContext): void {
           mobileFallback: facts.map((f) => `${f.label}: ${f.value}`).join("\n"),
           tracker: {
             count: summary.slice(0, 24),
+            ...(supports(ctx, "composer.footer.v1") ? { role: "control" as const } : {}),
             // Yolo runs everything the workflow allows: worth a mark, never a spinner.
             ...(m.approvals === "yolo" ? { status: "attention" as const } : {}),
             ...(m.prompts === "off" ? { step: "prompts off" } : {}),

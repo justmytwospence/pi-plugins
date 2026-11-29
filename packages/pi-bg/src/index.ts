@@ -1451,9 +1451,17 @@ export default function piBg(pi: ExtensionAPI) {
   // stay). Other sources' work (subagents, notebooks, herdr children) is stopped from its own
   // commands or with x in /tasks, never from here.
   pi.registerCommand("stop", {
-    description: "Stop every background task this session started (not kept services from earlier sessions; subagents, notebooks and herdr children are stopped from /tasks or their own commands)",
-    handler: async (_args, c) => {
+    description: "Stop a background task by id/name, or every background task this session started (not kept services from earlier sessions; subagents, notebooks and herdr children are stopped from /tasks or their own commands)",
+    handler: async (args, c) => {
+      const target = args.trim();
       const running = reg.active(sessionId).filter((t) => !t.adopted);
+      if (target) {
+        const match = running.find((t) => t.id === target || t.name === target);
+        if (!match) return c.ui.notify(`No running background task matching ${target}.`, "warning");
+        await stopTask(match, "user");
+        c.ui.notify(`bg: stopped ${match.name}`, "info");
+        return;
+      }
       if (!running.length) return c.ui.notify("No background tasks running.", "info");
       await Promise.all(running.map((t) => stopTask(t, "user")));
       c.ui.notify(`bg: stopped ${running.length} task${running.length === 1 ? "" : "s"}`, "info");

@@ -100,6 +100,7 @@ export function renderUsage(ctx: AdapterContext): void {
     tracker: {
       count: parsed.summary || undefined,
       status: parsed.status,
+      ...(supports(ctx, "composer.footer.v1") ? { role: "metric" as const } : {}),
     },
     order: 20,
   });

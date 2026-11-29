@@ -1,4 +1,4 @@
-// Copied from Switchyard packages/adapter-sdk/src/contract.ts (contract v2 + composer.suggestions.v1 + adapter.commands.v1).
+// Copied from Switchyard packages/adapter-sdk/src/contract.ts (contract v2 + composer.suggestions.v1 + adapter.commands.v1 + composer.footer.v1).
 // One identical copy per adapter directory (scripts/test-contracts.mjs); adapters use it
 // with `import type` only, so nothing is imported at run time. Refresh every copy from a Switchyard release.
 /**
@@ -80,6 +80,8 @@ export interface UIRow {
   tone?: Tone;
   meta?: string;
   ref?: UIRef;
+  /** `composer.footer.v1`: inline per-row action buttons dispatched to `onAction`. */
+  actions?: { id: string; label: string; tone?: ActionTone; disabled?: boolean }[];
 }
 
 export type UINode =
@@ -170,13 +172,27 @@ export type ContributionPlacement =
   | "palette.item"
   | "slash.command";
 
+/** Coordinated footer placement tier (`composer.footer.v1`). */
+export type TrackerRole = "activity" | "control" | "metric";
+
+/** Optional 1-tap inline action button beside a `composer.tracker` item (`composer.footer.v1`). */
+export interface TrackerQuickAction {
+  id: string;
+  label: string;
+  tone?: ActionTone;
+}
+
 /** What a `composer.tracker` shows beside its title. */
 export interface TrackerSummary {
-  /** Progress or a count: "2/5", "3". At most 24 characters. */
+  /** Progress or a count: "2/5", "3". At most 32 characters. */
   count?: string;
   status?: "idle" | "running" | "ok" | "error" | "attention";
-  /** The step in progress. At most 120 characters. */
+  /** The step in progress. At most 160 characters. */
   step?: string;
+  /** `composer.footer.v1`: placement tier coordinated by Switchyard (default "activity"). */
+  role?: TrackerRole;
+  /** `composer.footer.v1`: optional 1-tap inline action button beside the item. */
+  quickAction?: TrackerQuickAction;
 }
 
 /** Editable prompt or command text offered by a `composer.suggestion` contribution. */
@@ -289,7 +305,8 @@ export type AdapterFeature =
   | "adapter.trackers.v1"
   | "interaction.kinds.v1"
   | "composer.suggestions.v1"
-  | "adapter.commands.v1";
+  | "adapter.commands.v1"
+  | "composer.footer.v1";
 
 export interface AdapterContext {
   readonly sessionId: string;
