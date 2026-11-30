@@ -112,7 +112,7 @@ Settings live under a `piVim` key in Pi's own settings files, `~/.pi/agent/setti
 ```
 
 - `clipboardMirror`: `all` (default), `yank` or `never`; which register writes are mirrored to the OS clipboard.
-- `displayLineMotion`: `true` makes Normal and Visual mode treat each wrapped screen row as its own line: `j`/`k`, `0`/`^`/`$`, `gg`/`G`, `dd`/`yy`/`cc`/`S`/`D`/`C`/`Y`, `dj`/`yk`, `V`, `o`/`O` and linewise `p` all work on rows. Yanked rows keep no soft-wrap breaks; opening or pasting a line between two rows splits the underlying line there. Insert mode is unaffected. Default `false`.
+- `displayLineMotion`: `true` makes Normal and Visual mode move by wrapped screen rows: `j`/`k`, `0`/`^`/`$` and `gg`/`G` work on rows, as if `j`/`k` were mapped to `gj`/`gk`. Line commands still act on whole lines: operators (`yy`, `dd`, `cc`, `>>`, `dj`, `yk`, `d$`), `Y`/`D`/`C`/`S`, `o`/`O`, `p`/`P`, `J`, `A`/`I` and the selection of `V`, which `j`/`k` extend by rows. Insert mode is unaffected. Default `false`.
 - `wordMotion`, `targets` and `surround`: `false` turns off the vim-wordmotion, targets.vim or surround.vim behavior described [above](#plugin-behavior). Default `true` each.
 - `exCommand.piDispatch` turns the EX bridge to Pi commands off when `false`; `copyInputToClipboard` copies the prompt before each dispatch.
 - `modeColors`, `borderSync` and `labelSync` choose per-mode colors for the input border and the footer label.

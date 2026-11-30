@@ -494,6 +494,13 @@ export type ModalEditorOptions = {
 
 const DEFAULT_SELECTION_COLOR = (s: string) => `\x1b[48;5;240m${s}\x1b[49m`;
 
+/** Under displayLineMotion, Normal-mode keys that act on whole logical lines. */
+const NORMAL_LOGICAL_LINE_KEYS = new Set([
+  "Y", "D", "C", "S", "o", "O", "p", "P", "J", "A", "I", ".",
+]);
+/** Under displayLineMotion, Visual-mode keys that act on whole logical lines. */
+const VISUAL_LOGICAL_LINE_KEYS = new Set(["Y", "D", "C", "S", "X", "R", "J"]);
+
 export class ModalEditor extends CustomEditor {
   private mode: Mode = "insert";
   private pendingMotion: PendingMotion = null;
@@ -1934,6 +1941,32 @@ export class ModalEditor extends CustomEditor {
       !this.pendingG
     ) {
       return false;
+    }
+    // Rows are for moving: line commands (yy, dd, dj, Y, D, o, linewise p,
+    // V's operators) still act on whole logical lines, as Vim does when
+    // j/k are mapped to gj/gk.
+    if (this.pendingOperator || this.pendingSurround || this.pendingTextObject) {
+      return false;
+    }
+    const idle =
+      !this.pendingMotion &&
+      !this.pendingReplace &&
+      !this.pendingG &&
+      !this.pendingRegister &&
+      !this.pendingSwallow;
+    if (this.mode === "visual-line") {
+      return (
+        idle &&
+        (data === "j" ||
+          data === "k" ||
+          matchesKey(data, "up") ||
+          matchesKey(data, "down"))
+      );
+    }
+    if (idle) {
+      const lineKeys =
+        this.mode === "visual" ? VISUAL_LOGICAL_LINE_KEYS : NORMAL_LOGICAL_LINE_KEYS;
+      if (lineKeys.has(data)) return false;
     }
     return true;
   }
