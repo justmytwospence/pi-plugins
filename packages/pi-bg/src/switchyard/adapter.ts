@@ -198,6 +198,25 @@ export function listed(tasks: TaskRecord[]): TaskRecord[] {
   return [...live, ...ended].slice(0, Math.max(LISTED, live.length));
 }
 
+const BADGE_MAX = 24;
+const named = (name: string, suffix: string) =>
+  `${name.slice(0, Math.max(1, BADGE_MAX - suffix.length - (suffix ? 1 : 0)))}${suffix ? ` ${suffix}` : ""}`;
+
+/**
+ * A short word for the session's row in the list (24 characters): the one live task with its
+ * progress, a count of several, or the task that just failed. Nothing once all is done and well.
+ */
+export function sessionBadge(tasks: TaskRecord[], lastEnd: number): { text: string; tone?: "danger" } | null {
+  const live = tasks.filter(active);
+  if (live.length === 1) {
+    const t = live[0]!;
+    return { text: named(t.name, t.status === "queued" ? "queued" : (percentOf(t) ?? "")) };
+  }
+  if (live.length > 1) return { text: `${live.length} tasks` };
+  const last = tasks.find((t) => (t.endedAt ?? 0) === lastEnd && (t.status === "failed" || t.status === "timeout"));
+  return last ? { text: named(last.name, last.status === "timeout" ? "timed out" : "failed"), tone: "danger" } : null;
+}
+
 function renderTracker(ctx: AdapterContext & Required<Pick<AdapterContext, "setContribution">>, now = Date.now()): void {
   ctx.setPanel("bg", null);
   ctx.setContribution("bg", null);
@@ -209,6 +228,7 @@ function renderTracker(ctx: AdapterContext & Required<Pick<AdapterContext, "setC
   const lastEnd = Math.max(0, ...tasks.map((t) => t.endedAt ?? 0));
   if (!live && now - lastEnd > LINGER_MS) {
     ctx.setContribution("bg-tracker", null);
+    ctx.setContribution("bg-badge", null);
     return;
   }
   const failed = !live && tasks.some((t) => (t.endedAt ?? 0) === lastEnd && (t.status === "failed" || t.status === "timeout"));
@@ -226,6 +246,14 @@ function renderTracker(ctx: AdapterContext & Required<Pick<AdapterContext, "setC
     }
     return row;
   });
+  // The session's row in the list: what is still running here, or that the last task failed.
+  const badge = sessionBadge(tasks, lastEnd);
+  ctx.setContribution(
+    "bg-badge",
+    badge
+      ? { placement: "session.badge", title: "Background", node: { t: "badge", text: badge.text, ...(badge.tone ? { tone: badge.tone } : {}) }, mobileFallback: badge.text }
+      : null,
+  );
   ctx.setContribution("bg-tracker", {
     placement: "composer.tracker",
     title: "Background",

@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
-import adapter, { duration, LINGER_MS, listed, progressValue, taskRow, type TaskRecord } from "../src/switchyard/adapter.ts";
+import adapter, { duration, LINGER_MS, listed, progressValue, sessionBadge, taskRow, type TaskRecord } from "../src/switchyard/adapter.ts";
 
 type Ctx = Parameters<NonNullable<typeof adapter.onStatus>>[2];
 type UINode = Parameters<Ctx["setPanel"]>[1];
@@ -174,6 +174,8 @@ describe("contract v2", () => {
       },
       tracker: { count: "2 running", status: "running", step: "train 42%" },
     });
+    // Several live tasks are counted on the session's row in the list.
+    expect(latest(contributions, "bg-badge")).toMatchObject({ placement: "session.badge", node: { t: "badge", text: "2 tasks" } });
     expect(latest(contributions, "bg")).toBeNull();
     expect(latest(contributions, "bg-pill")).toBeNull();
     expect(panels.every((p) => p.node === null)).toBe(true);
@@ -184,6 +186,16 @@ describe("contract v2", () => {
     adapter.onEntry(entry(task({ id: "s1", name: "vite", kind: "service", status: "killed", startedAt: now - 30_000, endedAt: now - 1000 })), ctx);
     expect(latest(contributions, "bg-tracker")).toMatchObject({ tracker: { status: "ok" } });
     expect((latest(contributions, "bg-tracker") as { tracker: object }).tracker).not.toHaveProperty("count");
+    expect(latest(contributions, "bg-badge")).toBeNull();
+  });
+
+  it("the session badge names the one live task, or the task that just failed", () => {
+    expect(sessionBadge([task({ progress: { fraction: 0.42 } })], 0)).toEqual({ text: "train 42%" });
+    expect(sessionBadge([task({ status: "queued", startedAt: 0 })], 0)).toEqual({ text: "train queued" });
+    expect(sessionBadge([task({ name: "a-very-long-background-task-name", progress: { fraction: 0.5 } })], 0)?.text).toHaveLength(24);
+    const failed = task({ status: "failed", endedAt: now - 5 });
+    expect(sessionBadge([failed, task({ id: "d", status: "done", endedAt: now - 9 })], now - 5)).toEqual({ text: "train failed", tone: "danger" });
+    expect(sessionBadge([task({ status: "done", endedAt: now })], now)).toBeNull();
   });
 
   it("restores queued work as active and separates admission wait from execution", () => {
