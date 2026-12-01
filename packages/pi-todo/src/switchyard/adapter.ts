@@ -4,7 +4,7 @@
  * types of its contract copy (`contract.ts`, erased on load).
  *
  * On contract v2 hosts the list is a Todo tracker above the input (`Todo 2/5 · writing tests`,
- * opening to a checklist) and a session badge while items are open, and each `todo` call is a
+ * opening to a checklist), and each `todo` call is a
  * one-line row; older hosts get the Todo panel and pill.
  */
 
@@ -109,7 +109,7 @@ export function todoNode(items: TodoItem[], ctx: Pick<AdapterContext, "features"
   return items.length ? { t: "checklist", items: items.map((i) => ({ text: i.title, state: checkState(i.status) })) } : null;
 }
 
-/** Contract v2: the Todo tracker and, while items are open, a badge; the panel and pill go. */
+/** Contract v2: the Todo tracker; the panel and pill go. A todo count says nothing in a list of sessions, so no badge. */
 function renderTracker(ctx: AdapterContext & Required<Pick<AdapterContext, "setContribution">>, items: TodoItem[]): void {
   ctx.setPanel("todo", null);
   ctx.setContribution("todo", null);
@@ -131,17 +131,6 @@ function renderTracker(ctx: AdapterContext & Required<Pick<AdapterContext, "setC
             ...(s.step ? { step: s.step } : {}),
             ...(supports(ctx, "composer.footer.v1") ? { role: "activity" as const } : {}),
           },
-        }
-      : null,
-  );
-  ctx.setContribution(
-    "todo-badge",
-    node && s.open
-      ? {
-          placement: "session.badge",
-          title: "Todo",
-          node: { t: "badge", text: `Todo ${s.count}`.slice(0, 24) },
-          mobileFallback: `Todo ${s.count}`,
         }
       : null,
   );

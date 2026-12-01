@@ -303,7 +303,7 @@ describe("contract v2", () => {
     expect(modesOf({ workflow: "something else" })).toEqual({});
   });
 
-  it("v2: the statuses become a Mode tracker and a badge away from work and auto", () => {
+  it("v2: the statuses become a Mode tracker, with no badge on the session", () => {
     const { ctx, contributions } = makeCtx(V2);
     expect(adapter.onStatus("workflow-mode", workflowStatus("work", "shift+tab"), ctx)).toBe(true);
     expect(adapter.onStatus("permission-mode", modeStatus("auto", "alt+a"), ctx)).toBe(true);
@@ -331,7 +331,7 @@ describe("contract v2", () => {
     adapter.onStatus("permission-mode", modeStatus("bypassPermissions", undefined), ctx);
     adapter.onStatus("permission-prompting", "permission prompts: off", ctx);
     expect(contributions.get("mode")?.tracker).toEqual({ count: "plan · yolo", status: "attention", step: "prompts off" });
-    expect(contributions.get("mode-badge")).toMatchObject({ placement: "session.badge", node: { t: "badge", text: "plan · yolo", tone: "warning" } });
+    expect(contributions.has("mode-badge")).toBe(false);
     for (const key of ["workflow-mode", "permission-mode", "permission-prompting", "tool-gate"]) adapter.onStatus(key, undefined, ctx);
     expect(contributions.size).toBe(0);
   });

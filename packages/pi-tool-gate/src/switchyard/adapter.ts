@@ -8,8 +8,8 @@
  *   and command, matched by the dialog's exact title; a dialog without one (an older plugin) falls
  *   back to the title's field lines. The follow-up input/editor dialogs (block message, rule
  *   editing) are left to generic.
- * - Modes (contract v2 only): the gate's statuses become one Mode tracker and, away from the
- *   defaults, a session badge. Older hosts keep showing them in their generic Status panel.
+ * - Modes (contract v2 only): the gate's statuses become one Mode tracker. Older hosts keep
+ *   showing them in their generic Status panel.
  */
 
 import type {
@@ -227,7 +227,6 @@ export function modesOf(statuses: Partial<Record<StatusName, string>>): Modes {
 }
 
 const MODE_TRACKER = "mode";
-const MODE_BADGE = "mode-badge";
 
 const WORKFLOW_ACTIONS = ["work", "chat", "plan"] as const;
 const APPROVAL_ACTIONS = ["auto", "yolo"] as const;
@@ -240,7 +239,7 @@ const MODE_COMMANDS: Record<string, string> = {
   "approvals:yolo": "/approvals yolo",
 };
 
-/** Contract v2: the Mode tracker (with interactive controls on `adapter.commands.v1`) and a badge when off defaults. */
+/** Contract v2: the Mode tracker (with interactive controls on `adapter.commands.v1`). */
 export function renderModes(ctx: AdapterContext): void {
   if (!ctx.setContribution || !supports(ctx, "adapter.trackers.v1")) return;
   const m = modesOf(ctx.state.get<Partial<Record<StatusName, string>>>("status") ?? {});
@@ -303,20 +302,6 @@ export function renderModes(ctx: AdapterContext): void {
             ...(m.prompts === "off" ? { step: "prompts off" } : {}),
           },
           order: -10,
-        }
-      : null,
-  );
-  const unusual = [m.workflow && m.workflow !== "work" ? m.workflow : "", m.approvals && m.approvals !== "auto" ? m.approvals : ""]
-    .filter(Boolean)
-    .join(" · ");
-  ctx.setContribution(
-    MODE_BADGE,
-    unusual
-      ? {
-          placement: "session.badge",
-          title: "Mode",
-          node: { t: "badge", text: unusual.slice(0, 24), tone: m.approvals === "yolo" ? "warning" : "muted" },
-          mobileFallback: unusual,
         }
       : null,
   );

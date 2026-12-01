@@ -98,7 +98,7 @@ describe("contract v2", () => {
   const latest = (contributions: { id: string; value: unknown }[], id: string) =>
     contributions.filter((c) => c.id === id).at(-1)?.value;
 
-  it("the list is a Todo tracker with a checklist, and a badge while items are open", () => {
+  it("the list is a Todo tracker with a checklist, and no badge on the session", () => {
     const { ctx, contributions, panels } = makeCtx(true, V2);
     adapter.onToolEnd({ ...end("todo", {}), details: { tasks } }, ctx);
     expect(latest(contributions, "todo-tracker")).toEqual({
@@ -115,13 +115,12 @@ describe("contract v2", () => {
       mobileFallback: "[~] Write the tests\n[ ] Ship\n[x] Plan",
       tracker: { count: "1/3", status: "running", step: "writing tests" },
     });
-    expect(latest(contributions, "todo-badge")).toMatchObject({ placement: "session.badge", node: { t: "badge", text: "Todo 1/3" } });
+    expect(contributions.some((c) => c.id === "todo-badge")).toBe(false);
     expect(latest(contributions, "todo")).toBeNull();
     expect(latest(contributions, "todo-pill")).toBeNull();
     expect(panels).toEqual([{ slot: "todo", node: null, opts: undefined }]);
     adapter.onToolEnd({ ...end("todo", {}), details: { tasks: tasks.map((t) => ({ ...t, status: "completed" })) } }, ctx);
     expect(latest(contributions, "todo-tracker")).toMatchObject({ tracker: { count: "4/4", status: "ok" } });
-    expect(latest(contributions, "todo-badge")).toBeNull();
     adapter.onToolEnd({ ...end("todo", {}), details: { tasks: [] } }, ctx);
     expect(latest(contributions, "todo-tracker")).toBeNull();
   });
