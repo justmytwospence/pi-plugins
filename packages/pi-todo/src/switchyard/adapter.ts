@@ -114,6 +114,8 @@ function renderTracker(ctx: AdapterContext & Required<Pick<AdapterContext, "setC
   ctx.setPanel("todo", null);
   ctx.setContribution("todo", null);
   ctx.setContribution("todo-pill", null);
+  // Retired: sessions that published the badge keep it until it is cleared.
+  ctx.setContribution("todo-badge", null);
   const node = todoNode(items, ctx);
   const s = todoSummary(items);
   const fallback = items.map((i) => `${mark(i.status)} ${i.title}`).join("\n").slice(0, 2000);

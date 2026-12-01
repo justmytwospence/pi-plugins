@@ -115,7 +115,9 @@ describe("contract v2", () => {
       mobileFallback: "[~] Write the tests\n[ ] Ship\n[x] Plan",
       tracker: { count: "1/3", status: "running", step: "writing tests" },
     });
-    expect(contributions.some((c) => c.id === "todo-badge")).toBe(false);
+    // The retired badge is only ever cleared, so a session that published it loses it.
+    expect(contributions.filter((c) => c.id === "todo-badge").every((c) => c.value === null)).toBe(true);
+    expect(latest(contributions, "todo-badge")).toBeNull();
     expect(latest(contributions, "todo")).toBeNull();
     expect(latest(contributions, "todo-pill")).toBeNull();
     expect(panels).toEqual([{ slot: "todo", node: null, opts: undefined }]);

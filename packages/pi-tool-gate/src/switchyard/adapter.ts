@@ -243,6 +243,8 @@ const MODE_COMMANDS: Record<string, string> = {
 export function renderModes(ctx: AdapterContext): void {
   if (!ctx.setContribution || !supports(ctx, "adapter.trackers.v1")) return;
   const m = modesOf(ctx.state.get<Partial<Record<StatusName, string>>>("status") ?? {});
+  // Retired: sessions that published the badge keep it until it is cleared.
+  ctx.setContribution("mode-badge", null);
   const summary = [m.workflow, m.approvals].filter(Boolean).join(" · ");
   const facts = [
     ...(m.workflow ? [{ label: "Workflow", value: m.workflow }] : []),
