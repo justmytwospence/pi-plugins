@@ -42,7 +42,7 @@ import { transcriptCheckpoint } from "./transcript-contract.ts";
 import { WORKING_MESSAGE_EVENT } from "./working-message.ts";
 import { declareReadOnlyCalls } from "./read-only-call.ts";
 import { SUBAGENTS_RUN_CHANNEL, type SubagentsRunRequest } from "./subagents-run-contract.ts";
-import { onWebCommand, section, table as webTable, text as webText } from "./switchyard-web.ts";
+import { onWebCommand, section, table as webTable, text as webText } from "./pifi-web.ts";
 import { routedModel } from "./routed-model.ts";
 
 const finalReport = <T extends { details?: object }>(value: T, id: string) =>
@@ -1861,7 +1861,7 @@ export default function subagents(pi: ExtensionAPI) {
     })();
   });
 
-  // Switchyard's web app shows the runs and stats as views instead of the TUI list.
+  // PiFi's web app shows the runs and stats as views instead of the TUI list.
   onWebCommand(pi, ["subagents"], (_n, args) => args === "" || /^stats(\s+(all|--all))?$/u.test(args), (_n, args, ctx) => {
     const usdText = (v: number | undefined) => (v === undefined ? "-" : `$${v.toFixed(2)}`);
     if (args.startsWith("stats")) {

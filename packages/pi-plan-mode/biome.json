@@ -6,7 +6,7 @@
     "useIgnoreFile": true
   },
   "files": {
-    "includes": ["**", "!package-lock.json", "!src/switchyard/contract.ts"]
+    "includes": ["**", "!package-lock.json", "!src/pifi/contract.ts"]
   },
   "formatter": {
     "indentStyle": "space",

@@ -4,11 +4,11 @@ description: Connect interactive Pi sessions to Herdr metadata, notifications, p
 plugin: pi-herdr
 ---
 
-## Switchyard
+## PiFi
 
-On hosts with Switchyard adapter contract v2, the optional adapter makes each `herdr` call one transcript row naming the action and the agent (`Messaged reviewer · queue · awaiting reply`, `Spawned fix-login · worktree · fix-login`), opening to the message or task. Older hosts show their generic tool row.
+On hosts with PiFi adapter contract v2, the optional adapter makes each `herdr` call one transcript row naming the action and the agent (`Messaged reviewer · queue · awaiting reply`, `Spawned fix-login · worktree · fix-login`), opening to the message or task. Older hosts show their generic tool row.
 
-See the [Switchyard integration contract](/architecture/switchyard/).
+See the [PiFi integration contract](/architecture/pifi/).
 
 ## Quick reference
 

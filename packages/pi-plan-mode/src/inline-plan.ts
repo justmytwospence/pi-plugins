@@ -38,7 +38,7 @@ import {
 } from "./approval-picker.ts";
 import { editInTerminal, externalEditorCommand } from "./external-editor.ts";
 import { PLAN_STANDARD } from "./handoff.ts";
-import { remoteUi } from "./switchyard-remote.ts";
+import { remoteUi } from "./pifi-remote.ts";
 
 export { EDIT, HERE, KEEP, OPTION_MAX, SAVE } from "./approval-picker.ts";
 

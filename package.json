@@ -62,19 +62,19 @@
       "./packages/pi-cc-render/themes/cc-light.json"
     ]
   },
-  "switchyard": {
+  "pifi": {
     "adapter": [
-      "./packages/pi-ask-user-question/src/switchyard",
-      "./packages/pi-tool-gate/src/switchyard",
-      "./packages/pi-plan-mode/src/switchyard",
-      "./packages/pi-subagents/src/switchyard",
-      "./packages/pi-todo/src/switchyard",
-      "./packages/pi-bg/src/switchyard",
-      "./packages/pi-next-prompt/src/switchyard",
-      "./packages/pi-issues/src/switchyard",
-      "./packages/pi-herdr/src/switchyard",
-      "./packages/pi-system1/src/switchyard",
-      "./packages/pi-status-footer/src/switchyard"
+      "./packages/pi-ask-user-question/src/pifi",
+      "./packages/pi-tool-gate/src/pifi",
+      "./packages/pi-plan-mode/src/pifi",
+      "./packages/pi-subagents/src/pifi",
+      "./packages/pi-todo/src/pifi",
+      "./packages/pi-bg/src/pifi",
+      "./packages/pi-next-prompt/src/pifi",
+      "./packages/pi-issues/src/pifi",
+      "./packages/pi-herdr/src/pifi",
+      "./packages/pi-system1/src/pifi",
+      "./packages/pi-status-footer/src/pifi"
     ]
   },
   "peerDependencies": {
@@ -106,7 +106,7 @@
     "release": "node scripts/release.mjs",
     "version:set": "node scripts/set-version.mjs",
     "check:clients": "node scripts/test-remote-clients.mjs",
-    "check:switchyard": "node scripts/check-switchyard.mjs",
+    "check:pifi": "node scripts/check-pifi.mjs",
     "postinstall": "node packages/pi-interactive-shell/scripts/prepare-pty.cjs"
   },
   "allowScripts": {

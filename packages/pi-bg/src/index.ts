@@ -73,7 +73,7 @@ import {
   stoppable,
 } from "./activity.ts";
 import { type DialogResult, TasksDialog } from "./dialog.ts";
-import { onWebCommand, tasksWebView } from "./switchyard-web.ts";
+import { onWebCommand, tasksWebView } from "./pifi-web.ts";
 import { FULL_SCREEN } from "./frame.ts";
 import { PillView } from "./pill.ts";
 import { LiveRows } from "./live-rows.ts";
@@ -1444,7 +1444,7 @@ export default function piBg(pi: ExtensionAPI) {
   // Claude Code's /tasks and /bashes, Codex's /ps, and our own /bg.
   for (const name of ["tasks", "bashes", "ps", "bg"]) pi.registerCommand(name, tasksCommand);
 
-  // Switchyard's web app shows the task list as a view instead of the TUI dialog.
+  // PiFi's web app shows the task list as a view instead of the TUI dialog.
   onWebCommand(pi, ["tasks", "bashes", "ps", "bg"], (_n, args) => args === "", () => tasksWebView(reg.list(sessionId)));
 
   // Codex's /stop: stop every background task this pi started (kept services from earlier sessions

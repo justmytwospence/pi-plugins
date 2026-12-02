@@ -12,7 +12,7 @@ for (const { source, copies } of transcriptHelpers) {
   for (const copy of copies) assert.equal(readFileSync(resolve(root, copy), 'utf8'), expected, `generated transcript helper drift: ${copy}`);
 }
 const identical = [
-  ['pi-ask-user-question','pi-plan-mode','pi-tool-gate'].map(p => `packages/${p}/src/switchyard-remote.ts`),
+  ['pi-ask-user-question','pi-plan-mode','pi-tool-gate'].map(p => `packages/${p}/src/pifi-remote.ts`),
   ['pi-context','pi-cc-render'].map(p => `packages/${p}/src/context-metadata.ts`),
   ['pi-plan-mode','pi-status-footer','pi-sidebar','pi-compact-plan','pi-cache-guard','pi-subagents'].map(p => `packages/${p}/src/routed-model.ts`),
   ['pi-status-footer','pi-tool-gate','pi-plan-mode','pi-context','pi-cache-guard','pi-cc-render','pi-system1','pi-sidebar'].map(p => `packages/${p}/src/footer-actions.ts`),
@@ -112,18 +112,18 @@ for (const name of components) {
   }
 }
 // Adapters ship with the independently selectable component, not a runtime sibling or host SDK.
-// Each keeps an identical copy of Switchyard's contract type file and the same feature guard.
+// Each keeps an identical copy of PiFi's contract type file and the same feature guard.
 const SUPPORTS = `const supports = (ctx: { readonly features?: readonly string[] }, feature: AdapterFeature): boolean =>
   ctx.features?.includes(feature) === true;`;
 const contracts = [];
-for (const entry of manifest.switchyard.adapter) {
+for (const entry of manifest.pifi.adapter) {
   const dir = resolve(root,entry);
   const componentName = relative(resolve(root,'packages'),dir).split(sep)[0];
   assert(components.includes(componentName),`adapter belongs to a selectable component: ${entry}`);
   const component = resolve(root,'packages',componentName);
   assert(!relative(component,dir).startsWith('..'),`adapter must stay inside its component: ${entry}`);
   const pkg = JSON.parse(readFileSync(resolve(component,'package.json'),'utf8'));
-  const adapter = JSON.parse(readFileSync(resolve(dir,'switchyard-adapter.json'),'utf8'));
+  const adapter = JSON.parse(readFileSync(resolve(dir,'pifi-adapter.json'),'utf8'));
   assert.equal(adapter.target.extension,pkg.name,`adapter targets its own component: ${entry}`);
   assert(adapter.target.entrypoints?.length,`adapter declares target entrypoints: ${entry}`);
   for (const target of adapter.target.entrypoints) {
@@ -132,7 +132,7 @@ for (const entry of manifest.switchyard.adapter) {
     assert(pkg.pi?.extensions ? pkg.pi.extensions.some(p => resolve(component,p) === resolve(component,target)) : target === 'index.ts',
       `target entrypoint is independently selectable: ${entry} -> ${target}`);
   }
-  assert(existsSync(resolve(component,'test/switchyard.test.ts')) || existsSync(resolve(dir,'switchyard.test.ts')),
+  assert(existsSync(resolve(component,'test/pifi.test.ts')) || existsSync(resolve(dir,'pifi.test.ts')),
     `adapter has a package-owned test: ${entry}`);
   const server = resolve(dir,adapter.server);
   assert(!relative(dir,server).startsWith('..'),`adapter entry stays inside its directory: ${entry}`);
@@ -148,13 +148,13 @@ for (const entry of manifest.switchyard.adapter) {
   assert.equal(loaded.status,0,`adapter independently loads: ${entry}\n${loaded.stderr}`);
 }
 for (const file of contracts.slice(1)) {
-  assert.equal(readFileSync(resolve(root,file),'utf8'),readFileSync(resolve(root,contracts[0]),'utf8'),`Switchyard contract copy drift: ${file}`);
+  assert.equal(readFileSync(resolve(root,file),'utf8'),readFileSync(resolve(root,contracts[0]),'utf8'),`PiFi contract copy drift: ${file}`);
 }
 const skillCheck = spawnSync(process.execPath, [
-  '.agents/skills/switchyard-plugin-development/scripts/check.mjs',
-  '--lock', 'skills-lock.json', '--mirror', '.claude/skills/switchyard-plugin-development',
+  '.agents/skills/pifi-plugin-development/scripts/check.mjs',
+  '--lock', 'skills-lock.json', '--mirror', '.claude/skills/pifi-plugin-development',
 ], { cwd: root, encoding: 'utf8' });
-assert.equal(skillCheck.status, 0, `Switchyard skill integrity: ${skillCheck.stdout}${skillCheck.stderr}`);
+assert.equal(skillCheck.status, 0, `PiFi skill integrity: ${skillCheck.stdout}${skillCheck.stderr}`);
 const { plugins } = await import('../site/src/data/plugins.mjs');
 const names = plugins.map(p => p.id ?? p.name ?? p.slug);
 assert.deepEqual(new Set(names),new Set(components),'public catalog matches selectable manifest');

@@ -5,14 +5,14 @@
       "~/Projects/ovis",
       "~/Projects/collie",
       "~/Projects/homelab",
-      "~/Projects/switchyard"
+      "~/Projects/pifi"
     ],
     "write": [
       "~/Projects/dotfiles",
       "~/Projects/herdr-web-ui",
       "~/Projects/collie",
       "~/Projects/pi-marimo",
-      "~/Projects/switchyard"
+      "~/Projects/pifi"
     ]
   }
 }

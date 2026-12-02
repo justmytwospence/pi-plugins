@@ -1,4 +1,4 @@
-// A task's state as data, for remote hosts. Switchyard's adapter gets only the footer status text in
+// A task's state as data, for remote hosts. PiFi's adapter gets only the footer status text in
 // RPC mode (and nothing at all from a terminal session); a `pi-bg:task` session entry at each change
 // that matters (queue, admission reason, start, ready, end, and progress moving to another tenth)
 // lets it list the tasks with their state and times without parsing that text. pi-bg never reads

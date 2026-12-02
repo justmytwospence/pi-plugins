@@ -4,11 +4,11 @@ description: Configure a shared native classifier waterfall and request typed ju
 plugin: pi-system1
 ---
 
-## Switchyard
+## PiFi
 
-On hosts with Switchyard adapter contract v2, the optional adapter makes each `system1_judge` call one transcript row, `Judged only_reads, risky · jev · 0.8s`, opening to each question's answer (a probability, choice or score) or the failure's reason. Older hosts show their generic tool row.
+On hosts with PiFi adapter contract v2, the optional adapter makes each `system1_judge` call one transcript row, `Judged only_reads, risky · jev · 0.8s`, opening to each question's answer (a probability, choice or score) or the failure's reason. Older hosts show their generic tool row.
 
-See the [Switchyard integration contract](/architecture/switchyard/).
+See the [PiFi integration contract](/architecture/pifi/).
 
 ## Quick reference
 

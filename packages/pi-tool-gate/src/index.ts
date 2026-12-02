@@ -13,7 +13,7 @@
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { readFileSync, realpathSync } from "node:fs";
-import { remoteUi } from "./switchyard-remote.ts";
+import { remoteUi } from "./pifi-remote.ts";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth } from "@earendil-works/pi-tui";
 import {

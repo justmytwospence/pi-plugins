@@ -37,7 +37,7 @@ import {
 } from "@earendil-works/pi-tui";
 import { beginComposition, type EditorCreator, editorOwnsCancel, inline, type ProseEditor } from "./editor.ts";
 import type { CallView } from "./view.ts";
-import { raceRemote, type RemoteUi } from "./switchyard-remote.ts";
+import { raceRemote, type RemoteUi } from "./pifi-remote.ts";
 
 /** Pi 1.5's `blocked` option for inline `ctx.ui.custom()` (OSC 7501 program status). The 1.2.0 types here lack it, hence the cast; older Pi ignores it. */
 const blockedOn = (kind: "question" | "permission" | "auth", message: string) => ({ blocked: { kind, message } }) as never;

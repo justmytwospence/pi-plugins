@@ -1,4 +1,4 @@
-// What an approval dialog asks about, as data. Remote hosts (Switchyard's adapter) get only the
+// What an approval dialog asks about, as data. Remote hosts (PiFi's adapter) get only the
 // dialog's title text; this session entry, appended just before the dialog opens, lets them show the
 // same facts without parsing that text. Never read back by the gate: decisions do not depend on it.
 

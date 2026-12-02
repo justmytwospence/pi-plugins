@@ -316,7 +316,7 @@ function providerUsageLabel(provider: string): string {
 
 /**
  * Format the active provider's subscription usage into a compact, human-readable status string
- * for remote clients (Switchyard's `status-footer` adapter parses it; generic Status panels
+ * for remote clients (PiFi's `status-footer` adapter parses it; generic Status panels
  * display it as-is). Returns undefined when no quota data is available (never invents zero).
  */
 export function formatUsageStatus(input: {

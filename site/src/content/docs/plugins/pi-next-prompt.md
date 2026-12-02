@@ -4,11 +4,11 @@ description: Offer one concrete follow-up as editable ghost text, with optional 
 plugin: pi-next-prompt
 ---
 
-## Switchyard
+## PiFi
 
-On hosts with Switchyard adapter contract v2, the optional adapter makes each `offer_prompt` and `offer_terminal` call one transcript row, `Offered prompt /reload · displayed` (or `queued behind a draft`, `blocked`), opening to the whole text when it spans several lines. Older hosts show their generic tool row.
+On hosts with PiFi adapter contract v2, the optional adapter makes each `offer_prompt` and `offer_terminal` call one transcript row, `Offered prompt /reload · displayed` (or `queued behind a draft`, `blocked`), opening to the whole text when it spans several lines. Older hosts show their generic tool row.
 
-See the [Switchyard integration contract](/architecture/switchyard/).
+See the [PiFi integration contract](/architecture/pifi/).
 
 ## Quick reference
 

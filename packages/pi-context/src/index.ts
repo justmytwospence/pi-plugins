@@ -23,7 +23,7 @@ import {
 
 import { queryContextMetadata } from "./context-metadata.ts";
 import { appendReport, registerReportRenderer } from "./transcript-style.ts";
-import { onWebCommand, section, table as webTable, text as webText } from "./switchyard-web.ts";
+import { onWebCommand, section, table as webTable, text as webText } from "./pifi-web.ts";
 import { FOOTER_ACTIONS_CHANNEL, type FooterActionsRequest } from "./footer-actions.ts";
 
 export * from "./breakdown.ts";
@@ -361,7 +361,7 @@ export default function contextExtension(pi: ExtensionAPI): void {
     }
   }
 
-  // Switchyard's web app shows the breakdown as a view instead of the TUI overlay.
+  // PiFi's web app shows the breakdown as a view instead of the TUI overlay.
   onWebCommand(pi, ["context"], () => true, (_n, _args, ctx) => {
     const usage = ctx.getContextUsage();
     const contextWindow = usage?.contextWindow ?? ctx.model?.contextWindow ?? 0;

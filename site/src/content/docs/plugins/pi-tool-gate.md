@@ -4,11 +4,11 @@ description: Choose a work, chat or plan workflow and tool approvals separately,
 plugin: pi-tool-gate
 ---
 
-## Switchyard
+## PiFi
 
-The optional adapter shows an approval docked above Switchyard's input, with one action per option (Allow once first, Block in red). On hosts with adapter contract v2 it is marked as an approval, so the tool row it holds stays in the transcript and no number key answers it; the dialog shows the facts the gate records in its `tool-gate:approval-request` entry (tool, action, directory, hold, the agent's case, the rules or folders an allow would save) with a multi-line or long shell command in full below them. The gate's statuses become one **Mode** tracker above the input (`work · auto`, opening to workflow, approvals, permission prompts and the gate's counts). Older hosts keep the field table and the generic Status panel. Approval decisions and policy stay in the gate.
+The optional adapter shows an approval docked above PiFi's input, with one action per option (Allow once first, Block in red). On hosts with adapter contract v2 it is marked as an approval, so the tool row it holds stays in the transcript and no number key answers it; the dialog shows the facts the gate records in its `tool-gate:approval-request` entry (tool, action, directory, hold, the agent's case, the rules or folders an allow would save) with a multi-line or long shell command in full below them. The gate's statuses become one **Mode** tracker above the input (`work · auto`, opening to workflow, approvals, permission prompts and the gate's counts). Older hosts keep the field table and the generic Status panel. Approval decisions and policy stay in the gate.
 
-See the [Switchyard integration contract](/architecture/switchyard/).
+See the [PiFi integration contract](/architecture/pifi/).
 
 ## Quick reference
 
@@ -188,6 +188,6 @@ When the selected classifier is unavailable or returns an incomplete or invalid 
 
 The classifier can receive the active branch's stored approved-plan snapshot, capped at 12,000 characters, rather than the mutable plan file. The next user message expires it; a fresh approval can establish a new snapshot. It is context subordinate to current instructions and explicit rules, not blanket permission.
 
-In a Switchyard-bridged terminal session, a held call appears both in the native approval dialog and on a Switchyard card. The first complete answer closes both; editing a rule requires a separate explicit approval. The mirror adds no authorization or grant scopes. Without the bridge the native dialog remains, and RPC sessions continue to use their ordinary dialogs. Follow-up message and rule-edit forms use portable dialogs; without the adapter, Switchyard presents generic dialogs.
+In a PiFi-bridged terminal session, a held call appears both in the native approval dialog and on a PiFi card. The first complete answer closes both; editing a rule requires a separate explicit approval. The mirror adds no authorization or grant scopes. Without the bridge the native dialog remains, and RPC sessions continue to use their ordinary dialogs. Follow-up message and rule-edit forms use portable dialogs; without the adapter, PiFi presents generic dialogs.
 
 A pi-subagents child starts with the parent's approval setting, and in chat when the parent is in chat or plan, through the optional `pi-plugins.subagent-env.v1` environment contract (honored only in a process marked as a subagent; its own branch records win). Headless pi-subagents cancel approval dialogs and report a permission blocker to the parent; they never approve a gated action automatically. The `herdr:blocked` event marks an open dialog for a listening Herdr integration; without a listener it has no effect. Status footer shows workflow as a bold lowercase `work`, `chat` or `plan` landmark and approvals separately, preserving the gate's status notice; it is not required. Badge hues depend on the theme, and the explanation and key hint stay subdued. See [Troubleshooting](/guides/troubleshooting/) and the [source and tests](https://github.com/justmytwospence/pi-plugins/tree/main/packages/pi-tool-gate) for exact bypasses and failure behavior.

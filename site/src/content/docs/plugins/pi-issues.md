@@ -4,11 +4,11 @@ description: Start GitHub issues in linked-branch worktrees and set issue status
 plugin: pi-issues
 ---
 
-## Switchyard
+## PiFi
 
-On hosts with Switchyard adapter contract v2, the optional adapter makes each `issue` call one transcript row: `Started issue #12 · login-retry` or `Set issue status #12 · Done`. Older hosts show their generic tool row.
+On hosts with PiFi adapter contract v2, the optional adapter makes each `issue` call one transcript row: `Started issue #12 · login-retry` or `Set issue status #12 · Done`. Older hosts show their generic tool row.
 
-See the [Switchyard integration contract](/architecture/switchyard/).
+See the [PiFi integration contract](/architecture/pifi/).
 
 ## Quick reference
 

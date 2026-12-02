@@ -4,9 +4,9 @@ Maintainer rules for keeping the suite's dialogs, footer and below-editor widget
 
 Ovis and Collie target main only. Pi Sidebar's conversation, draft and controls are not additional remote targets; its declared frame boundaries exist only to exclude it while reading main. Do not add Sidebar focus switching or a focus protocol to either client. This does not remove Ovis's own workspace/pane navigation.
 
-## Switchyard compatibility
+## PiFi compatibility
 
-Switchyard uses a separate structured adapter and remote-UI contract, not Ovis or Collie's screen parsing. See the [integration contract](../site/src/content/docs/architecture/switchyard.md). A passing screen-reader check does not prove Switchyard compatibility, nor does a passing Switchyard check prove either screen reader works. Adapter and remote-UI changes need a portable fallback and relevant cross-repository checks.
+PiFi uses a separate structured adapter and remote-UI contract, not Ovis or Collie's screen parsing. See the [integration contract](../site/src/content/docs/architecture/pifi.md). A passing screen-reader check does not prove PiFi compatibility, nor does a passing PiFi check prove either screen reader works. Adapter and remote-UI changes need a portable fallback and relevant cross-repository checks.
 
 ## Startup context chart
 

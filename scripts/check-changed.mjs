@@ -6,7 +6,7 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { needsSwitchyard } from './lib/switchyard-changes.mjs';
+import { needsPiFi } from './lib/pifi-changes.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -19,12 +19,12 @@ export function collectChangedFiles(root, base, exec = execFileSync) {
   ])];
 }
 
-export function runSelectedChecks({ tasks, components, switchyard }, run) {
+export function runSelectedChecks({ tasks, components, pifi }, run) {
   let status = 0;
   const check = (args) => { if (run(args) !== 0) status = 1; };
   if (tasks.length) check(['scripts/test-suite.mjs', '--only', tasks.join(',')]);
   if (components.length) check(['scripts/check-components.mjs', ...components]);
-  if (switchyard) check(['scripts/check-switchyard.mjs']);
+  if (pifi) check(['scripts/check-pifi.mjs']);
   return status;
 }
 
@@ -62,15 +62,15 @@ for (const path of changed) {
   if (/^scripts\/set-version/.test(path)) suite.add('set-version');
   if (/^scripts\/release/.test(path) || path === 'scripts/lib/release.mjs') suite.add('release');
   if (path.startsWith('scripts/remote-clients/') || path === 'scripts/lib/remote-client-paths.mjs') suite.add('client-paths');
-  if (['scripts/check-changed.mjs', 'scripts/check-changed.test.mjs', 'scripts/lib/switchyard-changes.mjs'].includes(path)) suite.add('changed-checks');
-  if (path.startsWith('.agents/skills/switchyard-plugin-development/') || path.startsWith('.claude/skills/switchyard-plugin-development/') || path === 'skills-lock.json') suite.add('contracts');
+  if (['scripts/check-changed.mjs', 'scripts/check-changed.test.mjs', 'scripts/lib/pifi-changes.mjs'].includes(path)) suite.add('changed-checks');
+  if (path.startsWith('.agents/skills/pifi-plugin-development/') || path.startsWith('.claude/skills/pifi-plugin-development/') || path === 'skills-lock.json') suite.add('contracts');
 }
 const tasks = [...suite].filter((name) => known.includes(name));
 
-const switchyard = needsSwitchyard(changed);
-console.log(`changed: ${changed.length} files; suite: ${tasks.join(', ') || 'none'}; components: ${components.join(', ') || 'none'}; switchyard: ${switchyard ? 'selected' : 'not selected'}`);
-if (!tasks.length && !components.length && !switchyard) console.log('nothing to check');
-return runSelectedChecks({ tasks, components, switchyard }, (args) =>
+const pifi = needsPiFi(changed);
+console.log(`changed: ${changed.length} files; suite: ${tasks.join(', ') || 'none'}; components: ${components.join(', ') || 'none'}; pifi: ${pifi ? 'selected' : 'not selected'}`);
+if (!tasks.length && !components.length && !pifi) console.log('nothing to check');
+return runSelectedChecks({ tasks, components, pifi }, (args) =>
   spawnSync(process.execPath, args, { cwd: root, stdio: 'inherit' }).status);
 }
 

@@ -1,0 +1,60 @@
+name: PiFi
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: '0 12 * * 1'
+  workflow_dispatch:
+concurrency:
+  group: pifi-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  pifi-compat:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        pi: ['1.4.0', '1.5.0', '1.5.2']
+    env:
+      PIFI_DIR: ${{ github.workspace }}/../pifi
+      TYPESAFE_API_KEY: ''
+      OPENAI_API_KEY: ''
+      ANTHROPIC_API_KEY: ''
+      GEMINI_API_KEY: ''
+      OPENROUTER_API_KEY: ''
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '24' }
+      - run: |
+          commit=$(node -p "require('./.github/compat-pifi.json').commit")
+          git clone --no-checkout https://github.com/justmytwospence/pifi.git "$PIFI_DIR"
+          git -C "$PIFI_DIR" checkout --detach "$commit"
+          echo "PNPM_VERSION=$(node -p "require(process.env.PIFI_DIR + '/package.json').packageManager.split('@')[1]")" >> "$GITHUB_ENV"
+      - uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+          package_json_file: ${{ env.PIFI_DIR }}/package.json
+      - run: npm install -g @earendil-works/pi-coding-agent@${{ matrix.pi }}
+      - run: |
+          npm ci
+          for component in pi-ask-user-question pi-tool-gate pi-plan-mode pi-subagents pi-todo pi-bg; do
+            npm ci --prefix "packages/$component"
+          done
+      # The counterpart is deliberately built here, never by check:pifi itself.
+      - run: pnpm install --frozen-lockfile && pnpm build
+        working-directory: ${{ env.PIFI_DIR }}
+      - run: npm run check:pifi
+  pifi:
+    name: PiFi compatibility
+    needs: [pifi-compat]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require the compatibility matrix
+        env:
+          MATRIX_RESULT: ${{ needs.pifi-compat.result }}
+        run: test "$MATRIX_RESULT" = success

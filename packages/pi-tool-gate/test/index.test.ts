@@ -13,7 +13,7 @@ import { SYSTEM1_CHANGED } from "../src/system1.js";
 import { WORKAROUNDS } from "../src/judge.ts";
 import { assistantEntry, fakeJev, harness, usage, userEntry } from "./harness.ts";
 import { PROMPTING_DISABLED, PROMPTING_STATUS_KEY } from "../src/prompting.ts";
-import { REMOTE_UI_CHANNEL } from "../src/switchyard-remote.ts";
+import { REMOTE_UI_CHANNEL } from "../src/pifi-remote.ts";
 import * as views from "../src/view.ts";
 
 let configDir: string;
@@ -1429,7 +1429,7 @@ describe("herdr", () => {
         await h.emit("before_agent_start", { prompt: "x" }, ctx);
         const result: any = await h.emit("tool_call", call("bash", { command: "npm publish" }), ctx);
         expect(result?.block).toBe(answer === "Block" ? true : undefined);
-        const events = h.events.filter((e) => e.channel !== "switchyard.remote-ui.v1");
+        const events = h.events.filter((e) => e.channel !== "pifi.remote-ui.v1");
         expect(events.map((e) => e.channel)).toEqual(["herdr:blocked", "ui.select", "herdr:blocked"]);
         expect(events[0]?.data).toEqual({ active: true, label: "Allow? bash — npm publish" });
         expect(events[1]?.data).toContain("Action: bash\nTarget: npm publish");
@@ -1448,7 +1448,7 @@ describe("herdr", () => {
       });
       await h.emit("before_agent_start", { prompt: "x" }, ctx);
       await expect(h.emit("tool_call", call("bash", { command: "npm publish" }), ctx)).rejects.toThrow(/dialog failed/u);
-      expect(h.events.filter((e) => e.channel !== "switchyard.remote-ui.v1").map((e) => [e.channel, e.data.active ?? "select"])).toEqual([
+      expect(h.events.filter((e) => e.channel !== "pifi.remote-ui.v1").map((e) => [e.channel, e.data.active ?? "select"])).toEqual([
         ["herdr:blocked", true],
         ["ui.select", "select"],
         ["herdr:blocked", false],

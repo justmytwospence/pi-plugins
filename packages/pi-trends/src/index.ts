@@ -11,7 +11,7 @@ import { Key, matchesKey, truncateToWidth, visibleWidth } from "@earendil-works/
 import { formatCost, formatDuration, formatTokens, METRICS, type Metric, normalize, plot, slots, sparkline, window } from "./chart.ts";
 import { collectTurns, type TurnStat } from "./turns.ts";
 import { appendReport, registerReportRenderer } from "./transcript-style.ts";
-import { onWebCommand, section, table as webTable, text as webText } from "./switchyard-web.ts";
+import { onWebCommand, section, table as webTable, text as webText } from "./pifi-web.ts";
 
 export const DEFAULT_SHORTCUT = "alt+g";
 const WIDGET_KEY = "pi-trends";
@@ -356,7 +356,7 @@ export default function trendsExtension(pi: ExtensionAPI): void {
     });
   }
 
-  // Switchyard's web app shows the trends as a view instead of the TUI overlay.
+  // PiFi's web app shows the trends as a view instead of the TUI overlay.
   onWebCommand(pi, ["trends"], (_n, args) => args === "", (_n, _args, ctx) => {
     const turns = turnsFor(ctx, pi.getThinkingLevel());
     const actions = [

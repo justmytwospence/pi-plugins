@@ -140,7 +140,7 @@ const hiddenCustomEntries = new Set([
   "rewind-checkpoint",
   "compact-thinking-duration",
   "system1:decision",
-  "switchyard-human-input",
+  "pifi-human-input",
 ]);
 
 /** Whether an entry appended after the row puts something visible below it. */

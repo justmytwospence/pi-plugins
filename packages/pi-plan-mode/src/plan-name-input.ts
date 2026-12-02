@@ -9,7 +9,7 @@ import {
   truncateToWidth,
   wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
-import { type RemoteUi, raceRemote } from "./switchyard-remote.ts";
+import { type RemoteUi, raceRemote } from "./pifi-remote.ts";
 
 interface PlanNameOptions {
   suggestion?: string;

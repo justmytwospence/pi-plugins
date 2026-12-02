@@ -18,7 +18,7 @@ import { embeddedEditorFactory } from "./editor.ts";
 import { diffTrees, repoRoot, snapshot } from "./git.ts";
 import { openInSplit, withZoom } from "./herdr.ts";
 import { type FileDiff, parseDiff } from "./parse.ts";
-import { onWebCommand, section, text as webText } from "./switchyard-web.ts";
+import { onWebCommand, section, text as webText } from "./pifi-web.ts";
 import { defaultScope, parseScopeArgs, resolveScope, type ScopeRequest } from "./scopes.ts";
 import {
 	CHECKPOINT_ENTRY,
@@ -271,7 +271,7 @@ export default function (pi: ExtensionAPI) {
 		}
 	}
 
-	// Switchyard's web app shows the diff as a view instead of the full-screen overlay.
+	// PiFi's web app shows the diff as a view instead of the full-screen overlay.
 	const filePatch = (f: FileDiff): string => {
 		const out = [`--- a/${f.oldPath}`, `+++ b/${f.newPath}`];
 		for (const h of f.hunks) {

@@ -3,7 +3,7 @@ import { initTheme } from "@earendil-works/pi-coding-agent";
 import { Editor, setKeybindings } from "@earendil-works/pi-tui";
 import type { EditorCreator } from "../src/editor.ts";
 import { beforeAll, describe, expect, test, vi } from "vitest";
-import type { RemoteUi } from "../src/switchyard-remote.ts";
+import type { RemoteUi } from "../src/pifi-remote.ts";
 import { type Approval, type ApprovalAnswer, askApproval } from "../src/prompt.ts";
 
 const sdk = import.meta.resolve("@earendil-works/pi-coding-agent");

@@ -331,7 +331,7 @@ describe("the gate", () => {
     expect(await h.emit("tool_call", call("read", { path: "~/Projects/other/a.ts" }, "t2"), ctx)).toBeUndefined();
     expect(ctx.ui.selects[0]?.options).toEqual(["Allow once", "Allow folder for this session", "Allow folder in this project", "Allow folder everywhere", "Block", "Block with a message"]);
     expect(ctx.ui.selects[0]?.title).toMatch(/\nFolder: reads in ~\/Projects\/other\nProject saves:/u);
-    // The same facts as data, for Switchyard's adapter, matched by the dialog's exact title.
+    // The same facts as data, for PiFi's adapter, matched by the dialog's exact title.
     const requests = h.entries.filter((e) => e.customType === "tool-gate:approval-request");
     expect(requests).toHaveLength(1);
     expect(requests[0]!.data).toMatchObject({

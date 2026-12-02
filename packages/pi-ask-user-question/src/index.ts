@@ -17,7 +17,7 @@ import { type DialogResult, type Details, errorResult, toolResult, userWords } f
 import { askWithDialogs } from "./rpc.ts";
 import { NO_UI_MESSAGE, normalize, type Params, ParamsSchema, type Question, TOOL_NAME, validate } from "./schema.ts";
 import { offerUserWords } from "./user-words.ts";
-import { raceRemote, remoteUi } from "./switchyard-remote.ts";
+import { raceRemote, remoteUi } from "./pifi-remote.ts";
 import { ASK_SERVICE_CHANNEL, type AskServiceFn, type AskServiceRequest } from "./service.ts";
 
 const LABEL_WIDTH = 60;

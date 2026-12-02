@@ -42,9 +42,9 @@ function ciFixture(responses = {}) {
 test('release CI queries both push workflows on exact HEAD', async () => {
   const f = ciFixture();
   await waitForReleaseCi(SHA, f.options);
-  assert.deepEqual(f.calls, ['checks.yml', 'switchyard.yml'].map((workflow) => ['gh', ['run', 'list', '--workflow', workflow,
+  assert.deepEqual(f.calls, ['checks.yml', 'pifi.yml'].map((workflow) => ['gh', ['run', 'list', '--workflow', workflow,
     '--commit', SHA, '--event', 'push', '--limit', '1', '--json', 'databaseId,status,conclusion,url,headSha']]));
-  assert.deepEqual(f.logs, ['Checks: success', 'Switchyard: success']);
+  assert.deepEqual(f.logs, ['Checks: success', 'PiFi: success']);
 });
 
 test('release CI rejects mismatched HEAD before and after watching', async () => {
@@ -60,16 +60,16 @@ test('release CI rejects mismatched HEAD before and after watching', async () =>
   assert.deepEqual(g.watched, [42]);
 });
 
-test('release CI waits for missing Switchyard run and fails closed', async () => {
-  const f = ciFixture({ 'switchyard.yml': [null] });
-  await assert.rejects(waitForReleaseCi(SHA, f.options), /no Switchyard run/);
+test('release CI waits for missing PiFi run and fails closed', async () => {
+  const f = ciFixture({ 'pifi.yml': [null] });
+  await assert.rejects(waitForReleaseCi(SHA, f.options), /no PiFi run/);
   assert.equal(f.sleeps.length, 18);
   assert.ok(f.sleeps.every((ms) => ms === 10_000));
 });
 
 test('release CI rejects failure, cancellation, skipped runs and API errors', async () => {
   for (const conclusion of ['failure', 'cancelled', 'skipped']) {
-    const f = ciFixture({ 'switchyard.yml': [{ databaseId: 1, headSha: SHA, status: 'completed', conclusion }] });
+    const f = ciFixture({ 'pifi.yml': [{ databaseId: 1, headSha: SHA, status: 'completed', conclusion }] });
     await assert.rejects(waitForReleaseCi(SHA, f.options), new RegExp(conclusion));
   }
   const f = ciFixture({ 'checks.yml': [new Error('API unavailable')] });
@@ -94,9 +94,9 @@ test('release CI fails closed if no matching run ever appears', async () => {
 });
 
 test('release CI dry run reports missing workflows without waiting', async () => {
-  const f = ciFixture({ 'checks.yml': [null], 'switchyard.yml': [null] });
+  const f = ciFixture({ 'checks.yml': [null], 'pifi.yml': [null] });
   await waitForReleaseCi(SHA, { ...f.options, dryRun: true });
-  assert.deepEqual(f.logs, ['Checks: no run yet for aaaaaaa', 'Switchyard: no run yet for aaaaaaa']);
+  assert.deepEqual(f.logs, ['Checks: no run yet for aaaaaaa', 'PiFi: no run yet for aaaaaaa']);
   assert.deepEqual(f.sleeps, []);
   assert.deepEqual(f.watched, []);
 });

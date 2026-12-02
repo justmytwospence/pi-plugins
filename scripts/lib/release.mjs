@@ -3,7 +3,7 @@ export const SPEC = /git:github\.com\/justmytwospence\/pi-plugins@v\d+\.\d+\.\d+
 const PIN = /"git:github\.com\/justmytwospence\/pi-plugins@v\d+\.\d+\.\d+": "[0-9a-f]{40}"/g;
 
 export async function waitForReleaseCi(sha, { run, watch, sleep, dryRun = false, log = console.log }) {
-  for (const [workflow, label] of [['checks.yml', 'Checks'], ['switchyard.yml', 'Switchyard']]) {
+  for (const [workflow, label] of [['checks.yml', 'Checks'], ['pifi.yml', 'PiFi']]) {
     const list = () => JSON.parse(run('gh', ['run', 'list', '--workflow', workflow, '--commit', sha, '--event', 'push', '--limit', '1',
       '--json', 'databaseId,status,conclusion,url,headSha']) || '[]')[0];
     const verifySha = (result) => {

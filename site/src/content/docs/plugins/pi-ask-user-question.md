@@ -4,11 +4,11 @@ description: Ask structured multiple-choice questions with optional previews, fr
 plugin: pi-ask-user-question
 ---
 
-## Switchyard
+## PiFi
 
-The optional adapter shows every question of a call in one form, docked above Switchyard's input, with step chips and number keys for the options. On hosts with adapter contract v2 the dialog is marked as a question, so the `ask_user_question` row stays out of the transcript while the dock owns it; once answered, the transcript keeps one outcome line, and where no dialog stands for the call (answered in the terminal) the row reads `Asked <headers>` with the answers, opening to each question and its answer. Older hosts show the same form without the row changes. Answers are mapped back onto Pi's own dialog sequence; nothing is answered automatically.
+The optional adapter shows every question of a call in one form, docked above PiFi's input, with step chips and number keys for the options. On hosts with adapter contract v2 the dialog is marked as a question, so the `ask_user_question` row stays out of the transcript while the dock owns it; once answered, the transcript keeps one outcome line, and where no dialog stands for the call (answered in the terminal) the row reads `Asked <headers>` with the answers, opening to each question and its answer. Older hosts show the same form without the row changes. Answers are mapped back onto Pi's own dialog sequence; nothing is answered automatically.
 
-See the [Switchyard integration contract](/architecture/switchyard/).
+See the [PiFi integration contract](/architecture/pifi/).
 
 ## Quick reference
 
@@ -109,7 +109,7 @@ RPC uses one native dialog per question. Single-select offers numbered options f
 
 While a dialog is open, the tool emits a `herdr:blocked` hold, released on answer, decline, or error. Herdr's own Pi integration consumes this event; pi-herdr is not required to handle blocked state. Elsewhere it has no effect.
 
-Other extensions can open the same dialog for their own questions: emit `{ version: 1 }` on the `pi-plugins.ask-user-question.v1` event channel and this component sets `ask(ctx, { questions }, { signal, label })` on it, which validates the questions like the tool, holds `herdr:blocked`, and returns the answers (with notes and the Review note) or the validation error. [Compaction plan](/plugins/pi-compact-plan/) uses it for its questions and review. For Switchyard, a tool that asks through the service may put `{ askUserQuestion: { questions } }` in its `onUpdate` details before asking; the adapter shows it as one form.
+Other extensions can open the same dialog for their own questions: emit `{ version: 1 }` on the `pi-plugins.ask-user-question.v1` event channel and this component sets `ask(ctx, { questions }, { signal, label })` on it, which validates the questions like the tool, holds `herdr:blocked`, and returns the answers (with notes and the Review note) or the validation error. [Compaction plan](/plugins/pi-compact-plan/) uses it for its questions and review. For PiFi, a tool that asks through the service may put `{ askUserQuestion: { questions } }` in its `onUpdate` details before asking; the adapter shows it as one form.
 
 Headless pi-subagents cannot use this tool. Workers return decisions and permission blockers to their parent instead of opening user dialogs.
 
