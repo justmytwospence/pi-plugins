@@ -6,7 +6,7 @@ plugin: pi-tool-gate
 
 ## PiFi
 
-The optional adapter shows an approval docked above PiFi's input, with one action per option (Allow once first, Block in red). On hosts with adapter contract v2 it is marked as an approval, so the tool row it holds stays in the transcript and no number key answers it; the dialog shows the facts the gate records in its `tool-gate:approval-request` entry (tool, action, directory, hold, the agent's case, the rules or folders an allow would save) with a multi-line or long shell command in full below them. The gate's statuses become one **Mode** tracker above the input (`work · auto`, opening to workflow, approvals, permission prompts and the gate's counts). Older hosts keep the field table and the generic Status panel. Approval decisions and policy stay in the gate.
+The optional adapter shows an approval docked above PiFi's input, with one action per option (Allow once first, Block in red). On hosts with adapter contract v2 it is marked as an approval, so the tool row it holds stays in the transcript and no number key answers it; the dialog shows the facts the gate records in its `tool-gate:approval-request` entry (tool, action, directory, hold, the agent's case, the rules or folders an allow would save) with a multi-line or long shell command in full below them. The gate's statuses become one **Mode** tracker above the input (`work · auto`, opening to workflow and approvals controls, a Permission prompts On/Off control and the gate's counts). Older hosts keep the field table and the generic Status panel. Approval decisions and policy stay in the gate.
 
 See the [PiFi integration contract](/architecture/pifi/).
 

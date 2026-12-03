@@ -237,6 +237,8 @@ const MODE_COMMANDS: Record<string, string> = {
   "workflow:plan": "/mode plan",
   "approvals:auto": "/approvals auto",
   "approvals:yolo": "/approvals yolo",
+  "prompts:on": "/gate prompts on",
+  "prompts:off": "/gate prompts off",
 };
 
 /** Contract v2: the Mode tracker (with interactive controls on `adapter.commands.v1`). */
@@ -252,10 +254,7 @@ export function renderModes(ctx: AdapterContext): void {
     ...(m.prompts ? [{ label: "Permission prompts", value: m.prompts }] : []),
     ...(m.gate ? [{ label: "Gate", value: m.gate }] : []),
   ];
-  const extraFacts = [
-    ...(m.prompts ? [{ label: "Permission prompts", value: m.prompts }] : []),
-    ...(m.gate ? [{ label: "Gate", value: m.gate }] : []),
-  ];
+  const extraFacts = m.gate ? [{ label: "Gate", value: m.gate }] : [];
   const interactive = supports(ctx, "adapter.commands.v1") && typeof ctx.runCommand === "function";
   const node: UINode = interactive
     ? {
@@ -282,6 +281,19 @@ export function renderModes(ctx: AdapterContext): void {
               active: m.approvals === a,
             })),
           },
+          ...(m.prompts
+            ? [
+                {
+                  t: "actions" as const,
+                  label: "Permission prompts",
+                  layout: "segmented" as const,
+                  actions: [
+                    { id: "prompts:on", label: "On", active: m.prompts === "on" },
+                    { id: "prompts:off", label: "Off", active: m.prompts === "off" },
+                  ],
+                },
+              ]
+            : []),
           ...(extraFacts.length > 0 ? [{ t: "facts" as const, items: extraFacts }] : []),
         ],
       }

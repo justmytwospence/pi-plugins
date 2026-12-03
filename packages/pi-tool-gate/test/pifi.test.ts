@@ -362,5 +362,23 @@ describe("contract v2", () => {
     adapter.onAction("unknown", undefined, interactiveCtx);
     expect(commands).toEqual(["/mode plan", "/approvals auto"]);
   });
-});
 
+  it("adds a permission prompts control when the prompting status is known", () => {
+    const commands: string[] = [];
+    const { ctx, contributions } = makeCtx(["adapter.trackers.v1", "ui.nodes.v2", "adapter.commands.v1"]);
+    const interactiveCtx = { ...ctx, runCommand: (cmd: string) => commands.push(cmd) };
+    adapter.onStatus("workflow-mode", workflowStatus("work", undefined), interactiveCtx);
+    adapter.onStatus("permission-prompting", "permission prompts: on", interactiveCtx);
+    const group = (contributions.get("mode") as any).node.children.find((c: any) => c.label === "Permission prompts");
+    expect(group).toMatchObject({
+      t: "actions",
+      layout: "segmented",
+      actions: [
+        { id: "prompts:on", label: "On", active: true },
+        { id: "prompts:off", label: "Off", active: false },
+      ],
+    });
+    adapter.onAction("prompts:off", undefined, interactiveCtx);
+    expect(commands).toEqual(["/gate prompts off"]);
+  });
+});
