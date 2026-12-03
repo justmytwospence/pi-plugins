@@ -362,6 +362,48 @@ export function formatUsageStatus(input: {
   return parts.length > 1 ? parts.join(" · ") : undefined;
 }
 
+/** The structured counterpart of `formatUsageStatus`'s text, published to PiFi (`pifi.state.v1`). */
+export interface UsageState {
+  provider: string;
+  windows: { label: string; usedPct: number; resetAt?: number }[];
+  extra?: { enabled: boolean; capReached?: boolean; used?: number; limit?: number };
+  limitReached?: boolean;
+}
+
+/** From the same data as `formatUsageStatus`; undefined exactly when that has nothing to show. */
+export function usageState(input: {
+  provider: string;
+  claude?: Quota;
+  providerUsage?: ProviderUsage[];
+}): UsageState | undefined {
+  const { provider, claude, providerUsage } = input;
+  const window = (w: { label: string; used: number; reset?: number }) => ({
+    label: w.label,
+    usedPct: Math.round(w.used),
+    ...(w.reset !== undefined && Number.isFinite(w.reset) ? { resetAt: w.reset } : {}),
+  });
+  if (provider === "anthropic") {
+    if (!claude || (claude.windows.length === 0 && !claude.extra?.enabled)) return undefined;
+    const extra = claude.extra?.enabled
+      ? {
+          enabled: true,
+          ...(claude.extra.capReached ? { capReached: true } : {}),
+          ...(claude.extra.used !== undefined ? { used: claude.extra.used } : {}),
+          ...(claude.extra.limit !== undefined ? { limit: claude.extra.limit } : {}),
+        }
+      : undefined;
+    const windows = claude.windows.map(window);
+    const extraShown = extra && (extra.capReached || extra.used !== undefined);
+    return windows.length === 0 && !extraShown ? undefined : { provider: "Claude", windows, ...(extra ? { extra } : {}) };
+  }
+  const row = providerUsage?.find((r) => r.provider === provider) ?? providerUsage?.[0];
+  if (!row || row.state !== "ready") return undefined;
+  const windows = row.windows.filter((w) => w.used !== undefined).map((w) => window({ label: w.label, used: w.used!, reset: w.reset }));
+  const limitReached = row.access?.limitReached === true;
+  if (windows.length === 0 && !limitReached) return undefined;
+  return { provider: providerUsageLabel(row.provider), windows, ...(limitReached ? { limitReached: true } : {}) };
+}
+
 export function absorbStatuses(statuses: ReadonlyMap<string, string>, options: { claudeRow: boolean }): AbsorbedStatuses {
   const result: AbsorbedStatuses = { rest: [] };
   const notebooks: Array<[number, MarimoStatus]> = [];
@@ -2033,6 +2075,8 @@ export default function statusFooter(pi: ExtensionAPI): void {
   // already shut down. The next start unwraps our stale wrapper anyway.
   let usageOnly = false;
   let lastUsageStatus: string | undefined;
+  let lastUsageState: string | undefined;
+  const pifiState = (key: string, value: unknown) => { try { pi.events?.emit?.('pifi.state.v1', { key, value }); } catch { /* best effort */ } };
   const stop = (restoreEditor = true) => {
     // Invalidate and detach everything locally before any cleanup can throw or
     // re-enter us. Saved callbacks must stay inert even after another start.
@@ -2040,6 +2084,8 @@ export default function statusFooter(pi: ExtensionAPI): void {
     const footer = releaseFooter, editor = releaseEditor, input = releaseInput, processes = [...children];
     const runInterval = workingTimer, mcpInterval = mcpTimer, shownWorking = workingShown;
     const wasUsageOnly = usageOnly, hadUsageStatus = lastUsageStatus !== undefined;
+    if (lastUsageState !== undefined) pifiState(SUBSCRIPTION_USAGE_STATUS_KEY, undefined);
+    lastUsageState = undefined;
     cycles.cancel("footer closed");
     releaseCycleGuard?.(); releaseCycleGuard = undefined;
     active = false; usageOnly = false; lastUsageStatus = undefined; generation++; interactionGeneration++;
@@ -2085,6 +2131,12 @@ export default function statusFooter(pi: ExtensionAPI): void {
     if (next === lastUsageStatus) return;
     lastUsageStatus = next;
     try { ctx.ui.setStatus(SUBSCRIPTION_USAGE_STATUS_KEY, next); } catch { /* Ignore detached UI. */ }
+    const state = next === undefined ? undefined : usageState({ provider, claude, providerUsage: usage });
+    const stateKey = state === undefined ? undefined : JSON.stringify(state);
+    if (stateKey !== lastUsageState) {
+      lastUsageState = stateKey;
+      pifiState(SUBSCRIPTION_USAGE_STATUS_KEY, state);
+    }
   };
   pi.on("session_start", (_event, context) => {
     // Retiring UI can already be invalidated on replacement. stop() completes

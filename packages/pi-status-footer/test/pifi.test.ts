@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import statusFooter, {
   absorbStatuses,
   formatUsageStatus,
+  usageState,
   SUBSCRIPTION_USAGE_STATUS_KEY,
 } from "../src/index.ts";
 import adapter, {
@@ -9,6 +10,7 @@ import adapter, {
   parseUsageStatus,
   STATUS_KEY,
   TRACKER_ID,
+  untilText,
 } from "../src/pifi/adapter.ts";
 
 function makeCtx(features: readonly string[] = ["adapter.trackers.v1", "ui.nodes.v2"]) {
@@ -163,11 +165,12 @@ describe("status-footer PiFi adapter", () => {
 
   it("runs lightweight usage-only mode in RPC without attaching a TUI footer", () => {
     const handlers = new Map<string, (...args: any[]) => any>();
+    const published: unknown[] = [];
     const pi = {
       on: (event: string, fn: (...args: any[]) => any) => handlers.set(event, fn),
       registerCommand: () => {},
       registerEntryRenderer: () => {},
-      events: { on: () => {}, emit: () => {} },
+      events: { on: () => {}, emit: (channel: string, data: unknown) => { if (channel === "pifi.state.v1") published.push(data); } },
       getCommands: () => [],
       getThinkingLevel: () => "medium",
       getSessionName: () => undefined,
@@ -204,10 +207,114 @@ describe("status-footer PiFi adapter", () => {
     expect(statuses.at(-1)?.[1]).toContain("Claude");
     expect(statuses.at(-1)?.[1]).toContain("5h 42%");
     expect(statuses.at(-1)?.[1]).toContain("week 18%");
+    // The same reading goes out as structured state for PiFi, once.
+    expect(published).toHaveLength(1);
+    expect(published[0]).toMatchObject({
+      key: SUBSCRIPTION_USAGE_STATUS_KEY,
+      value: { provider: "Claude", windows: [{ label: "5h", usedPct: 42 }, { label: "week", usedPct: 18 }] },
+    });
 
     // Shutdown clears the status without touching setFooter.
     handlers.get("session_shutdown")?.({}, context);
     expect(setFooterCalls).toBe(0);
     expect(statuses.at(-1)).toEqual([SUBSCRIPTION_USAGE_STATUS_KEY, undefined]);
+    expect(published.at(-1)).toEqual({ key: SUBSCRIPTION_USAGE_STATUS_KEY, value: undefined });
+  });
+});
+
+describe("usageState", () => {
+  const now = Date.parse("2026-11-28T12:00:00.000Z");
+
+  it("mirrors formatUsageStatus for Claude and provider rows, and is undefined where it has nothing", () => {
+    expect(usageState({ provider: "anthropic" })).toBeUndefined();
+    expect(
+      usageState({
+        provider: "anthropic",
+        claude: {
+          source: "Claude acct",
+          updated: now,
+          windows: [{ label: "5h", used: 42.4, reset: now + 60_000 }, { label: "7d", used: 18 }],
+          extra: { enabled: true, used: 12, limit: 50 },
+        },
+      }),
+    ).toEqual({
+      provider: "Claude",
+      windows: [{ label: "5h", usedPct: 42, resetAt: now + 60_000 }, { label: "7d", usedPct: 18 }],
+      extra: { enabled: true, used: 12, limit: 50 },
+    });
+    expect(
+      usageState({
+        provider: "openai-codex",
+        providerUsage: [
+          { provider: "openai-codex", source: "Codex", state: "ready", observedAt: now, windows: [{ label: "5h", used: 75 }, { label: "x" } as any], access: { limitReached: true } } as any,
+        ],
+      }),
+    ).toEqual({ provider: "Codex", windows: [{ label: "5h", usedPct: 75 }], limitReached: true });
+  });
+});
+
+describe("status-footer PiFi adapter, structured state", () => {
+  const now = Date.now();
+  const state = {
+    provider: "Claude",
+    windows: [
+      { label: "week", usedPct: 50, resetAt: now + (4 * 24 + 14) * 3_600_000 + 30_000 },
+      { label: "Fable", usedPct: 35 },
+    ],
+    extra: { enabled: true, used: 0 },
+  };
+
+  it("formats the time until a reset", () => {
+    expect(untilText((4 * 24 + 14) * 3_600_000)).toBe("4d 14h");
+    expect(untilText(3 * 86_400_000)).toBe("3d");
+    expect(untilText(3_600_000 + 20 * 60_000)).toBe("1h 20m");
+    expect(untilText(7 * 60_000)).toBe("7m");
+    expect(untilText(10_000)).toBe("soon");
+    expect(untilText(-5)).toBe("soon");
+  });
+
+  it("renders the rows from the structured value, with the reset from resetAt", () => {
+    const { ctx, contributions } = makeCtx();
+    adapter.onPluginState(STATUS_KEY, state, ctx);
+    expect((contributions.get(TRACKER_ID) as any).node).toEqual({
+      t: "rows",
+      rows: [
+        { title: "Week", status: "50% used", tone: "muted", meta: "resets in 4d 14h" },
+        { title: "Fable", status: "35% used", tone: "muted" },
+        { title: "Extra usage", status: "$0" },
+      ],
+    });
+    expect(contributions.get(TRACKER_ID)).toMatchObject({ title: "Claude", tracker: { count: "week 50% · Fable 35%", status: "ok" } });
+    adapter.onPluginState(STATUS_KEY, { provider: "Codex", windows: [], limitReached: true }, ctx);
+    expect(contributions.get(TRACKER_ID)).toMatchObject({ title: "Codex", tracker: { status: "error" } });
+    adapter.onPluginState(STATUS_KEY, { provider: "Claude", windows: [{ label: "5h", usedPct: 92 }], extra: { enabled: true, capReached: true } }, ctx);
+    expect((contributions.get(TRACKER_ID) as any).node.rows).toEqual([
+      { title: "5h", status: "92% used", tone: "danger" },
+      { title: "Extra usage", status: "capped", tone: "danger" },
+    ]);
+  });
+
+  it("prefers structured state over status text, while onStatus still claims the key", () => {
+    const { ctx, contributions } = makeCtx();
+    adapter.onPluginState(STATUS_KEY, state, ctx);
+    expect(adapter.onStatus(STATUS_KEY, "Claude · 5h 10%", ctx)).toBe(true);
+    expect((contributions.get(TRACKER_ID) as any).node.rows[0].title).toBe("Week");
+    adapter.onPluginState(STATUS_KEY, undefined, ctx);
+    expect((contributions.get(TRACKER_ID) as any).node.rows[0].title).toBe("5h");
+    adapter.onStatus(STATUS_KEY, undefined, ctx);
+    expect(contributions.has(TRACKER_ID)).toBe(false);
+  });
+
+  it("ignores malformed values and other keys, and keeps the status fallback", () => {
+    const { ctx, contributions } = makeCtx();
+    for (const bad of [null, 3, "Claude", [], {}, { provider: "", windows: [] }, { provider: "C", windows: "x" }, { provider: "C", windows: [{ label: "5h" }] },
+      { provider: "C", windows: [{ label: "5h", usedPct: "9" }] }, { provider: "C", windows: [{ label: "5h", usedPct: 9, resetAt: "soon" }] },
+      { provider: "C", windows: [], extra: 3 }, { provider: "C", windows: [] }]) {
+      expect(() => adapter.onPluginState(STATUS_KEY, bad, ctx)).not.toThrow();
+    }
+    adapter.onPluginState("other", state, ctx);
+    expect(contributions.has(TRACKER_ID)).toBe(false);
+    adapter.onStatus(STATUS_KEY, "Claude · 5h 42% (resets 2h)", ctx);
+    expect((contributions.get(TRACKER_ID) as any).node.rows[0]).toMatchObject({ title: "5h", meta: "resets 2h" });
   });
 });
