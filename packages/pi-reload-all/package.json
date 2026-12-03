@@ -19,7 +19,7 @@
   },
   "scripts": {
     "check": "tsc --noEmit && npm test",
-    "test": "node --test test/*.test.mjs"
+    "test": "node --test test/*.test.mjs test/pifi.test.ts"
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*",

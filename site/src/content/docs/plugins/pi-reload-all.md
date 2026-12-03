@@ -4,6 +4,12 @@ description: Reload every interactive Pi session on this machine and on Herdr's 
 plugin: pi-reload-all
 ---
 
+## PiFi
+
+The optional adapter turns the `reload-all` status into a **Reload** chip above PiFi's input while a reload is waiting. Opening it says what the reload is waiting for (typing, an open dialog, a question, or another plugin's hold). It is read-only, as the terminal has nothing to click. Without the adapter the generic chip shows the status.
+
+See the [PiFi integration contract](/architecture/pifi/).
+
 ## Quick reference
 
 - **Use it for:** Picking up a new suite pin, settings, skills or keybindings in every running Pi at once, instead of `/reload` pane by pane.
