@@ -1,4 +1,4 @@
-// Copied from PiFi packages/adapter-sdk/src/contract.ts (contract v2 + composer.suggestions.v1 + adapter.commands.v1 + composer.footer.v1 + interaction.display.v1).
+// Copied from PiFi packages/adapter-sdk/src/contract.ts (contract v2 + composer.suggestions.v1 + adapter.commands.v1 + composer.footer.v1 + interaction.display.v1 + adapter.ui.v3).
 // One identical copy per adapter directory (scripts/test-contracts.mjs); adapters use it
 // with `import type` only, so nothing is imported at run time. Refresh every copy from a PiFi release.
 /**
@@ -67,6 +67,16 @@ export type UIRef =
   /** `ui.nodes.v2`: an http(s) link. */
   | { kind: "url"; url: string };
 
+/** `adapter.ui.v3`: what the client does after an action succeeded. */
+export interface ActionEffects {
+  /** Append this text to the session's composer draft. */
+  insert?: string;
+  /** Send `{ draft }` (the composer text) as the action's payload; clear the draft afterwards. */
+  takeDraft?: boolean;
+  /** Open this adapter's `session.panel` contribution (by id). */
+  openPanel?: string;
+}
+
 /** `ui.nodes.v2` */
 export interface ChecklistItem {
   text: string;
@@ -81,7 +91,12 @@ export interface UIRow {
   meta?: string;
   ref?: UIRef;
   /** `composer.footer.v1`: inline per-row action buttons dispatched to `onAction`. */
-  actions?: { id: string; label: string; tone?: ActionTone; disabled?: boolean }[];
+  actions?: ({
+    id: string;
+    label: string;
+    tone?: ActionTone;
+    disabled?: boolean;
+  } & ActionEffects)[];
 }
 
 export type UINode =
@@ -108,19 +123,21 @@ export type UINode =
       t: "actions";
       label?: string;
       layout?: "row" | "segmented";
-      actions: {
+      actions: ({
         id: string;
         label: string;
         tone?: ActionTone;
         active?: boolean;
         disabled?: boolean;
-      }[];
+      } & ActionEffects)[];
     }
   /** `ui.nodes.v2`: the four below. */
   | { t: "checklist"; items: ChecklistItem[] }
   | { t: "facts"; items: { label: string; value: string; mono?: boolean }[] }
   | { t: "rows"; rows: UIRow[] }
-  | { t: "badge"; text: string; tone?: Tone };
+  | { t: "badge"; text: string; tone?: Tone }
+  /** `adapter.ui.v3`: the tail of a log file on the host, polled while `live`. */
+  | { t: "log"; path: string; live?: boolean };
 
 export type FormValue = string | string[] | { other: string };
 export type InteractionResponse =
@@ -170,7 +187,9 @@ export type ContributionPlacement =
   /** `adapter.trackers.v1`: a short word (text or badge node, 24 characters) on the session's navigator row. */
   | "session.badge"
   | "palette.item"
-  | "slash.command";
+  | "slash.command"
+  /** `adapter.ui.v3`: one action in the composer's + menu (an `actions` node with one action). */
+  | "composer.action";
 
 /** Coordinated footer placement tier (`composer.footer.v1`). */
 export type TrackerRole = "activity" | "control" | "metric";
@@ -193,6 +212,8 @@ export interface TrackerSummary {
   role?: TrackerRole;
   /** `composer.footer.v1`: optional 1-tap inline action button beside the item. */
   quickAction?: TrackerQuickAction;
+  /** `adapter.ui.v3`: false = the chip opens nothing. */
+  detail?: boolean;
 }
 
 /** Editable prompt or command text offered by a `composer.suggestion` contribution. */
@@ -314,7 +335,8 @@ export type AdapterFeature =
   | "interaction.display.v1"
   | "composer.suggestions.v1"
   | "adapter.commands.v1"
-  | "composer.footer.v1";
+  | "composer.footer.v1"
+  | "adapter.ui.v3";
 
 export interface AdapterContext {
   readonly sessionId: string;
@@ -354,7 +376,7 @@ export interface AdapterContext {
     responses: AnswerSource[],
     opts?: { toolCallId?: string },
   ): void;
-  /** `adapter.commands.v1`: dispatch a single-line Pi slash command from `onAction`. */
+  /** `adapter.commands.v1`: dispatch a single-line Pi slash command (at most 16,000 characters) from `onAction`. */
   runCommand?(command: string): void;
   log(level: "debug" | "info" | "warning" | "error", message: string): void;
 }
