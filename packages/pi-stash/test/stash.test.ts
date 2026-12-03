@@ -891,7 +891,7 @@ test("publishes the stash on pifi.state.v1 and clears it at shutdown", async () 
   const h = harness();
   promptStash(h.pi);
   const seen: Array<{ key: string; value: unknown }> = [];
-  h.pi.events.on("pifi.state.v1", (d) => seen.push(d as { key: string; value: unknown }));
+  h.events.on("pifi.state.v1", (d: unknown) => seen.push(d as { key: string; value: unknown }));
   const s = h.session();
   await h.emit("session_start", {}, s.ctx);
   expect(seen.at(-1)).toEqual({ key: "prompt-stash", value: { prompts: [] } });
