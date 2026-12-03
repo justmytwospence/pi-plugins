@@ -17,7 +17,7 @@ import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { createMonitor, darwinMemoryText, DEFAULTS, formatBytes, formatRate, formatStatus, type Level, type Mode, type Paint, type PressureConfig, SIGNALS, topBy, type View } from "./pressure.ts";
 import { ensureHelper, startHelper } from "./darwin.ts";
-import { createSampler, processLabel, type Sampler } from "./sample.ts";
+import { createSampler, processLabel, type ProcessRow, type Sampler } from "./sample.ts";
 
 export const STATUS_KEY = "pressure";
 const TOP_REFRESH_MS = 10_000;
@@ -56,6 +56,31 @@ export function loadConfig(cwd = process.cwd()): PressureConfig {
     }
   };
   return mergeConfig(read(join(agentDir, "pi-pressure.json")), read(join(cwd, ".pi", "pi-pressure.json")));
+}
+
+export interface PressureState {
+  signals: { signal: string; level: string; trend?: string; value?: string | number }[];
+  top?: { by: string; rows: { name: string; pid: number; cpu: number; rssKb: number }[] };
+}
+
+const SIGNAL_LABELS: Record<string, string> = { cpu: "cpu", load: "load", mem: "mem", heat: "thermal", swap: "swap-in" };
+
+/** The structured state PiFi's adapter reads (`pifi.state.v1`): the same readings as the status text. */
+export function pressureState(view: View, rows: readonly ProcessRow[] | undefined): PressureState {
+  const r = view.reading;
+  const signals = view.episode.map((signal) => {
+    let value: string | number | undefined;
+    if (signal === "cpu") value = r?.cpu === undefined ? undefined : Math.round(r.cpu);
+    else if (signal === "load") value = r ? Number(r.loadPerCore.toFixed(1)) : undefined;
+    else if (signal === "mem") value = r?.memory?.source === "darwin" && r.memory.usedPercent !== undefined ? `${Math.round(r.memory.usedPercent)}% used` : undefined;
+    else if (signal === "swap") value = r?.swapInBps === undefined ? undefined : formatRate(r.swapInBps);
+    const trend = view.trends[signal];
+    return { signal: SIGNAL_LABELS[signal] ?? signal, level: view.levels[signal], ...(trend ? { trend } : {}), ...(value === undefined ? {} : { value }) };
+  });
+  return {
+    signals,
+    ...(rows?.length ? { top: { by: topBy(view), rows: rows.map((row) => ({ name: processLabel(row), pid: row.pid, cpu: row.cpu, rssKb: row.rssKb })) } } : {}),
+  };
 }
 
 const kb = (value: number) => formatRate(value * 1024).replace("/s", "");
@@ -120,7 +145,16 @@ export default function pressureExtension(pi: ExtensionAPI): void {
   let monitor = createMonitor(config);
   let last: View | undefined;
   let lastStatus: string | undefined;
-  let top: { name?: string; at: number } | undefined;
+  let top: { name?: string; rows: ProcessRow[]; at: number } | undefined;
+  let lastState: string | undefined;
+
+  const pifiState = (key: string, value: unknown) => { try { pi.events?.emit?.('pifi.state.v1', { key, value }); } catch { /* best effort */ } };
+  const publishState = (state: PressureState | undefined) => {
+    const json = state === undefined ? undefined : JSON.stringify(state);
+    if (json === lastState) return;
+    lastState = json;
+    pifiState(STATUS_KEY, state);
+  };
 
   const paint = (context: ExtensionContext): Paint => {
     const theme = context.ui.theme;
@@ -131,6 +165,7 @@ export default function pressureExtension(pi: ExtensionAPI): void {
   const publish = (status: string | undefined) => {
     if (!ctx || status === lastStatus) return;
     lastStatus = status;
+    if (status === undefined) publishState(undefined);
     ctx.ui.setStatus(STATUS_KEY, status);
   };
 
@@ -140,6 +175,7 @@ export default function pressureExtension(pi: ExtensionAPI): void {
     wake = undefined;
     helper?.stop();
     helper = undefined;
+    publishState(undefined);
     const context = ctx;
     if (context && lastStatus !== undefined) {
       try { context.ui.setStatus(STATUS_KEY, undefined); } catch { /* The session is already gone. */ }
@@ -177,9 +213,10 @@ export default function pressureExtension(pi: ExtensionAPI): void {
         if (!top || reading.at - top.at >= TOP_REFRESH_MS) {
           const rows = await sampler.top(topBy(view), "standouts");
           if (epoch !== generation || !ctx) return;
-          top = { name: rows.length ? rows.map(processLabel).join(", ") : undefined, at: reading.at };
+          top = { name: rows.length ? rows.map(processLabel).join(", ") : undefined, rows, at: reading.at };
         }
         publish(formatStatus(view, top.name, paint(ctx)));
+        publishState(pressureState(view, top.rows));
       }
       arm(epoch);
     } catch (error) {

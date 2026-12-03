@@ -3,6 +3,8 @@
  * with Node's native type stripping, so it uses erasable TypeScript only and imports nothing but
  * the types of its contract copy (`contract.ts`, erased on load).
  *
+ * - Structured state (`plugin.state.v1`): when the plugin publishes `pifi.state.v1`, rendering prefers it
+ *   over the parsed status text; the parser stays as the fallback for older hosts and plugins.
  * - Pressure (contract v2): the `pressure` status ("pressure: cpu 91 ↑ hot · top node") becomes a
  *   Pressure tracker whose detail view lists each signal with its level and trend. It is
  *   read-only, like the terminal's row. Older hosts keep the generic chip.
@@ -19,6 +21,8 @@ const supports = (ctx: { readonly features?: readonly string[] }, feature: Adapt
 export const STATUS_KEY = "pressure";
 export const TRACKER_ID = "pressure";
 const STATE_KEY = "pressure";
+/** Where the plugin's structured state (`pifi.state.v1`) is kept; it wins over the parsed status text. */
+const PLUGIN_KEY = "plugin";
 const ANSI = /\x1b\[[0-9;]*m/g;
 
 export interface PressureItem {
@@ -67,9 +71,30 @@ const NAMES: Record<string, string> = {
 };
 const TONE: Record<string, Tone> = { hot: "danger", warn: "warning" };
 
+const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/**
+ * The plugin's structured state ({ signals: [{ signal, level, trend?, value? }], top?: { rows } }) as items;
+ * undefined when malformed. Defensive: anything unexpected is ignored, never thrown.
+ */
+export function pressureItemsFromState(value: unknown): PressureItem[] | undefined {
+  if (!isObject(value) || !Array.isArray(value.signals)) return undefined;
+  const items: PressureItem[] = [];
+  for (const s of value.signals) {
+    if (!isObject(s) || typeof s.signal !== "string" || !s.signal) return undefined;
+    const level = s.level === "ok" || s.level === "warn" || s.level === "hot" ? s.level : undefined;
+    const trend = s.trend === "up" || s.trend === "down" ? s.trend : undefined;
+    const v = typeof s.value === "string" ? s.value : typeof s.value === "number" && Number.isFinite(s.value) ? String(s.value) : "";
+    items.push({ label: s.signal, value: v, ...(level ? { level } : {}), ...(trend ? { trend } : {}) });
+  }
+  const top = isObject(value.top) && Array.isArray(value.top.rows) ? value.top.rows[0] : undefined;
+  if (isObject(top) && typeof top.name === "string" && top.name) items.push({ label: "top", value: top.name });
+  return items.length ? items : undefined;
+}
+
 export function renderPressure(ctx: AdapterContext): void {
   if (!ctx.setContribution || !supports(ctx, "adapter.trackers.v1")) return;
-  const items = ctx.state.get<PressureItem[]>(STATE_KEY);
+  const items = pressureItemsFromState(ctx.state.get<unknown>(PLUGIN_KEY)) ?? ctx.state.get<PressureItem[]>(STATE_KEY);
   if (!items?.length) {
     ctx.setContribution(TRACKER_ID, null);
     return;
@@ -110,6 +135,19 @@ export function renderPressure(ctx: AdapterContext): void {
 
 export default {
   onRestore: renderPressure,
+
+  /** `plugin.state.v1`: the plugin's own structured readings; malformed values are ignored. */
+  onPluginState(key: string, value: unknown, ctx: AdapterContext): void {
+    if (key !== STATUS_KEY) return;
+    try {
+      if (value === undefined) ctx.state.delete(PLUGIN_KEY);
+      else if (pressureItemsFromState(value)) ctx.state.set(PLUGIN_KEY, value);
+      else return;
+      renderPressure(ctx);
+    } catch {
+      /* best effort */
+    }
+  },
 
   onStatus(key: string, text: string | undefined, ctx: AdapterContext): boolean {
     if (key !== STATUS_KEY || !ctx.setContribution || !supports(ctx, "adapter.trackers.v1")) return false;

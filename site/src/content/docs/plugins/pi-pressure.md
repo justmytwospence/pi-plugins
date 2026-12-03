@@ -6,7 +6,7 @@ plugin: pi-pressure
 
 ## PiFi
 
-The optional adapter turns the `pressure` status into a **Pressure** chip above PiFi's input, toned by the worst signal. Opening it lists each signal (CPU, load per core, memory, thermal, swap-in) with its level and trend, and the top process. It is read-only. Without the adapter, or for text it cannot read, the generic chip shows the status.
+The optional adapter turns the `pressure` status into a **Pressure** chip above PiFi's input, toned by the worst signal. Opening it lists each signal (CPU, load per core, memory, thermal, swap-in) with its level and trend, and the top process. It is read-only. Without the adapter, or for text it cannot read, the generic chip shows the status. The adapter reads the plugin's structured state (`pifi.state.v1`) when PiFi supports it, and falls back to parsing the status text.
 
 See the [PiFi integration contract](/architecture/pifi/).
 

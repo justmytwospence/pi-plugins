@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { formatStatus } from "../src/pressure.ts";
+import pressureExtension, { pressureState } from "../src/index.ts";
 import adapter, { type AdapterContext, parsePressureStatus, TRACKER_ID } from "../src/pifi/adapter.ts";
 
 const V2 = ["adapter.trackers.v1", "ui.nodes.v2", "composer.footer.v1"];
@@ -81,5 +82,90 @@ describe("pressure PiFi adapter", () => {
     expect(adapter.onStatus("other", TEXT, ctx)).toBe(false);
     expect(contributions.size).toBe(0);
     expect(adapter.onStatus("pressure", TEXT, makeCtx([]).ctx)).toBe(false);
+  });
+
+  it("renders from the plugin's structured state, preferring it over status text", () => {
+    const { ctx, contributions } = makeCtx();
+    const state = {
+      signals: [
+        { signal: "cpu", level: "hot", trend: "up", value: 91 },
+        { signal: "mem", level: "warn", value: "88% used" },
+      ],
+      top: { by: "cpu", rows: [{ name: "node", pid: 1, cpu: 90, rssKb: 10 }] },
+    };
+    adapter.onPluginState("pressure", state, ctx);
+    expect(contributions.get(TRACKER_ID)).toMatchObject({
+      node: {
+        rows: [
+          { title: "CPU", status: "91", tone: "danger", meta: "rising" },
+          { title: "Memory", status: "88% used", tone: "warning" },
+          { title: "Top process", status: "node", tone: "muted" },
+        ],
+      },
+      tracker: { count: "cpu 91", status: "error" },
+    });
+    expect(ctx.state.get("plugin")).toEqual(state);
+    // The status text still reports true (hides the generic chip) but the structured state wins.
+    expect(adapter.onStatus("pressure", "pressure: thermal hot", ctx)).toBe(true);
+    expect(contributions.get(TRACKER_ID).node.rows[0]).toMatchObject({ title: "CPU" });
+    adapter.onPluginState("pressure", undefined, ctx);
+    expect(contributions.get(TRACKER_ID).node.rows[0]).toMatchObject({ title: "Thermal" });
+  });
+
+  it("ignores malformed or foreign structured state", () => {
+    const { ctx, contributions } = makeCtx();
+    for (const bad of [null, 3, "x", [], {}, { signals: "no" }, { signals: [{ level: "hot" }] }, { signals: [] }]) {
+      expect(() => adapter.onPluginState("pressure", bad, ctx)).not.toThrow();
+    }
+    adapter.onPluginState("other", { signals: [{ signal: "cpu", level: "hot" }] }, ctx);
+    expect(contributions.size).toBe(0);
+    expect(ctx.state.get("plugin")).toBeUndefined();
+  });
+});
+
+describe("pressure plugin state", () => {
+  const view = {
+    visible: true,
+    episode: ["cpu", "load", "mem", "heat", "swap"],
+    levels: { cpu: "hot", mem: "warn", load: "ok", heat: "ok", swap: "ok" },
+    trends: { cpu: "up" },
+    reading: { cpu: 90.6, loadPerCore: 1.234, memory: { source: "darwin", usedPercent: 88.2 }, swapInBps: 2048 },
+  } as never;
+
+  it("builds the structured state with the top process rows", () => {
+    const state = pressureState(view, [{ pid: 7, cpu: 90, rssKb: 100, name: "node", context: "app" }]);
+    expect(state.signals).toEqual([
+      { signal: "cpu", level: "hot", trend: "up", value: 91 },
+      { signal: "load", level: "ok", value: 1.2 },
+      { signal: "mem", level: "warn", value: "88% used" },
+      { signal: "thermal", level: "ok" },
+      { signal: "swap-in", level: "ok", value: expect.any(String) },
+    ]);
+    expect(state.top).toEqual({ by: "cpu", rows: [{ name: "node (app)", pid: 7, cpu: 90, rssKb: 100 }] });
+    expect(pressureState(view, []).top).toBeUndefined();
+  });
+
+  it("emits pifi.state.v1 once per change and clears it on shutdown", async () => {
+    const emitted: { key: string; value: unknown }[] = [];
+    const handlers = new Map<string, (...a: any[]) => unknown>();
+    const commands = new Map<string, any>();
+    const pi: any = {
+      on: (e: string, h: any) => handlers.set(e, h),
+      registerCommand: (n: string, c: any) => commands.set(n, c),
+      events: { emit: (_c: string, d: any) => emitted.push(d) },
+    };
+    pressureExtension(pi);
+    const ctx: any = { hasUI: true, ui: { setStatus() {}, notify() {}, theme: { fg: (_c: string, t: string) => t } } };
+    await handlers.get("session_start")!({}, ctx);
+    await commands.get("pressure").handler("show", ctx);
+    await vi.waitFor(() => expect(emitted.some((e) => e.value !== undefined)).toBe(true), { timeout: 3000 });
+    const shown = emitted.filter((e) => e.key === "pressure" && e.value !== undefined);
+    expect((shown[0].value as { signals: unknown[] }).signals.length).toBeGreaterThan(0);
+    const before = emitted.length;
+    await handlers.get("session_shutdown")!({}, ctx);
+    expect(emitted.length).toBe(before + 1);
+    expect(emitted.at(-1)).toEqual({ key: "pressure", value: undefined });
+    await handlers.get("session_shutdown")!({}, ctx);
+    expect(emitted.length).toBe(before + 1);
   });
 });
