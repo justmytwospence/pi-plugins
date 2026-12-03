@@ -226,6 +226,62 @@ export function modesOf(statuses: Partial<Record<StatusName, string>>): Modes {
   };
 }
 
+/** What the plugin publishes on `pifi.state.v1` under the key `tool-gate`. */
+export interface GateState {
+  workflow: { mode: string; cycle: string[] };
+  approval: { mode: string; cycle: string[] };
+  prompts: { on: boolean; source?: string };
+  gate: { auto: number; pushedBack: number; held: number } | null;
+  keys: { workflow?: string; approval?: string };
+}
+
+const isStrings = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === "string");
+const isCount = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+
+/** A well-formed gate state, or null (anything malformed is ignored). */
+export function parseGateState(value: unknown): GateState | null {
+  if (!isRecord(value)) return null;
+  const { workflow, approval, prompts, gate, keys } = value;
+  if (!isRecord(workflow) || typeof workflow.mode !== "string" || !isStrings(workflow.cycle) || workflow.cycle.length === 0) return null;
+  if (!isRecord(approval) || typeof approval.mode !== "string" || !isStrings(approval.cycle) || approval.cycle.length === 0) return null;
+  if (!isRecord(prompts) || typeof prompts.on !== "boolean") return null;
+  if (gate !== null && gate !== undefined && !(isRecord(gate) && isCount(gate.auto) && isCount(gate.pushedBack) && isCount(gate.held))) return null;
+  if (keys !== undefined && !isRecord(keys)) return null;
+  const key = (v: unknown) => (typeof v === "string" && v ? v : undefined);
+  return {
+    workflow: { mode: workflow.mode, cycle: workflow.cycle },
+    approval: { mode: approval.mode, cycle: approval.cycle },
+    prompts: { on: prompts.on, ...(typeof prompts.source === "string" ? { source: prompts.source } : {}) },
+    gate: gate ? { auto: (gate as any).auto, pushedBack: (gate as any).pushedBack, held: (gate as any).held } : null,
+    keys: { ...(key(keys?.workflow) ? { workflow: key(keys?.workflow)! } : {}), ...(key(keys?.approval) ? { approval: key(keys?.approval)! } : {}) },
+  };
+}
+
+/** The modes a structured state shows, in the same shape the status parser produces. */
+export function modesOfState(state: GateState): Modes {
+  const approvals = { auto: "auto", bypassPermissions: "yolo", default: "manual", acceptEdits: "accept edits" }[state.approval.mode] ?? state.approval.mode;
+  return {
+    workflow: state.workflow.mode,
+    approvals,
+    prompts: state.prompts.on ? "on" : "off",
+    ...(state.gate ? { gate: `${state.gate.auto} auto · ${state.gate.pushedBack} pushed back · ${state.gate.held} asked` } : {}),
+  };
+}
+
+const STATE_KEY = "plugin";
+const gateState = (ctx: AdapterContext): GateState | null => parseGateState(ctx.state.get(STATE_KEY));
+
+/** A Pi key id (`shift+tab`, `Alt+A`) as PiFi's lowercase `+`-joined form, or null when it has no such form. */
+export function shortcutKeys(id: string | undefined): string | null {
+  if (!id) return null;
+  const parts = id.trim().toLowerCase().split("+");
+  const key = parts.pop() ?? "";
+  if (!parts.every((m) => ["ctrl", "alt", "shift", "meta"].includes(m))) return null;
+  if (!/^(?:[a-z0-9]|tab|enter|space|f\d{1,2}|[,./;'[\]-])$/.test(key)) return null;
+  return [...parts, key].join("+");
+}
+
 const MODE_TRACKER = "mode";
 
 const WORKFLOW_ACTIONS = ["work", "chat", "plan"] as const;
@@ -241,12 +297,35 @@ const MODE_COMMANDS: Record<string, string> = {
   "prompts:off": "/gate prompts off",
 };
 
+/** `adapter.ui.v4`: the keys Pi binds to cycling the workflow and toggling approvals, as web shortcuts. */
+function renderShortcuts(ctx: AdapterContext, plugin: GateState | null): void {
+  if (!ctx.setContribution) return;
+  const on = !!plugin && supports(ctx, "adapter.ui.v4") && supports(ctx, "adapter.commands.v1") && typeof ctx.runCommand === "function";
+  const define = (id: string, title: string, actionId: string, keys: string | null) =>
+    ctx.setContribution!(
+      id,
+      on && keys
+        ? {
+            placement: "keyboard.shortcut",
+            title,
+            node: { t: "actions", actions: [{ id: actionId, label: title }] },
+            mobileFallback: title,
+            keys,
+          }
+        : null,
+    );
+  define("cycle-workflow", "Cycle workflow", "workflow:cycle", shortcutKeys(plugin?.keys.workflow));
+  define("cycle-approvals", "Toggle approvals", "approvals:toggle", shortcutKeys(plugin?.keys.approval));
+}
+
 /** Contract v2: the Mode tracker (with interactive controls on `adapter.commands.v1`). */
 export function renderModes(ctx: AdapterContext): void {
   if (!ctx.setContribution || !supports(ctx, "adapter.trackers.v1")) return;
-  const m = modesOf(ctx.state.get<Partial<Record<StatusName, string>>>("status") ?? {});
+  const plugin = gateState(ctx);
+  const m = plugin ? modesOfState(plugin) : modesOf(ctx.state.get<Partial<Record<StatusName, string>>>("status") ?? {});
   // Retired: sessions that published the badge keep it until it is cleared.
   ctx.setContribution("mode-badge", null);
+  renderShortcuts(ctx, plugin);
   const summary = [m.workflow, m.approvals].filter(Boolean).join(" · ");
   const facts = [
     ...(m.workflow ? [{ label: "Workflow", value: m.workflow }] : []),
@@ -347,9 +426,32 @@ export default {
     return true;
   },
 
-  onAction(actionId: string, _payload: unknown, ctx: AdapterContext): void {
+  /** `plugin.state.v1`: the structured state replaces the parsed statuses; a malformed value is ignored. */
+  onPluginState(key: string, value: unknown, ctx: AdapterContext): void {
+    if (key !== "tool-gate") return;
+    if (value === undefined) ctx.state.delete(STATE_KEY);
+    else if (parseGateState(value)) ctx.state.set(STATE_KEY, value);
+    else return;
+    renderModes(ctx);
+  },
+
+  onAction(actionId: string, _payload: unknown, ctx: AdapterContext): { message: string; tone: "info" | "error" } | void {
+    if (typeof ctx.runCommand !== "function") return;
+    if (actionId === "workflow:cycle" || actionId === "approvals:toggle") {
+      const state = gateState(ctx);
+      if (!state) return { message: "Mode is not known yet", tone: "error" };
+      if (actionId === "workflow:cycle") {
+        const { mode, cycle } = state.workflow;
+        const next = cycle[(cycle.indexOf(mode) + 1) % cycle.length]!;
+        ctx.runCommand(`/mode ${next}`);
+        return { message: `Workflow: ${next}`, tone: "info" };
+      }
+      const next = state.approval.mode === "yolo" || state.approval.mode === "bypassPermissions" ? "auto" : "yolo";
+      ctx.runCommand(`/approvals ${next}`);
+      return { message: `Approvals: ${next}`, tone: "info" };
+    }
     const cmd = MODE_COMMANDS[actionId];
-    if (!cmd || typeof ctx.runCommand !== "function") return;
+    if (!cmd) return;
     ctx.runCommand(cmd);
   },
 };

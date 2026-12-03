@@ -390,6 +390,10 @@ The `agents` locations are shared with the opencode and Claude Code ports of thi
 - **pi-plan-mode**: provides plan mode in the cycle (above). The classifier may receive the active branch's stored approved-plan snapshot (up to 12,000 characters), not the mutable plan file. The next user message expires that snapshot; a new approval can establish another. It is context subordinate to current instructions and permission rules, not blanket permission.
 - **pi-status-footer**: shows workflow as a bold lowercase `work`, `chat` or `plan` landmark, separate from Approvals and the gate tally. Badge hues depend on the theme; explanations and key hints stay subdued. During a blocked dialog the compact row retains the badge when available, subject to terminal width.
 
+## PiFi
+
+The bundled PiFi adapter (`src/pifi/`) reads the gate's structured state, published on `pifi.state.v1` under the key `tool-gate` (workflow, approvals, permission prompts, gate counts and the two keys), and falls back to parsing the statuses on older hosts. On PiFi clients with keyboard shortcuts it binds the same keys as the terminal (`shift+tab` cycles the workflow, `alt+a` toggles approvals) and shows a toast with the result.
+
 ## Limitations
 
 - It is not a sandbox. It inspects tool names and arguments before a call; it does not confine what a command does once it runs. The read-only command rules are a parser's best effort over shell syntax, and the classifier's judgment is probabilistic.

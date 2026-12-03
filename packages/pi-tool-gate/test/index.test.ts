@@ -1429,7 +1429,7 @@ describe("herdr", () => {
         await h.emit("before_agent_start", { prompt: "x" }, ctx);
         const result: any = await h.emit("tool_call", call("bash", { command: "npm publish" }), ctx);
         expect(result?.block).toBe(answer === "Block" ? true : undefined);
-        const events = h.events.filter((e) => e.channel !== "pifi.remote-ui.v1");
+        const events = h.events.filter((e) => e.channel !== "pifi.remote-ui.v1" && e.channel !== "pifi.state.v1");
         expect(events.map((e) => e.channel)).toEqual(["herdr:blocked", "ui.select", "herdr:blocked"]);
         expect(events[0]?.data).toEqual({ active: true, label: "Allow? bash — npm publish" });
         expect(events[1]?.data).toContain("Action: bash\nTarget: npm publish");
@@ -1448,7 +1448,7 @@ describe("herdr", () => {
       });
       await h.emit("before_agent_start", { prompt: "x" }, ctx);
       await expect(h.emit("tool_call", call("bash", { command: "npm publish" }), ctx)).rejects.toThrow(/dialog failed/u);
-      expect(h.events.filter((e) => e.channel !== "pifi.remote-ui.v1").map((e) => [e.channel, e.data.active ?? "select"])).toEqual([
+      expect(h.events.filter((e) => e.channel !== "pifi.remote-ui.v1" && e.channel !== "pifi.state.v1").map((e) => [e.channel, e.data.active ?? "select"])).toEqual([
         ["herdr:blocked", true],
         ["ui.select", "select"],
         ["herdr:blocked", false],
@@ -1467,7 +1467,7 @@ describe("herdr", () => {
       };
       await h.emit("before_agent_start", { prompt: "x" }, ctx);
       expect(await h.emit("tool_call", call("bash", { command: `npm publish ${"--tag next ".repeat(20)}` }), ctx)).toBeUndefined();
-      expect(h.events.map((e) => e.channel)).toEqual(["ui.select"]);
+      expect(h.events.filter((e) => e.channel !== "pifi.state.v1").map((e) => e.channel)).toEqual(["ui.select"]);
 
       const long = held(async () => "Allow once");
       await long.h.emit("before_agent_start", { prompt: "x" }, long.ctx);
@@ -1485,7 +1485,7 @@ describe("herdr", () => {
     await h.emit("before_agent_start", { prompt: "x" }, ctx);
     const first: any = await h.emit("tool_call", call("bash", { command: "npm publish" }), ctx);
     expect(first.block).toBe(true);
-    expect(h.events).toEqual([]);
+    expect(h.events.filter((e) => e.channel !== "pifi.state.v1")).toEqual([]);
   });
 });
 
@@ -1640,4 +1640,24 @@ test("a rule for a call with substitutions or redirects names that call, and a w
   const hidden: any = await h.emit("tool_call", call("bash", { command: "ls $(rm -rf /tmp/foo)" }, "t5"), ctx);
   expect(hidden.block).toBe(true);
   expect(jev.calls.length).toBeGreaterThan(judged);
+});
+
+describe("structured state for PiFi", () => {
+  test("publishes the modes on pifi.state.v1 and clears them at shutdown", async () => {
+    const { h, ctx } = setup(safe);
+    await h.emit("session_start", {}, ctx);
+    const states = () => h.events.filter(e => e.channel === "pifi.state.v1" && (e.data as any).key === "tool-gate");
+    const last = () => states().at(-1)!.data as any;
+    expect(last().value).toMatchObject({
+      workflow: { mode: expect.any(String), cycle: expect.arrayContaining(["work", "chat"]) },
+      approval: { mode: "auto" },
+      prompts: { on: expect.any(Boolean), source: expect.any(String) },
+      gate: { auto: 0, pushedBack: 0, held: 0 },
+      keys: { workflow: "shift+tab", approval: "alt+a" },
+    });
+    const count = states().length;
+    await h.emit("session_shutdown", { type: "session_shutdown" }, ctx);
+    expect(states().length).toBe(count + 1);
+    expect(last()).toEqual({ key: "tool-gate", value: undefined });
+  });
 });

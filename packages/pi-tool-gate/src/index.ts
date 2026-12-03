@@ -712,6 +712,26 @@ export default function toolGate(pi: ExtensionAPI) {
   const approvalShortcut = (typeof keyConfig.approvalShortcut === "string" ? keyConfig.approvalShortcut : "alt+a").trim();
   const duplicateShortcut = !!shortcut && shortcut.toLowerCase() === approvalShortcut.toLowerCase();
 
+  // Structured state for PiFi's adapter (`pifi.state.v1`), deduped on its JSON.
+  const pifiState = (key: string, value: unknown) => { try { pi.events?.emit?.("pifi.state.v1", { key, value }); } catch { /* best effort */ } };
+  let publishedState: string | undefined;
+  const publishState = () => {
+    const value = {
+      workflow: { mode: effectiveWorkflow(), cycle: cycle() },
+      approval: { mode: approval, cycle: ["auto", "yolo"] },
+      prompts: {
+        on: !denyInsteadOfPrompting(),
+        source: promptingOverride !== undefined ? "session" : inheritedModes().denyInsteadOfPrompting !== undefined ? "inherited" : "config",
+      },
+      gate: approval === "auto" ? { auto, pushedBack, held } : null,
+      keys: { ...(shortcut ? { workflow: shortcut } : {}), ...(approvalShortcut && !duplicateShortcut ? { approval: approvalShortcut } : {}) },
+    };
+    const json = JSON.stringify(value);
+    if (json === publishedState) return;
+    publishedState = json;
+    pifiState("tool-gate", value);
+  };
+
   const status = (ctx: ExtensionContext | undefined) => {
     if (!ctx?.hasUI) return;
     try {
@@ -723,6 +743,7 @@ export default function toolGate(pi: ExtensionAPI) {
         STATUS_KEY,
         approval === "auto" ? `gate: ${auto} auto · ${pushedBack} pushed back · ${held} asked` : undefined,
       );
+      publishState();
     } catch {
       // A stale context after a session switch.
     }
@@ -1433,6 +1454,7 @@ export default function toolGate(pi: ExtensionAPI) {
   pi.on("session_start", (_event, ctx) => restore(ctx, true));
 
   pi.on("session_shutdown", async () => {
+    if (publishedState !== undefined) { publishedState = undefined; pifiState("tool-gate", undefined); }
     sessionGeneration++;
     sessionReady = false;
     modeSettingsNoticePending = false;

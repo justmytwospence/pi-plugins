@@ -382,3 +382,67 @@ describe("contract v2", () => {
     expect(commands).toEqual(["/gate prompts off"]);
   });
 });
+
+describe("plugin state and shortcuts (plugin.state.v1, adapter.ui.v4)", () => {
+  const FEATURES = ["adapter.trackers.v1", "ui.nodes.v2", "adapter.commands.v1", "adapter.ui.v4"];
+  const state = (over: Record<string, unknown> = {}) => ({
+    workflow: { mode: "work", cycle: ["work", "chat", "plan"] },
+    approval: { mode: "auto", cycle: ["auto", "yolo"] },
+    prompts: { on: true, source: "config" },
+    gate: { auto: 3, pushedBack: 1, held: 2 },
+    keys: { workflow: "shift+tab", approval: "alt+a" },
+    ...over,
+  });
+  function setup(features = FEATURES) {
+    const commands: string[] = [];
+    const { ctx, contributions } = makeCtx(features);
+    return { ctx: { ...ctx, runCommand: (cmd: string) => commands.push(cmd) }, contributions, commands };
+  }
+
+  it("renders the Mode tracker from structured state in preference to statuses", () => {
+    const { ctx, contributions } = setup();
+    adapter.onStatus("workflow-mode", workflowStatus("plan", undefined), ctx);
+    adapter.onPluginState("tool-gate", state({ approval: { mode: "bypassPermissions", cycle: ["auto", "yolo"] } }), ctx);
+    const mode = contributions.get("mode") as any;
+    expect(mode.tracker).toMatchObject({ count: "work · yolo", status: "attention" });
+    expect(JSON.stringify(mode.node)).toContain("3 auto · 1 pushed back · 2 asked");
+    adapter.onPluginState("tool-gate", undefined, ctx);
+    expect((contributions.get("mode") as any).tracker.count).toBe("plan");
+    expect(contributions.has("cycle-workflow")).toBe(false);
+  });
+
+  it("ignores a malformed state and other keys", () => {
+    const { ctx, contributions } = setup();
+    adapter.onPluginState("tool-gate", { workflow: 1 }, ctx);
+    adapter.onPluginState("other", state(), ctx);
+    expect(contributions.size).toBe(0);
+  });
+
+  it("publishes the two shortcuts only with adapter.ui.v4 and the plugin's keys", () => {
+    const { ctx, contributions } = setup();
+    adapter.onPluginState("tool-gate", state({ keys: { workflow: "Shift+Tab" } }), ctx);
+    expect(contributions.get("cycle-workflow")).toMatchObject({
+      placement: "keyboard.shortcut",
+      keys: "shift+tab",
+      node: { t: "actions", actions: [{ id: "workflow:cycle" }] },
+    });
+    expect(contributions.has("cycle-approvals")).toBe(false);
+    adapter.onPluginState("tool-gate", state({ keys: { approval: "alt+a", workflow: "ctrl+nonsense" } }), ctx);
+    expect(contributions.get("cycle-approvals")).toMatchObject({ keys: "alt+a" });
+    expect(contributions.has("cycle-workflow")).toBe(false);
+    const old = setup(["adapter.trackers.v1", "ui.nodes.v2", "adapter.commands.v1"]);
+    adapter.onPluginState("tool-gate", state(), old.ctx);
+    expect(old.contributions.has("cycle-workflow")).toBe(false);
+  });
+
+  it("cycles the workflow and toggles approvals, with outcomes", () => {
+    const { ctx, commands } = setup();
+    expect(adapter.onAction("workflow:cycle", undefined, ctx)).toEqual({ message: "Mode is not known yet", tone: "error" });
+    adapter.onPluginState("tool-gate", state({ workflow: { mode: "plan", cycle: ["work", "chat", "plan"] } }), ctx);
+    expect(adapter.onAction("workflow:cycle", undefined, ctx)).toEqual({ message: "Workflow: work", tone: "info" });
+    expect(adapter.onAction("approvals:toggle", undefined, ctx)).toEqual({ message: "Approvals: yolo", tone: "info" });
+    adapter.onPluginState("tool-gate", state({ approval: { mode: "bypassPermissions", cycle: ["auto", "yolo"] } }), ctx);
+    expect(adapter.onAction("approvals:toggle", undefined, ctx)).toEqual({ message: "Approvals: auto", tone: "info" });
+    expect(commands).toEqual(["/mode work", "/approvals yolo", "/approvals auto"]);
+  });
+});
