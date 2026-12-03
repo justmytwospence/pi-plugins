@@ -397,7 +397,7 @@ export default {
     return true;
   },
 
-  onAction(actionId: string, _payload: unknown, ctx: AdapterContext): void {
+  onAction(actionId: string, _payload: unknown, ctx: AdapterContext): { message: string; tone: "info" } | void {
     const show = /^show:([a-zA-Z0-9._-]+)$/.exec(actionId);
     if (show) {
       // Choosing a task for the Background tab needs no command.
@@ -408,9 +408,13 @@ export default {
     if (typeof ctx.runCommand !== "function") return;
     if (actionId === "stop-all") {
       ctx.runCommand("/stop");
-      return;
+      return { message: "Stopping all background tasks", tone: "info" };
     }
     const match = /^stop:([a-zA-Z0-9._-]+)$/.exec(actionId);
-    if (match) ctx.runCommand(`/stop ${match[1]}`);
+    if (match) {
+      ctx.runCommand(`/stop ${match[1]}`);
+      const name = tasksOf(ctx).find((t) => t.id === match[1])?.name;
+      return { message: `Stopping ${name ?? match[1]}`, tone: "info" };
+    }
   },
 };

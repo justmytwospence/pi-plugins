@@ -215,6 +215,15 @@ describe("contract v2", () => {
       expect(panel.node.children).toContainEqual({ t: "actions", actions: [{ id: "stop:a1", label: "Stop", tone: "danger" }] });
     });
 
+    it("stopping a task reports an outcome naming it", () => {
+      const { ctx, commands } = withCommands(V3);
+      adapter.onEntry(entry(task({})), ctx);
+      expect(adapter.onAction("stop:a1", undefined, ctx)).toEqual({ message: "Stopping train", tone: "info" });
+      expect(adapter.onAction("stop:zz", undefined, ctx)).toEqual({ message: "Stopping zz", tone: "info" });
+      expect(adapter.onAction("stop-all", undefined, ctx)).toMatchObject({ tone: "info" });
+      expect(commands).toEqual(["/stop a1", "/stop zz", "/stop"]);
+    });
+
     it("choosing a task switches the tab without a command", () => {
       const { ctx, contributions, commands } = withCommands(V3);
       adapter.onEntry(entry(task({ id: "done1", name: "build", status: "done", startedAt: now - 70_000, endedAt: now - 10_000, logPath: "/tmp/done1.log" })), ctx);
