@@ -17,7 +17,7 @@ plugin: pi-stash
 
 ## PiFi
 
-The optional adapter turns the stash entries into a **Stash** chip above PiFi's input, listing the stashed prompts newest first. On hosts with `adapter.ui.v3` each row has **Load**, which puts the prompt into PiFi's composer and takes it out of the stash (`/stash drop`), and the composer's + menu has **Stash draft**, which sets the draft aside (`/stash push`). The stash lives in the terminal editor, so a session without one has nothing to show, and a prompt stashed before PiFi attached appears at the next change. Without the adapter the generic chip says that something is stashed.
+The optional adapter turns the stash entries into a **Stash** chip above PiFi's input, listing the stashed prompts newest first. On hosts with `adapter.ui.v3` each row has **Load**, which puts the prompt into PiFi's composer and takes it out of the stash (`/stash drop`), and the composer's + menu has **Stash draft**, which sets the draft aside (`/stash push`). The stash lives in the terminal editor, so a session without one has nothing to show, and a prompt stashed before PiFi attached appears at the next change. On hosts with `adapter.ui.v4`, Ctrl+S in PiFi's composer stashes the draft too, with a toast. The chip reads the plugin's structured state (`pifi.state.v1`, key `prompt-stash`) and falls back to the entries. Without the adapter the generic chip says that something is stashed.
 
 See the [PiFi integration contract](/architecture/pifi/).
 
