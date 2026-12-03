@@ -4,6 +4,12 @@ description: A live, read-only side chat beside a working Pi session, in the sam
 plugin: pi-sidebar
 ---
 
+## PiFi
+
+The optional adapter turns the `sidebar-headsup` status into a **Heads-up** chip above PiFi's input. Opening it shows the latest note's kind and text in full, and how many notes are waiting. It is read-only: the Sidebar itself is terminal-only. Without the adapter the generic chip shows the note.
+
+See the [PiFi integration contract](/architecture/pifi/).
+
 ## Quick reference
 
 - **Use it for:** Ask what the main agent is doing, why, or how the code works, without interrupting it. Switch it to another model (`/model`) for a second opinion. Quiz mode (`/quiz`) also quizzes you on main's changes and tracks what you know. Heads-up mode, on by default, notes one thing worth knowing in Sidebar's thread during longer runs, with a footer row in main while Sidebar is closed (or above main's editor with `/sidebar headsup main`).
