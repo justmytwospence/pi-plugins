@@ -165,17 +165,18 @@ describe("contract v2", () => {
     expect(adapter.claimInteraction(approval, ctx)).toMatchObject({ kind: "plan", ownerToolCallId: "t1" });
   });
 
-  it("a Plan tracker stands for live planning and clears the legacy panel and pill", () => {
+  it("a Plan tracker stands for running planners and clears the legacy panel and pill", () => {
     const { ctx, contributions, panels } = makeCtx(true, V2);
+    // The plan workflow alone is the Mode chip's business.
     adapter.onStatus("workflow-mode", "workflow: plan (shift+tab to cycle)", ctx);
+    expect(latest(contributions, "plan-tracker")).toBeNull();
+    adapter.onStatus("plan", "plan: a ready · b working (/planners)", ctx);
     expect(latest(contributions, "plan-tracker")).toMatchObject({
       placement: "composer.tracker",
       title: "Plan",
-      node: { t: "text", text: "No plan yet." },
-      tracker: { status: "running", step: "planning" },
+      node: { t: "text", text: "Planners: a ready · b working" },
+      tracker: { status: "running", step: "a ready · b working" },
     });
-    adapter.onStatus("plan", "plan: a ready · b working (/planners)", ctx);
-    expect(latest(contributions, "plan-tracker")).toMatchObject({ tracker: { step: "a ready · b working" } });
     adapter.onToolUpdate(update({ changes: ["Dropped step 3"] }), ctx);
     expect(latest(contributions, "plan-tracker")).toMatchObject({
       node: {
@@ -190,7 +191,6 @@ describe("contract v2", () => {
     expect(contributions.some((c) => c.id === "plan" && c.value !== null)).toBe(false);
     expect(contributions.some((c) => c.id === "plan-pill" && c.value !== null)).toBe(false);
     expect(panels.every((p) => p.node === null)).toBe(true);
-    // Approved and back to work: nothing live, so no tracker.
     adapter.onToolEnd(
       {
         toolCallId: "t1",
@@ -203,11 +203,7 @@ describe("contract v2", () => {
       ctx,
     );
     adapter.onStatus("plan", undefined, ctx);
-    adapter.onStatus("workflow-mode", "workflow: work (shift+tab to cycle)", ctx);
     expect(latest(contributions, "plan-tracker")).toBeNull();
-    // Back in plan mode, the approved plan is not shown as the current one.
-    adapter.onStatus("workflow-mode", "workflow: plan", ctx);
-    expect(latest(contributions, "plan-tracker")).toMatchObject({ node: { t: "text" }, tracker: { step: "planning" } });
   });
 
   it("plan tools get rows that open to the plan, and no card under them", () => {

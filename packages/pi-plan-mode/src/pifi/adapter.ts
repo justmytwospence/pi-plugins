@@ -103,8 +103,9 @@ function planDetail(plan: DisplayPlan): UINode {
 const FINAL_OUTCOMES = new Set(["approved", "saved", "handoff", "fresh"]);
 
 /**
- * Contract v2: one Plan tracker while planning is live (the plan workflow, a planner run, or a
- * plan waiting for your answer), opening to the plan. The legacy panel and pill are cleared.
+ * Contract v2: one Plan tracker while planners run (spinner) or a plan waits for your answer
+ * (attention), opening to the plan. The plan workflow itself is the Mode chip's business
+ * (tool-gate), so it never adds a chip of its own. The legacy panel and pill are cleared.
  */
 function renderTracker(ctx: AdapterContext & Required<Pick<AdapterContext, "setContribution">>): void {
   ctx.setPanel("plan", null);
@@ -114,14 +115,13 @@ function renderTracker(ctx: AdapterContext & Required<Pick<AdapterContext, "setC
   const stored = ctx.state.get<DisplayPlan>("display-plan");
   const plan = stored && !FINAL_OUTCOMES.has(stored.outcome ?? "") ? stored : undefined;
   const statuses = ctx.state.get<Record<string, string>>("status") ?? {};
-  const workflow = /^workflow: (\w+)/.exec(statuses["workflow-mode"] ?? "")?.[1];
   const run = statuses.plan?.replace(/^plan:\s*/, "").replace(/\s*\(\/planners\)$/, "");
   const waiting = pendingPlans(ctx).length > 0;
-  if (!waiting && workflow !== "plan" && !run) {
+  if (!waiting && !run) {
     ctx.setContribution("plan-tracker", null);
     return;
   }
-  const step = waiting ? "waiting for your answer" : run || (plan ? "drafted" : "planning");
+  const step = waiting ? "waiting for your answer" : (run as string);
   ctx.setContribution("plan-tracker", {
     placement: "composer.tracker",
     title: "Plan",
