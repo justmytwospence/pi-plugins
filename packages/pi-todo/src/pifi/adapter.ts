@@ -129,7 +129,8 @@ function renderTracker(ctx: AdapterContext & Required<Pick<AdapterContext, "setC
           mobileFallback: fallback,
           tracker: {
             count: s.count,
-            status: s.active ? "running" : s.open ? "idle" : "ok",
+            // A list is progress, not a process: no spinner while a step is in progress.
+            status: s.open ? "idle" : "ok",
             ...(s.step ? { step: s.step } : {}),
             ...(supports(ctx, "composer.footer.v1") ? { role: "activity" as const } : {}),
           },
