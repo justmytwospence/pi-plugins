@@ -1,4 +1,4 @@
-// Copied from PiFi packages/adapter-sdk/src/contract.ts (contract v2 + composer.suggestions.v1 + adapter.commands.v1 + composer.footer.v1 + interaction.display.v1 + adapter.ui.v3).
+// Copied from PiFi packages/adapter-sdk/src/contract.ts (contract v2 + composer.suggestions.v1 + adapter.commands.v1 + composer.footer.v1 + interaction.display.v1 + adapter.ui.v3 + plugin.state.v1 + adapter.ui.v4).
 // One identical copy per adapter directory (scripts/test-contracts.mjs); adapters use it
 // with `import type` only, so nothing is imported at run time. Refresh every copy from a PiFi release.
 /**
@@ -189,7 +189,9 @@ export type ContributionPlacement =
   | "palette.item"
   | "slash.command"
   /** `adapter.ui.v3`: one action in the composer's + menu (an `actions` node with one action). */
-  | "composer.action";
+  | "composer.action"
+  /** `adapter.ui.v4`: a key that runs one action (an `actions` node with one action) plus `keys`. */
+  | "keyboard.shortcut";
 
 /** Coordinated footer placement tier (`composer.footer.v1`). */
 export type TrackerRole = "activity" | "control" | "metric";
@@ -244,6 +246,15 @@ export interface AdapterContribution {
   name?: string;
   /** `palette.item` only. */
   keywords?: string[];
+  /** `keyboard.shortcut` only: lowercase Pi key id such as `shift+tab`, `alt+a` or `ctrl+s`. */
+  keys?: string;
+}
+
+/** `adapter.ui.v4`: what an action reports back; the client shows `message` as a toast. */
+export interface ActionOutcome {
+  /** At most 300 characters. */
+  message?: string;
+  tone?: "success" | "info" | "error";
 }
 
 // ---------------------------------------------------------------------------
@@ -336,7 +347,9 @@ export type AdapterFeature =
   | "composer.suggestions.v1"
   | "adapter.commands.v1"
   | "composer.footer.v1"
-  | "adapter.ui.v3";
+  | "adapter.ui.v3"
+  | "plugin.state.v1"
+  | "adapter.ui.v4";
 
 export interface AdapterContext {
   readonly sessionId: string;
@@ -399,7 +412,9 @@ export interface ServerAdapter {
   onCustomMessage?(m: CustomMessageInfo, ctx: AdapterContext): Maybe<void>;
   onStatus?(key: string, text: string | undefined, ctx: AdapterContext): Maybe<Presented>;
   onWidget?(key: string, lines: string[] | undefined, ctx: AdapterContext): Maybe<Presented>;
-  onAction?(actionId: string, payload: unknown, ctx: AdapterContext): Maybe<void>;
+  /** `plugin.state.v1`: structured state a plugin published on `pifi.state.v1` (undefined = cleared). */
+  onPluginState?(key: string, value: unknown, ctx: AdapterContext): Maybe<void>;
+  onAction?(actionId: string, payload: unknown, ctx: AdapterContext): Maybe<void | ActionOutcome>;
 }
 
 /** Whether this host's contract has a v2 feature. False on every host from before v2. */
