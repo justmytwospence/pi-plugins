@@ -217,6 +217,53 @@ export function sessionBadge(tasks: TaskRecord[], lastEnd: number): { text: stri
   return last ? { text: named(last.name, last.status === "timeout" ? "timed out" : "failed"), tone: "danger" } : null;
 }
 
+export const OUTPUT_ID = "bg-output";
+const SELECTED_KEY = "selected";
+const logPathOf = (t: TaskRecord): string | undefined =>
+  typeof t.logPath === "string" && t.logPath.startsWith("/") ? t.logPath : undefined;
+
+/** The Background tab: one task's state and live output, with a switcher when there are several. */
+function renderOutput(
+  ctx: AdapterContext & Required<Pick<AdapterContext, "setContribution">>,
+  tasks: TaskRecord[],
+): void {
+  const shown = tasks.filter((t) => logPathOf(t));
+  if (!supports(ctx, "adapter.ui.v3") || shown.length === 0) {
+    ctx.setContribution(OUTPUT_ID, null);
+    return;
+  }
+  const picked = ctx.state.get<string>(SELECTED_KEY);
+  const sel = shown.find((t) => t.id === picked) ?? shown.find((t) => t.status === "running") ?? shown[0]!;
+  const state = taskState(sel).status;
+  const children: UINode[] = [];
+  if (shown.length > 1) {
+    children.push({
+      t: "actions",
+      label: "Task",
+      layout: "segmented",
+      actions: shown.map((t) => ({ id: `show:${t.id}`, label: t.name.slice(0, 40), active: t.id === sel.id })),
+    });
+  }
+  children.push({
+    t: "facts",
+    items: [
+      { label: "Command", value: sel.command, mono: true },
+      { label: "State", value: state },
+      { label: "Directory", value: sel.cwd, mono: true },
+    ],
+  });
+  if (active(sel) && supports(ctx, "adapter.commands.v1") && typeof ctx.runCommand === "function") {
+    children.push({ t: "actions", actions: [{ id: `stop:${sel.id}`, label: "Stop", tone: "danger" }] });
+  }
+  children.push({ t: "log", path: logPathOf(sel)!, live: active(sel) });
+  ctx.setContribution(OUTPUT_ID, {
+    placement: "session.panel",
+    title: "Background",
+    node: { t: "section", children },
+    mobileFallback: `${sel.name}: ${state}`.slice(0, 2000),
+  });
+}
+
 function renderTracker(ctx: AdapterContext & Required<Pick<AdapterContext, "setContribution">>, now = Date.now()): void {
   ctx.setPanel("bg", null);
   ctx.setContribution("bg", null);
@@ -229,6 +276,7 @@ function renderTracker(ctx: AdapterContext & Required<Pick<AdapterContext, "setC
   if (!live && now - lastEnd > LINGER_MS) {
     ctx.setContribution("bg-tracker", null);
     ctx.setContribution("bg-badge", null);
+    ctx.setContribution("bg-output", null);
     return;
   }
   const failed = !live && tasks.some((t) => (t.endedAt ?? 0) === lastEnd && (t.status === "failed" || t.status === "timeout"));
@@ -239,12 +287,17 @@ function renderTracker(ctx: AdapterContext & Required<Pick<AdapterContext, "setC
     supports(ctx, "composer.footer.v1") &&
     supports(ctx, "adapter.commands.v1") &&
     typeof ctx.runCommand === "function";
+  // `adapter.ui.v3`: a row opens the task's live output in the Background tab of the inspector.
+  const outputs = supports(ctx, "adapter.ui.v3") && supports(ctx, "composer.footer.v1");
   const rows: UIRow[] = tasks.map((t) => {
     const row = taskRow(t, now);
-    if (interactiveRows && (t.status === "running" || t.status === "queued")) {
-      return { ...row, actions: [{ id: `stop:${t.id}`, label: "Stop", tone: "danger" }] };
-    }
-    return row;
+    const actions: NonNullable<UIRow["actions"]> = [
+      ...(outputs && logPathOf(t) ? [{ id: `show:${t.id}`, label: "Output", openPanel: OUTPUT_ID }] : []),
+      ...(interactiveRows && (t.status === "running" || t.status === "queued")
+        ? [{ id: `stop:${t.id}`, label: "Stop", tone: "danger" as const }]
+        : []),
+    ];
+    return actions.length ? { ...row, actions } : row;
   });
   // The session's row in the list: what is still running here, or that the last task failed.
   const badge = sessionBadge(tasks, lastEnd);
@@ -254,6 +307,7 @@ function renderTracker(ctx: AdapterContext & Required<Pick<AdapterContext, "setC
       ? { placement: "session.badge", title: "Background", node: { t: "badge", text: badge.text, ...(badge.tone ? { tone: badge.tone } : {}) }, mobileFallback: badge.text }
       : null,
   );
+  renderOutput(ctx, tasks);
   ctx.setContribution("bg-tracker", {
     placement: "composer.tracker",
     title: "Background",
@@ -344,6 +398,13 @@ export default {
   },
 
   onAction(actionId: string, _payload: unknown, ctx: AdapterContext): void {
+    const show = /^show:([a-zA-Z0-9._-]+)$/.exec(actionId);
+    if (show) {
+      // Choosing a task for the Background tab needs no command.
+      ctx.state.set(SELECTED_KEY, show[1]);
+      renderBackground(ctx);
+      return;
+    }
     if (typeof ctx.runCommand !== "function") return;
     if (actionId === "stop-all") {
       ctx.runCommand("/stop");

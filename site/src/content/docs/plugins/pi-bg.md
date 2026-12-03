@@ -12,6 +12,8 @@ On hosts with adapter contract v2 the optional adapter turns those entries into 
 
 Adapter reload reconstructs only persisted display. It does not poll processes, restart jobs, infer completion when a status disappears, or manage host services. Terminal activity rows and footer geometry are unchanged.
 
+On hosts with adapter contract `adapter.ui.v3` each row of the Background chip also has **Output**, which opens the **Background** tab of PiFi's inspector (Details on a phone): the task's command, state and directory, a Stop button while it runs, and its log updating live, with a switcher when there are several tasks. The host reads the log file only because the panel names it.
+
 See the [PiFi integration contract](/architecture/pifi/).
 
 ## Quick reference

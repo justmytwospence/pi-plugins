@@ -189,6 +189,61 @@ describe("contract v2", () => {
     expect(latest(contributions, "bg-badge")).toBeNull();
   });
 
+  describe("adapter.ui.v3: live output", () => {
+    const V3 = [...V2, "composer.footer.v1", "adapter.commands.v1", "adapter.ui.v3"];
+    const withCommands = (features: string[]) => {
+      const commands: string[] = [];
+      const h = makeCtx(true, {}, features);
+      (h.ctx as { runCommand?: (c: string) => void }).runCommand = (c) => void commands.push(c);
+      return { ...h, commands };
+    };
+
+    it("rows open the Background tab, which shows the first running task's log", () => {
+      const { ctx, contributions } = withCommands(V3);
+      adapter.onEntry(entry(task({ id: "done1", name: "build", status: "done", startedAt: now - 70_000, endedAt: now - 10_000, logPath: "/tmp/done1.log" })), ctx);
+      adapter.onEntry(entry(task({})), ctx);
+      const rows = (latest(contributions, "bg-tracker") as { node: { rows: { title: string; actions: unknown[] }[] } }).node.rows;
+      expect(rows.find((r) => r.title === "train")?.actions).toEqual([
+        { id: "show:a1", label: "Output", openPanel: "bg-output" },
+        { id: "stop:a1", label: "Stop", tone: "danger" },
+      ]);
+      expect(rows.find((r) => r.title === "build")?.actions).toEqual([{ id: "show:done1", label: "Output", openPanel: "bg-output" }]);
+      const panel = latest(contributions, "bg-output") as { placement: string; title: string; node: { children: UINode[] } };
+      expect(panel).toMatchObject({ placement: "session.panel", title: "Background" });
+      expect(panel.node.children[0]).toMatchObject({ t: "actions", layout: "segmented" });
+      expect(panel.node.children.at(-1)).toEqual({ t: "log", path: "/tmp/a1.log", live: true });
+      expect(panel.node.children).toContainEqual({ t: "actions", actions: [{ id: "stop:a1", label: "Stop", tone: "danger" }] });
+    });
+
+    it("choosing a task switches the tab without a command", () => {
+      const { ctx, contributions, commands } = withCommands(V3);
+      adapter.onEntry(entry(task({ id: "done1", name: "build", status: "done", startedAt: now - 70_000, endedAt: now - 10_000, logPath: "/tmp/done1.log" })), ctx);
+      adapter.onEntry(entry(task({})), ctx);
+      adapter.onAction("show:done1", undefined, ctx);
+      const panel = latest(contributions, "bg-output") as { node: { children: { t: string; path?: string; live?: boolean }[] } };
+      expect(panel.node.children.at(-1)).toEqual({ t: "log", path: "/tmp/done1.log", live: false });
+      expect(commands).toEqual([]);
+    });
+
+    it("a task without an absolute log path has no output, and the panel goes with the tracker", () => {
+      const { ctx, contributions } = withCommands(V3);
+      adapter.onEntry(entry(task({ logPath: "relative.log" })), ctx);
+      expect(latest(contributions, "bg-output")).toBeNull();
+      const rows = (latest(contributions, "bg-tracker") as { node: { rows: { actions: { id: string }[] }[] } }).node.rows;
+      expect(rows[0]!.actions.map((a) => a.id)).toEqual(["stop:a1"]);
+      adapter.onEntry(entry(task({ status: "done", endedAt: now - LINGER_MS - 1000, logPath: "/tmp/a1.log" })), ctx);
+      expect(latest(contributions, "bg-output")).toBeNull();
+    });
+
+    it("without adapter.ui.v3 there is no Output action and no Background tab", () => {
+      const { ctx, contributions } = withCommands([...V2, "composer.footer.v1", "adapter.commands.v1"]);
+      adapter.onEntry(entry(task({})), ctx);
+      expect(contributions.some((c) => c.id === "bg-output" && c.value !== null)).toBe(false);
+      const rows = (latest(contributions, "bg-tracker") as { node: { rows: { actions: { id: string }[] }[] } }).node.rows;
+      expect(rows[0]!.actions.map((a) => a.id)).toEqual(["stop:a1"]);
+    });
+  });
+
   it("the session badge names the one live task, or the task that just failed", () => {
     expect(sessionBadge([task({ progress: { fraction: 0.42 } })], 0)).toEqual({ text: "train 42%" });
     expect(sessionBadge([task({ status: "queued", startedAt: 0 })], 0)).toEqual({ text: "train queued" });
