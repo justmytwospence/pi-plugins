@@ -284,6 +284,13 @@ export function shortcutKeys(id: string | undefined): string | null {
 
 const MODE_TRACKER = "mode";
 
+/** `adapter.ui.v5`: a static colour and icon per workflow on the Mode chip. */
+const WORKFLOW_LOOK: Record<string, { tone: "accent" | "info" | "neutral"; icon: "hammer" | "map" | "message-circle" }> = {
+  work: { tone: "accent", icon: "hammer" },
+  plan: { tone: "info", icon: "map" },
+  chat: { tone: "neutral", icon: "message-circle" },
+};
+
 const WORKFLOW_ACTIONS = ["work", "chat", "plan"] as const;
 const APPROVAL_ACTIONS = ["auto", "yolo"] as const;
 
@@ -390,7 +397,8 @@ export function renderModes(ctx: AdapterContext): void {
           tracker: {
             count: summary.slice(0, 24),
             ...(supports(ctx, "composer.footer.v1") ? { role: "control" as const } : {}),
-            // Yolo runs everything the workflow allows: worth a mark, never a spinner.
+            ...(supports(ctx, "adapter.ui.v5") && m.workflow && WORKFLOW_LOOK[m.workflow] ? WORKFLOW_LOOK[m.workflow] : {}),
+            // Yolo runs everything the workflow allows: worth an amber mark, never a spinner.
             ...(m.approvals === "yolo" ? { status: "attention" as const } : {}),
             ...(m.prompts === "off" ? { step: "prompts off" } : {}),
           },

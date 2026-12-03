@@ -399,6 +399,21 @@ describe("plugin state and shortcuts (plugin.state.v1, adapter.ui.v4)", () => {
     return { ctx: { ...ctx, runCommand: (cmd: string) => commands.push(cmd) }, contributions, commands };
   }
 
+  it("colours and icons the Mode chip by workflow on adapter.ui.v5 hosts only", () => {
+    const looks = { work: ["accent", "hammer"], plan: ["info", "map"], chat: ["neutral", "message-circle"] } as const;
+    for (const [workflow, [tone, icon]] of Object.entries(looks)) {
+      const mode = (features: string[]) => {
+        const { ctx, contributions } = setup(features);
+        adapter.onPluginState("tool-gate", state({ workflow: { mode: workflow, cycle: ["work", "chat", "plan"] } }), ctx);
+        return (contributions.get("mode") as any).tracker;
+      };
+      expect(mode([...FEATURES, "adapter.ui.v5"])).toMatchObject({ tone, icon });
+      const old = mode(FEATURES);
+      expect(old.tone).toBeUndefined();
+      expect(old.icon).toBeUndefined();
+    }
+  });
+
   it("renders the Mode tracker from structured state in preference to statuses", () => {
     const { ctx, contributions } = setup();
     adapter.onStatus("workflow-mode", workflowStatus("plan", undefined), ctx);
