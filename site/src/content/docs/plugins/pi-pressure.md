@@ -4,6 +4,12 @@ description: A footer row that appears only while the machine is under CPU, memo
 plugin: pi-pressure
 ---
 
+## PiFi
+
+The optional adapter turns the `pressure` status into a **Pressure** chip above PiFi's input, toned by the worst signal. Opening it lists each signal (CPU, load per core, memory, thermal, swap-in) with its level and trend, and the top process. It is read-only. Without the adapter, or for text it cannot read, the generic chip shows the status.
+
+See the [PiFi integration contract](/architecture/pifi/).
+
 ## Quick reference
 
 - **Use it for:** Notice when the machine, not the model, is the bottleneck: a build pinning every core, memory pressure, swapping, thermal throttling. Nothing is shown otherwise.
