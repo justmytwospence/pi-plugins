@@ -2,12 +2,15 @@ import { describe, expect, it } from "vitest";
 import adapter, {
   type AdapterContext,
   DRAFT_ID,
+  parsePluginPrompts,
   parseStashEntry,
+  SHORTCUT_ID,
   TRACKER_ID,
 } from "../src/pifi/adapter.ts";
 
 const V2 = ["adapter.trackers.v1", "ui.nodes.v2", "composer.footer.v1"];
 const V3 = [...V2, "adapter.commands.v1", "adapter.ui.v3"];
+const V4 = [...V3, "plugin.state.v1", "adapter.ui.v4"];
 
 function makeCtx(features: readonly string[] = V2, commands?: string[]) {
   const store = new Map<string, unknown>();
@@ -118,5 +121,52 @@ describe("stash PiFi adapter", () => {
     adapter.onRestore(ctx);
     expect(contributions.has(TRACKER_ID)).toBe(true);
     expect(contributions.has(DRAFT_ID)).toBe(true);
+  });
+});
+
+describe("plugin state and shortcut (plugin.state.v1, adapter.ui.v4)", () => {
+  const state = (...texts: string[]) => ({ prompts: texts.map((text) => ({ text })) });
+
+  it("renders the stash from the plugin's state, without any entry", () => {
+    const { ctx, contributions } = makeCtx(V4, []);
+    adapter.onPluginState("prompt-stash", state("old", "new"), ctx);
+    expect(contributions.get(TRACKER_ID).node.children[0].rows.map((r: any) => r.title)).toEqual(["new", "old"]);
+    expect(adapter.onStatus("prompt-stash", "prompt stashed", ctx)).toBe(true);
+    adapter.onPluginState("prompt-stash", state(), ctx);
+    expect(contributions.has(TRACKER_ID)).toBe(false);
+    expect(contributions.has(DRAFT_ID)).toBe(true);
+  });
+
+  it("ignores malformed state and other keys; the entries still work as the fallback", () => {
+    expect(parsePluginPrompts({ prompts: [{ text: "" }] })).toBeUndefined();
+    expect(parsePluginPrompts(null)).toBeUndefined();
+    const { ctx, contributions } = makeCtx(V4, []);
+    adapter.onPluginState("prompt-stash", { prompts: "x" }, ctx);
+    adapter.onPluginState("other", state("a"), ctx);
+    expect(contributions.size).toBe(0);
+    adapter.onEntry(entry(v2("a")), ctx);
+    expect(contributions.has(TRACKER_ID)).toBe(true);
+  });
+
+  it("binds ctrl+s to Stash draft only with adapter.ui.v4", () => {
+    const { ctx, contributions } = makeCtx(V4, []);
+    adapter.onPluginState("prompt-stash", state(), ctx);
+    expect(contributions.get(SHORTCUT_ID)).toMatchObject({
+      placement: "keyboard.shortcut",
+      keys: "ctrl+s",
+      node: { t: "actions", actions: [{ id: "push", takeDraft: true }] },
+    });
+    const old = makeCtx(V3, []);
+    adapter.onPluginState("prompt-stash", state(), old.ctx);
+    expect(old.contributions.has(SHORTCUT_ID)).toBe(false);
+  });
+
+  it("returns outcomes", () => {
+    const commands: string[] = [];
+    const { ctx } = makeCtx(V4, commands);
+    expect(adapter.onAction("push", { draft: "hi" }, ctx)).toEqual({ message: "Draft stashed", tone: "success" });
+    expect(adapter.onAction("push", { draft: " " }, ctx)).toEqual({ message: "The draft is empty", tone: "info" });
+    expect(adapter.onAction("load:1", undefined, ctx)).toEqual({ message: "Loaded into the prompt", tone: "info" });
+    expect(commands).toEqual(['/stash push "hi"', "/stash drop 1"]);
   });
 });

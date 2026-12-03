@@ -886,3 +886,20 @@ test("service: answers only while active, and each controller keeps its own stas
   expect(editor.mode).toBe("normal");
   expect(ctl.stashed).toBe(false);
 });
+
+test("publishes the stash on pifi.state.v1 and clears it at shutdown", async () => {
+  const h = harness();
+  promptStash(h.pi);
+  const seen: Array<{ key: string; value: unknown }> = [];
+  h.pi.events.on("pifi.state.v1", (d) => seen.push(d as { key: string; value: unknown }));
+  const s = h.session();
+  await h.emit("session_start", {}, s.ctx);
+  expect(seen.at(-1)).toEqual({ key: "prompt-stash", value: { prompts: [] } });
+  s.state.main.setText("carry me");
+  s.state.main.handleInput(CTRL_S);
+  expect(seen.at(-1)).toEqual({ key: "prompt-stash", value: { prompts: [{ text: "carry me" }] } });
+  const count = seen.length;
+  await h.emit("session_shutdown", {}, s.ctx);
+  expect(seen.length).toBe(count + 1);
+  expect(seen.at(-1)).toEqual({ key: "prompt-stash", value: undefined });
+});

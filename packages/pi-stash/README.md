@@ -43,6 +43,10 @@ An unrecognized global stash can therefore be retained state from a retired copy
 
 **Save current and stashed drafts outside Pi before disabling the legacy copy or quitting.** While the legacy copy is still active, restore its stash with Ctrl+S in an empty main editor and save the restored text. If its handlers are no longer available, this inactive suite copy cannot recover the retained stash through Ctrl+S. Leaving an unknown legacy stash untouched does not save it durably: it remains in memory, a full process restart clears it, and the suite's saved-session persistence does not adopt or rescue it. Removing the legacy copy from settings alone cannot resolve an already-retained global stash.
 
+## PiFi
+
+The bundled PiFi adapter (`src/pifi/`) reads the stash from the plugin's structured state (`pifi.state.v1`, key `prompt-stash`), falling back to the `pi-stash.state` entries on older hosts. On PiFi clients with keyboard shortcuts, `ctrl+s` stashes the composer draft and shows a toast.
+
 ## Load independently
 
 From this repository:

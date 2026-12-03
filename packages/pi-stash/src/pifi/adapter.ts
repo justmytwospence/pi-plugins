@@ -23,8 +23,11 @@ export const STASH_ENTRY = "pi-stash.state";
 export const STATUS_KEY = "prompt-stash";
 export const TRACKER_ID = "stash";
 export const DRAFT_ID = "stash-draft";
+export const SHORTCUT_ID = "stash-key";
 const PROMPTS_KEY = "prompts";
 const SEEN_KEY = "seen";
+/** The plugin's structured state (`pifi.state.v1`), kept apart from what the entries said. */
+const PLUGIN_KEY = "plugin";
 /** A draft travels as a JSON string in one slash command, which is limited to 16,000 characters. */
 const MAX_DRAFT = 15_000;
 
@@ -48,6 +51,14 @@ export function parseStashEntry(data: unknown): string[] | undefined {
   return undefined;
 }
 
+/** The stashed texts, oldest first, from the plugin's `pifi.state.v1` value; undefined if malformed. */
+export function parsePluginPrompts(value: unknown): string[] | undefined {
+  const prompts = (value as { prompts?: unknown } | null | undefined)?.prompts;
+  if (!Array.isArray(prompts)) return undefined;
+  const texts = prompts.map((p) => (p as { text?: unknown } | null)?.text);
+  return texts.every((t): t is string => typeof t === "string" && t.length > 0) ? texts : undefined;
+}
+
 const firstLine = (text: string): string => {
   const line = text.split("\n").find((l) => l.trim() !== "") ?? text;
   return line.length > 80 ? `${line.slice(0, 79)}…` : line;
@@ -55,8 +66,9 @@ const firstLine = (text: string): string => {
 
 export function renderStash(ctx: AdapterContext): void {
   if (!ctx.setContribution || !supports(ctx, "adapter.trackers.v1")) return;
-  const prompts = ctx.state.get<string[]>(PROMPTS_KEY) ?? [];
-  const seen = ctx.state.get<boolean>(SEEN_KEY) === true;
+  const fromPlugin = ctx.state.get<string[]>(PLUGIN_KEY);
+  const prompts = fromPlugin ?? ctx.state.get<string[]>(PROMPTS_KEY) ?? [];
+  const seen = fromPlugin !== undefined || ctx.state.get<boolean>(SEEN_KEY) === true;
   const v3 =
     supports(ctx, "adapter.ui.v3") && supports(ctx, "adapter.commands.v1") && typeof ctx.runCommand === "function";
 
@@ -68,6 +80,19 @@ export function renderStash(ctx: AdapterContext): void {
           title: "Stash draft",
           node: { t: "actions", actions: [{ id: "push", label: "Stash draft", takeDraft: true }] },
           mobileFallback: "Stash the draft",
+        }
+      : null,
+  );
+
+  ctx.setContribution(
+    SHORTCUT_ID,
+    seen && v3 && supports(ctx, "adapter.ui.v4") && supports(ctx, "ui.nodes.v2")
+      ? {
+          placement: "keyboard.shortcut",
+          title: "Stash draft",
+          node: { t: "actions", actions: [{ id: "push", label: "Stash draft", takeDraft: true }] },
+          mobileFallback: "Stash the draft",
+          keys: "ctrl+s",
         }
       : null,
   );
@@ -123,26 +148,40 @@ export default {
     renderStash(ctx);
   },
 
+  /** `plugin.state.v1`: the stash as the plugin holds it; a malformed value is ignored. */
+  onPluginState(key: string, value: unknown, ctx: AdapterContext): void {
+    if (key !== STATUS_KEY) return;
+    if (value === undefined) ctx.state.delete(PLUGIN_KEY);
+    else {
+      const prompts = parsePluginPrompts(value);
+      if (!prompts) return;
+      ctx.state.set(PLUGIN_KEY, prompts);
+    }
+    renderStash(ctx);
+  },
+
   onStatus(key: string, text: string | undefined, ctx: AdapterContext): boolean {
     if (key !== STATUS_KEY || !ctx.setContribution || !supports(ctx, "adapter.trackers.v1")) return false;
     // The terminal's status only says that something is stashed; the entries say what. Until one
     // has arrived (a stash made before this session was attached) the generic chip says it.
     ctx.state.set(SEEN_KEY, true);
     renderStash(ctx);
-    return text === undefined || (ctx.state.get<string[]>(PROMPTS_KEY) ?? []).length > 0;
+    return text === undefined || (ctx.state.get<string[]>(PLUGIN_KEY) ?? ctx.state.get<string[]>(PROMPTS_KEY) ?? []).length > 0;
   },
 
-  onAction(actionId: string, payload: unknown, ctx: AdapterContext): void {
+  onAction(actionId: string, payload: unknown, ctx: AdapterContext): { message: string; tone: "success" | "info" | "error" } | void {
     if (typeof ctx.runCommand !== "function") return;
     const load = /^load:(\d{1,2})$/.exec(actionId);
     if (load) {
       ctx.runCommand(`/stash drop ${Number(load[1])}`);
-      return;
+      return { message: "Loaded into the prompt", tone: "info" };
     }
     if (actionId === "push") {
       const draft = (payload as { draft?: unknown } | null | undefined)?.draft;
-      if (typeof draft !== "string" || draft.trim().length === 0 || draft.length > MAX_DRAFT) return;
+      if (typeof draft !== "string" || draft.trim().length === 0) return { message: "The draft is empty", tone: "info" };
+      if (draft.length > MAX_DRAFT) return { message: "The draft is too long to stash", tone: "error" };
       ctx.runCommand(`/stash push ${JSON.stringify(draft)}`);
+      return { message: "Draft stashed", tone: "success" };
     }
   },
 };

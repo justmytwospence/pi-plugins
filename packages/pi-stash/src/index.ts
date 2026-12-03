@@ -209,8 +209,17 @@ export default function promptStash(pi: ExtensionAPI): void {
   /** Set at a fork's session start; the next editor setText is Pi loading the forked editor. */
   let awaitingForkText = false;
 
+  // Structured state for PiFi's adapter (`pifi.state.v1`): the stashed texts, oldest first.
+  const pifiState = (key: string, value: unknown) => { try { pi.events?.emit?.("pifi.state.v1", { key, value }); } catch { /* best effort */ } };
+  let publishedState: string | undefined;
+
   const updateStatus = (state: Session) => {
     state.ctx.ui.setStatus(STATUS_ID, stash?.hasPrompt ? state.ctx.ui.theme.fg("accent", STATUS_TEXT) : undefined);
+    const value = { prompts: (stash?.entries ?? []).map((entry) => ({ text: entry.text })) };
+    const json = JSON.stringify(value);
+    if (json === publishedState) return;
+    publishedState = json;
+    pifiState(STATUS_ID, value);
   };
 
   /** Save only the final logical mutation (a swap must not write an intermediate clear). */
@@ -484,6 +493,10 @@ export default function promptStash(pi: ExtensionAPI): void {
     release = undefined;
     session = undefined;
     awaitingForkText = false;
+    if (publishedState !== undefined) {
+      publishedState = undefined;
+      pifiState(STATUS_ID, undefined);
+    }
     if (globals[LEASE] === lease) delete globals[LEASE];
   };
 
