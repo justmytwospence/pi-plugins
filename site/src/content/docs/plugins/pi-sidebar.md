@@ -6,7 +6,7 @@ plugin: pi-sidebar
 
 ## PiFi
 
-The optional adapter turns the `sidebar-headsup` status into a **Heads-up** chip above PiFi's input. Opening it shows the latest note's kind and text in full, and how many notes are waiting. It is read-only: the Sidebar itself is terminal-only. Without the adapter the generic chip shows the note.
+The optional adapter turns the `sidebar-headsup` status into a **Heads-up** chip above PiFi's input. The chip only says that a note waits (with a count when there are several); opening it shows the latest note's kind and text in full. It is a marker only (the note is in its detail), and read-only: the Sidebar itself is terminal-only. Without the adapter the generic chip shows the note.
 
 See the [PiFi integration contract](/architecture/pifi/).
 

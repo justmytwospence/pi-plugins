@@ -6,7 +6,7 @@ plugin: pi-reload-all
 
 ## PiFi
 
-The optional adapter turns the `reload-all` status into a **Reload** chip above PiFi's input while a reload is waiting. Opening it says what the reload is waiting for (typing, an open dialog, a question, or another plugin's hold). It is read-only, as the terminal has nothing to click. Without the adapter the generic chip shows the status.
+The optional adapter turns the `reload-all` status into a **Reload** chip above PiFi's input while a reload is waiting. The chip itself says what the reload is waiting for (typing, an open dialog, a question, or another plugin's hold); there is nothing to open, as the terminal has nothing to click. Without the adapter the generic chip shows the status.
 
 See the [PiFi integration contract](/architecture/pifi/).
 

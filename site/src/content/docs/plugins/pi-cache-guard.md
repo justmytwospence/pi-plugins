@@ -6,7 +6,7 @@ plugin: pi-cache-guard
 
 ## PiFi
 
-The optional adapter turns the `cache-guard` and `lean-context` statuses into one **Cache** chip above PiFi's input: time left while warm (`~` when estimated), `cold`, `cold?` or `broken` otherwise. Opening it says what the state means and how many tokens lean context trimmed, and, on hosts with `adapter.commands.v1`, **Show details** runs `/cache-guard status`, the same report the terminal's cache chip opens. Without the adapter, or for text it cannot read, the generic chip shows the status.
+The optional adapter turns the `cache-guard` and `lean-context` statuses into one **Cache** chip above PiFi's input: time left while warm (`~` when estimated), `cold`, `cold?` or `broken` otherwise. On hosts with `adapter.commands.v1` opening it says what the state means and how many tokens lean context trimmed, with **Show details**, which runs `/cache-guard status`, the same report the terminal's cache chip opens. Without the adapter, or for text it cannot read, the generic chip shows the status.
 
 See the [PiFi integration contract](/architecture/pifi/).
 
