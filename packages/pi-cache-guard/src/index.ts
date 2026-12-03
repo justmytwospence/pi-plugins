@@ -1,7 +1,8 @@
 // pi-cache-guard: asks before a prompt that would re-cache a large conversation, and publishes the
 // prompt cache's time left as the `cache-guard` status (pi-status-footer folds it into its context
-// row). Keeping the cache warm is Pi's own job: `cacheWarming: "idle"` in settings.json. Its
-// refreshes are `cache_warm` usage entries, which this clock reads as cache activity.
+// row). Pi keeps the cache warm while the agent runs and for 30 minutes idle (`cacheWarming`); past
+// that, `warmer.ts` refreshes it while a return is likely enough to pay for it. Both kinds of
+// refresh are entries this clock reads as cache activity.
 //
 // With System 1 set up (`/cache-guard system1`), it also keeps the context lean (`context.ts`):
 // large tool output is trimmed as it arrives, and quick compaction uses no generative summary.
@@ -9,8 +10,9 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
 import path from "node:path";
 
-import { type CacheView, type LastRequest, type ModelInfo, lastRequest, view } from "./clock.ts";
-import { loadSettings, saveUserSettings } from "./config.ts";
+import { type CacheView, type LastRequest, type ModelInfo, WARM_ENTRY, lastRequest, view } from "./clock.ts";
+import { IdleWarmer, entryText, isConversationRequest } from "./warmer.ts";
+import { loadSettings, piCacheWarming, saveUserSettings } from "./config.ts";
 import { emptyState, globMatch, restoreState, rewritePayload } from "./effort-updates.ts";
 import { type Lean, leanContext, trimStatus } from "./context.ts";
 import { FOOTER_ACTIONS_CHANNEL, type FooterActionsRequest } from "./footer-actions.ts";
@@ -275,6 +277,11 @@ export default function cacheGuard(
   const notify = (notice: Notice) => {
     if (sessionOn && settings.enabled && ctx?.hasUI) rows.append(ctx, notice);
   };
+  const warmer = new IdleWarmer({
+    append: (record) => pi.appendEntry(WARM_ENTRY, record),
+    warmed: (cost) => notify({ kind: "warm", cost, note: "idle keep-warm" }),
+    piMode: piCacheWarming,
+  });
   /** `cache_warm` usage entries after the last assistant message, oldest first. */
   const recentWarms = (context: ExtensionContext) => {
     const branch = context.sessionManager.getBranch() as Array<{ id?: string; type?: string; kind?: string; note?: string; usage?: { cost?: { total?: number } }; message?: { role?: string } }>;
@@ -340,6 +347,11 @@ export default function cacheGuard(
       } catch {
         model = undefined;
       }
+    }
+    if (model && (event.payload as { model?: unknown } | undefined)?.model === model.id) {
+      let leaf = "";
+      try { leaf = entryText(context.sessionManager.getLeafEntry?.()); } catch { /* no leaf */ }
+      if (isConversationRequest(event.payload, model.id, leaf)) warmer.capture(model.api, model.provider, model.id, event.payload);
     }
     // Only this session's model: other requests (Jev, for one) go to other models.
     if (request && model && request.model === model.id) wireFor(model.provider, model.id).ttl = request.ttl;
@@ -429,6 +441,9 @@ export default function cacheGuard(
     if (!ctx) return;
     noteWarms(ctx);
     const full = settings.enabled ? current(ctx) : undefined;
+    const info = settings.enabled ? infoFor(ctx) : undefined;
+    warmer.tick(ctx, full, info, settings, running);
+    const keepWarm = warmer.state(full, info, settings, running).kind;
     emitState(ctx, full, false);
     const v = sessionOn ? full : undefined;
     const text = broken && settings.enabled ? "cache broken" : statusText(v);
@@ -437,7 +452,7 @@ export default function cacheGuard(
       ctx.ui.setStatus(STATUS_KEY, text);
     }
     publishPifi(v, text);
-    const expiresAt = v && !running && !v.cold && v.remainingMs !== undefined && v.ttlMs !== undefined ? v.last.at + v.ttlMs : undefined;
+    const expiresAt = v && !running && !v.cold && keepWarm !== "planned" && keepWarm !== "warming" && v.remainingMs !== undefined && v.ttlMs !== undefined ? v.last.at + v.ttlMs : undefined;
     const soon = v ? herdrExpiresValue(expiresAt, v.last.tokens, undefined, Date.now(), settings) : undefined;
     // One sidebar slot: cold (`❄ 601k`) or about to go cold (`⧗ 8m`), never both.
     herdr.report(v ? (herdrCacheValue(v.cold, v.last.tokens, undefined, settings) ?? (soon && expiringLabel(soon.ttlMs))) : undefined);
@@ -463,6 +478,7 @@ export default function cacheGuard(
 
   const stop = () => {
     resetAlarm();
+    warmer.forget();
     sessionReady = false;
     updates = emptyState();
     generation++;
@@ -506,6 +522,7 @@ export default function cacheGuard(
     if (!ctx) return;
     ctx = context;
     if (!keepLive) {
+      warmer.reset();
       generation++;
       live = undefined;
     }
@@ -553,6 +570,7 @@ export default function cacheGuard(
   // A fresh `cache:state` as each run starts (the prompt's own is sent from the input handler).
   pi.on("agent_start", (_event, context) => {
     running = true;
+    warmer.reset();
     if (ctx) {
       emitState(context, current(context), true);
       // A new run refreshes the cache: no longer about to expire.
@@ -820,7 +838,7 @@ export default function cacheGuard(
     lines.push(settings.alarm.enabled
       ? `Alarm: on, after ${settings.alarm.misses} unexplained misses in a row${settings.alarm.abort ? ", stops the run" : ""}${broken ? " (now: broken)" : ""}.`
       : "Alarm: off.");
-    lines.push(`Warning: ${warningLine()}. Keep-warm: Pi's cacheWarming setting (/session shows its next decision).`);
+    lines.push(`Warning: ${warningLine()}. Keep-warm: ${warmer.describe(warmer.state(v, infoFor(context), settings, running), Date.now())}.`);
     lines.push(jevLine(await lean.jev(context), settings, lean.savedChars()));
     if (isCurrent()) appendReport(pi, "Cache guard", lines.join("\n"));
   };

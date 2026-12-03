@@ -17,6 +17,13 @@ const entry = (m: ReturnType<typeof msg>) => ({ type: "message", message: m });
 const price = () => 0.2;
 
 describe("detectMiss", () => {
+  test("a cache-guard refresh is the previous request", () => {
+    const warmed = { type: "custom", customType: "cache-guard:warm", data: { at: T - 120_000, provider: "anthropic", model: "claude-opus-5-5", usage: { input: 2, output: 1, cacheRead: 600_000, cacheWrite: 0 } } };
+    const prior = [entry(msg(T - 3_720_000, usage(2, 600_000, 0))), warmed];
+    const miss = detectMiss(prior, msg(T, usage(2, 0, 601_000)), price);
+    expect(miss).toMatchObject({ kind: "miss", idleMs: 120_000 });
+  });
+
   test("a re-cache after idle is a miss with its cost", () => {
     const prior = [entry(msg(T - 600_000, usage(2, 600_000, 0)))];
     const miss = detectMiss(prior, msg(T, usage(2, 0, 601_000)), price);

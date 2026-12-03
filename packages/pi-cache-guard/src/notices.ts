@@ -4,6 +4,8 @@
 // these let it stay off. The miss detection mirrors Pi's own (core/cache-stats.ts), which is not
 // exported. Pi-only: the other ports do not share this file.
 
+import { WARM_ENTRY } from "./clock.ts";
+
 export const NOTICE_TYPE = "cache-guard-notice";
 
 /** Misses at or below this many tokens are cache breakpoint granularity noise. */
@@ -52,10 +54,15 @@ const promptTokens = (u: Usage) => u.input + u.cacheRead + u.cacheWrite;
 function previous(entries: readonly unknown[]): Previous | undefined {
   let prev: Previous | undefined;
   for (const raw of entries) {
-    const entry = raw as { type?: string; kind?: string; timestamp?: string; provider?: string; model?: string; usage?: Usage; message?: AssistantLike };
+    const entry = raw as { type?: string; customType?: string; data?: { at?: number; provider?: string; model?: string; usage?: Usage }; kind?: string; timestamp?: string; provider?: string; model?: string; usage?: Usage; message?: AssistantLike };
     if (entry.type === "compaction" || entry.type === "branch_summary") {
       // The context changed on purpose: the next prompt is new content, not re-billed content.
       prev = undefined;
+    } else if (entry.type === "custom" && entry.customType === WARM_ENTRY && entry.data?.usage) {
+      const tokens = promptTokens(entry.data.usage);
+      if (tokens > 0) {
+        prev = { promptTokens: tokens, modelKey: `${entry.data.provider}/${entry.data.model}`, timestamp: Number(entry.data.at), reportedCache: true };
+      }
     } else if (entry.type === "usage" && entry.kind === "cache_warm" && entry.usage) {
       const tokens = promptTokens(entry.usage);
       if (tokens > 0) {

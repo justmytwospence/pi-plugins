@@ -2,6 +2,16 @@
 // refreshes after it, and whether a compaction has replaced the context since.
 import type { ColdReason, Price } from "./core.ts";
 
+/** Session entry (custom type) recording a refresh cache guard itself sent while the session idled. */
+export const WARM_ENTRY = "cache-guard:warm";
+
+export interface WarmRecord {
+  at: number;
+  provider: string;
+  model: string;
+  usage: { input: number; output: number; cacheRead: number; cacheWrite: number; cost?: { total?: number } };
+}
+
 export interface LastRequest {
   /** When the cache entry was last read or written: the last real request or warming refresh. */
   at: number;
@@ -21,8 +31,8 @@ interface UsageLike {
 }
 
 /**
- * Walks the branch back from its tip. Warming entries (`usage`, kind `cache_warm`) that hit the
- * cache move `at` forward; a compaction or branch summary after the last request means the next
+ * Walks the branch back from its tip. Warming entries (Pi's `usage` entries of kind `cache_warm`,
+ * and cache guard's own `cache-guard:warm` custom entries) that hit the cache move `at` forward; a compaction or branch summary after the last request means the next
  * request carries new context, so there is no cache to keep or lose.
  */
 export function lastRequest(entries: readonly unknown[]): LastRequest | undefined {
@@ -35,6 +45,11 @@ export function lastRequest(entries: readonly unknown[]): LastRequest | undefine
       // The entry is written when the one-token refresh returns; it started a moment earlier.
       const at = Date.parse(entry.timestamp) - 2_000;
       if ((usage?.cacheRead ?? 0) > 0 && Number.isFinite(at)) warmedAt = Math.max(warmedAt, at);
+      continue;
+    }
+    if (entry?.type === "custom" && entry.customType === WARM_ENTRY) {
+      const at = Number(entry.data?.at);
+      if ((entry.data?.usage?.cacheRead ?? 0) > 0 && Number.isFinite(at)) warmedAt = Math.max(warmedAt, at);
       continue;
     }
     if (entry?.type !== "message" || entry.message?.role !== "assistant") continue;

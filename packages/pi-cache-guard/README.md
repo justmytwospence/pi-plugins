@@ -134,9 +134,13 @@ A quick-compaction summary is assembled, not written: Pi's summary reads better 
 
 After a turn that re-billed a significant part of the conversation (from 20k tokens or $0.10), it adds a line such as `Cache miss after 12m idle: 600k tokens re-billed (~$2.88)`; one for each keep-warm refresh (`Cache warmed: $0.0123`); and one for what a compaction billed. These mirror Pi's own `showCacheMissNotices` lines; that setting also prints `Anthropic dropped N thinking blocks`, so leave it off and let this extension print the cache lines. They are custom session entries (`cache-guard-notice`, never sent to the model), so they show again on resume. `/cache-guard off` stops them for the session.
 
-## Keeping the cache warm: not here
+## Keeping the cache warm
 
-Pi does that itself: set `"cacheWarming": "idle"` in `~/.pi/agent/settings.json` (a global-only setting), and `/session` shows its next decision. Pi records those refreshes as `cache_warm` usage entries; this extension's clock counts the ones that hit the cache.
+Pi warms the cache while the agent runs and for 30 minutes idle: `"cacheWarming": "idle"` in `~/.pi/agent/settings.json` (a global-only setting; `/session` shows its next decision). Pi records those refreshes as `cache_warm` usage entries.
+
+Past Pi's 30 minutes, cache guard continues. Shortly before each expiry it replays the session's last request with a one-token output (a cache read plus a token), while P(you return within the next TTL) × the miss cost − the refresh cost is at least `warm.minSavings`. The return chance decays with idle time (`warm.returnHazard`: a rate of `perMinute · e^(−t/decayMinutes)`, fitted to the maintainer's own sessions); for a 500k Opus context on the 1-hour tier it stops after about two refreshes (roughly 2h45m idle). It warms only guaranteed lifetimes (Anthropic, OpenAI API `prompt_cache_options`), never after `warm.idleMinutes`, never when Pi's `cacheWarming` is not `"idle"`, and only requests this process saw (after a `/reload` or resume, warming resumes after the next request). Budget-thinking Anthropic requests cannot be replayed and are left alone. `/cache-guard status` shows the next refresh or why it stopped.
+
+Each refresh is a `cache-guard:warm` session entry (never sent to the model; it is not in Pi's session totals) with a `Cache warmed (idle keep-warm)` transcript line, and the clock counts it like Pi's own.
 
 ## Setting up the classifier
 
@@ -169,12 +173,13 @@ Read in this order, each merged on top of the last (objects merge, other values 
 3. `<project>/.agents/cache-guard.json`
 4. `<project>/.pi/cache-guard.json`
 
-Pi reads every setting except `warm` and `warn.confirmSeconds`, which are for ports without built-in warming or that can only block a prompt. Defaults for the rest:
+Pi reads `warm.enabled`, `warm.minSavings`, `warm.idleMinutes` and `warm.returnHazard`; it ignores `warm.continuationProbability`, `warm.prompt` and `warn.confirmSeconds`, which are for ports that have no replay or can only block a prompt. Defaults for the rest:
 
 ```json
 {
   "enabled": true,
   "warn": { "enabled": true, "minTokens": 100000, "askMinTokens": 400000, "idleMinutes": 180, "sound": "Basso" },
+  "warm": { "enabled": true, "minSavings": 0.05, "idleMinutes": { "5m": 30, "1h": 240 }, "returnHazard": { "perMinute": 0.0035, "decayMinutes": 95 } },
   "alarm": { "enabled": true, "misses": 3, "abort": true },
   "herdr": { "enabled": true, "expiringMinutes": 10 },
   "jev": { "enabled": true, "provider": "", "model": "", "timeoutMs": 2500 },
@@ -196,12 +201,12 @@ Pi reads every setting except `warm` and `warn.confirmSeconds`, which are for po
 - The warning, clock and notices need nothing external. They use Pi's model metadata and OpenAI's documented cache lifetimes for TTLs; the transcript notices' costs are estimates at API list prices.
 - Classification is optional and needs Pi's classifier API and credentials for the selected backend. Each trim makes one classifier request and each quick compaction one request per batch; these requests can be billed. Opening `/cache-guard jev` makes no classifier request.
 - Filtered `/compact` and automatic compaction still call your current model through Pi's summarizer, as Pi's compaction does.
-- On disk: it reads the settings files above; writes full tool output under `~/.pi/agent/cache-guard/tool-output/` when it trims; and writes `~/.pi/agent/cache-guard.json` only from `/cache-guard jev`. In the session it appends `cache-guard:jev` decision entries and `cache-guard-notice` entries (never sent to the model).
+- On disk: it reads the settings files above; writes full tool output under `~/.pi/agent/cache-guard/tool-output/` when it trims; and writes `~/.pi/agent/cache-guard.json` only from `/cache-guard jev`. In the session it appends `cache-guard:jev` decision entries, `cache-guard:warm` refresh entries and `cache-guard-notice` entries (never sent to the model). Idle keep-warm requests are billed at cache-read rates.
 
 ## Optional integrations
 
 - pi-status-footer: folds the `cache-guard` and `lean-context` statuses into its context row. Optional; without it Pi shows the statuses as usual.
-- [Herdr](https://herdr.dev), through the suite's pi-herdr: the extension emits `herdr:token` on Pi's event bus with the pane token `cache`: `❄ 601k` (or `❄? 180k` for a guess from idle time) while the next prompt would re-cache at least the warning threshold, and `⧗ 8m` (whole minutes left, rounded up) while such a cache is warm, the session idle, and at most `herdr.expiringMinutes` left; cleared otherwise (warm with time to spare, small, running) and when the session ends. It resends the token on `herdr:ready`. Without pi-herdr nothing listens. `"herdr": { "enabled": false }` turns it off. Example Herdr sidebar row in `~/.config/herdr/config.toml`:
+- [Herdr](https://herdr.dev), through the suite's pi-herdr: the extension emits `herdr:token` on Pi's event bus with the pane token `cache`: `❄ 601k` (or `❄? 180k` for a guess from idle time) while the next prompt would re-cache at least the warning threshold, and `⧗ 8m` (whole minutes left, rounded up) while such a cache is warm, the session idle, and at most `herdr.expiringMinutes` left (neither `⧗` nor `cache_expires` while cache guard has a refresh planned); cleared otherwise (warm with time to spare, small, running) and when the session ends. It resends the token on `herdr:ready`. Without pi-herdr nothing listens. `"herdr": { "enabled": false }` turns it off. Example Herdr sidebar row in `~/.config/herdr/config.toml`:
 
 ```toml
 [ui.sidebar.agents]

@@ -9,6 +9,7 @@ import {
   formatClock,
   formatDuration,
   mergeSettings,
+  returnProbability,
   missCost,
   warmDeadline,
   warmDelayMs,
@@ -28,7 +29,7 @@ describe("timing", () => {
 
   test("idle horizon depends on the tier", () => {
     expect(warmDeadline(0, 300_000, DEFAULT_SETTINGS)).toBe(30 * 60_000);
-    expect(warmDeadline(0, 3_600_000, DEFAULT_SETTINGS)).toBe(120 * 60_000);
+    expect(warmDeadline(0, 3_600_000, DEFAULT_SETTINGS)).toBe(240 * 60_000);
   });
 });
 
@@ -147,5 +148,23 @@ describe("asking", () => {
   test("only a miss of at least warn.askMinTokens is worth a question", () => {
     expect(worthAsking(399_999, DEFAULT_SETTINGS)).toBe(false);
     expect(worthAsking(400_000, DEFAULT_SETTINGS)).toBe(true);
+  });
+});
+
+describe("return hazard", () => {
+  const opus1h = 3_600_000;
+  test("the chance of a return in the next TTL decays with idle time", () => {
+    expect(returnProbability(54 * 60_000, opus1h, DEFAULT_SETTINGS)).toBeCloseTo(0.084, 2);
+    expect(returnProbability(108 * 60_000, opus1h, DEFAULT_SETTINGS)).toBeCloseTo(0.049, 2);
+    expect(returnProbability(162 * 60_000, opus1h, DEFAULT_SETTINGS)).toBeCloseTo(0.028, 2);
+    const off = { ...DEFAULT_SETTINGS, warm: { ...DEFAULT_SETTINGS.warm, returnHazard: { perMinute: 0, decayMinutes: 95 } } };
+    expect(returnProbability(0, opus1h, off)).toBe(0);
+  });
+
+  test("a 600k Opus context is refreshed twice, then left", () => {
+    const at = (min: number) => decideWarm(600_000, { input: 4, cacheRead: 0.2 }, opus1h, true, DEFAULT_SETTINGS, min * 60_000).action;
+    expect(at(54)).toBe("warm");
+    expect(at(108)).toBe("warm");
+    expect(at(162)).toBe("stop");
   });
 });

@@ -2,7 +2,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, test } from "vitest";
-import { loadSettings } from "../src/config.ts";
+import { loadSettings, piCacheWarming } from "../src/config.ts";
 import { DEFAULT_SETTINGS } from "../src/core.ts";
 
 test("legacy and cache-guard settings overlay in scope order, sanitizing effort fields", () => {
@@ -34,5 +34,22 @@ test("legacy and cache-guard settings overlay in scope order, sanitizing effort 
     process.env.PI_CODING_AGENT_DIR = oldAgent;
     process.env.XDG_CONFIG_HOME = oldXdg;
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("piCacheWarming reads Pi's global setting and defaults to idle", () => {
+  const file = path.join(process.env.PI_CODING_AGENT_DIR!, "settings.json");
+  try {
+    expect(piCacheWarming()).toBe("idle");
+    writeFileSync(file, "{ nope");
+    expect(piCacheWarming()).toBe("idle");
+    writeFileSync(file, JSON.stringify({ cacheWarming: "sometimes" }));
+    expect(piCacheWarming()).toBe("idle");
+    writeFileSync(file, JSON.stringify({ cacheWarming: "streaming" }));
+    expect(piCacheWarming()).toBe("streaming");
+    writeFileSync(file, JSON.stringify({ cacheWarming: "off" }));
+    expect(piCacheWarming()).toBe("off");
+  } finally {
+    rmSync(file, { force: true });
   }
 });

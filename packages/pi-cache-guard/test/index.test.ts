@@ -1109,6 +1109,66 @@ describe("warning status", () => {
   });
 });
 
+describe("idle keep-warm", () => {
+  beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(NOW); process.env.PI_CACHE_RETENTION = "long"; });
+  afterEach(() => { vi.useRealTimers(); delete process.env.PI_CACHE_RETENTION; rmSync(path.join(process.env.PI_CODING_AGENT_DIR!, "settings.json"), { force: true }); });
+  const MIN = 60_000;
+  const payload = { model: "claude-opus-5-5", messages: [{ role: "user", content: "hi" }], max_tokens: 32_000, stream: true };
+
+  async function setup() {
+    const calls: any[] = [];
+    const entries: unknown[] = [];
+    const complete = async (_model: unknown, _context: unknown, options: any) => {
+      calls.push(options.onPayload({ model: "claude-opus-5-5", max_tokens: 1, stream: true }));
+      return { stopReason: "stop", usage: { input: 2, output: 1, cacheRead: 600_000, cacheWrite: 0, cost: { total: 0.12 } } };
+    };
+    const { r } = herdrReporter();
+    const h = harnessWith(entries, r, { ...opus, api: "anthropic-messages" }, { complete });
+    const tokens: any[] = [];
+    h.listen("herdr:token", (data) => tokens.push(data));
+    await h.emit("session_start", {});
+    await h.emit("before_provider_request", { payload });
+    entries.push(assistant(NOW, 600_000));
+    vi.advanceTimersByTime(1_000);
+    return { h, calls, entries, tokens };
+  }
+  function herdrReporter() {
+    const sent: any[] = [];
+    return { r: new HerdrReporter({ emit: (_c, data) => sent.push(data) }), sent };
+  }
+  const status = async (h: ReturnType<typeof harness>) => {
+    await h.commands.get("cache-guard").handler("status", h.ctx);
+    return h.ui.notes.at(-1)!;
+  };
+
+  test("refreshes just before the hour expires, records it, and hides the expiry meanwhile", async () => {
+    const { h, calls, entries, tokens } = await setup();
+    expect(await status(h)).toContain("Keep-warm: cache guard refreshes in 53m (a return within 1h is 8.4% likely");
+    vi.advanceTimersByTime(50 * MIN);
+    expect(calls).toHaveLength(0);
+    expect(tokens.filter((t) => t.key === "cache_expires" && t.value !== undefined)).toEqual([]);
+    vi.advanceTimersByTime(4 * MIN);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls).toEqual([{ ...payload, max_tokens: 1 }]);
+    const warm = h.appended.find((e) => e.customType === "cache-guard:warm");
+    expect(warm).toBeDefined();
+    entries.push({ type: "custom", customType: "cache-guard:warm", data: warm!.data });
+    vi.advanceTimersByTime(1_000);
+    expect(h.ui.status.get("cache-guard")).toMatch(/^cache 5\d:/);
+    await h.emit("session_shutdown", {});
+  });
+
+  test("does not refresh when Pi's cacheWarming is not idle", async () => {
+    writeFileSync(path.join(process.env.PI_CODING_AGENT_DIR!, "settings.json"), JSON.stringify({ cacheWarming: "streaming" }));
+    const { h, calls } = await setup();
+    vi.advanceTimersByTime(54 * MIN);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls).toHaveLength(0);
+    expect(await status(h)).toContain('off (Pi\'s cacheWarming is "streaming")');
+    await h.emit("session_shutdown", {});
+  });
+});
+
 describe("notices", () => {
   beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(NOW); });
   afterEach(() => vi.useRealTimers());

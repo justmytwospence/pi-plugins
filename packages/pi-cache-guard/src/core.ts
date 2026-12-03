@@ -54,6 +54,11 @@ export interface Settings {
     minSavings: number;
     /** Stop refreshing this long after the last real request, per TTL tier. */
     idleMinutes: { "5m": number; "1h": number };
+    /**
+     * The rate (per minute) at which a user comes back after `t` idle minutes decays as
+     * `perMinute * e^(-t / decayMinutes)`; fitted to session history.
+     */
+    returnHazard: { perMinute: number; decayMinutes: number };
     /** What a keep-warm request asks, where the harness has to send a message. */
     prompt: string;
   };
@@ -115,7 +120,8 @@ export const DEFAULT_SETTINGS: Settings = {
     enabled: true,
     continuationProbability: 0.15,
     minSavings: 0.05,
-    idleMinutes: { "5m": 30, "1h": 120 },
+    idleMinutes: { "5m": 30, "1h": 240 },
+    returnHazard: { perMinute: 0.0035, decayMinutes: 95 },
     prompt: "Cache keep-alive. Do not use tools or think. Reply with exactly: ok",
   },
   herdr: { enabled: true, expiringMinutes: 10 },
@@ -176,21 +182,36 @@ export function warmCost(tokens: number, price: Price): number {
 
 export interface WarmDecision {
   action: "warm" | "stop";
+  /** The chance of a real request before the entry expires that the decision used. */
+  probability: number;
   warmCost: number;
   missCost: number;
   expectedSavings: number;
 }
 
 /**
+ * The chance that a real request arrives within `windowMs` after `idleMs` of idling, when the
+ * return rate decays as `perMinute * e^(-t / decayMinutes)` (`warm.returnHazard`).
+ */
+export function returnProbability(idleMs: number, windowMs: number, settings: Settings): number {
+  const { perMinute, decayMinutes } = settings.warm.returnHazard;
+  if (!(perMinute > 0) || !(decayMinutes > 0)) return 0;
+  const t = Math.max(0, idleMs) / 60_000;
+  const w = Math.max(0, windowMs) / 60_000;
+  const mass = perMinute * decayMinutes * (Math.exp(-t / decayMinutes) - Math.exp(-(t + w) / decayMinutes));
+  return 1 - Math.exp(-mass);
+}
+
+/**
  * Pi's rule: refresh when `p * missCost - warmCost` is at least `minSavings`, with p = 1 while the
  * agent is still running (its next request is certain) and the idle constant otherwise.
  */
-export function decideWarm(tokens: number, price: Price, ttlMs: number, idle: boolean, settings: Settings): WarmDecision {
+export function decideWarm(tokens: number, price: Price, ttlMs: number, idle: boolean, settings: Settings, idleMs?: number): WarmDecision {
   const miss = missCost(tokens, price, ttlMs);
   const warm = warmCost(tokens, price);
-  const p = idle ? settings.warm.continuationProbability : 1;
+  const p = !idle ? 1 : idleMs === undefined ? settings.warm.continuationProbability : returnProbability(idleMs, ttlMs, settings);
   const expectedSavings = p * miss - warm;
-  return { action: expectedSavings >= settings.warm.minSavings ? "warm" : "stop", warmCost: warm, missCost: miss, expectedSavings };
+  return { action: expectedSavings >= settings.warm.minSavings ? "warm" : "stop", probability: p, warmCost: warm, missCost: miss, expectedSavings };
 }
 
 /** The last moment a refresh may be sent for a cache last used by a real request at `lastRealAt`. */

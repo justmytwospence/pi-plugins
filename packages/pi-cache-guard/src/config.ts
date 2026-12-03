@@ -42,6 +42,18 @@ export function loadSettings(cwd: string): Settings {
   return settings;
 }
 
+/** Pi's global `cacheWarming` setting (`off`, `streaming` or `idle`, the default), which a project cannot override. */
+export function piCacheWarming(): "off" | "streaming" | "idle" {
+  try {
+    const value: unknown = JSON.parse(readFileSync(path.join(agentDir(), "settings.json"), "utf8"));
+    const mode = isRecord(value) ? value.cacheWarming : undefined;
+    if (mode === "off" || mode === "streaming" || mode === "idle") return mode;
+  } catch {
+    // Missing or malformed: Pi's default.
+  }
+  return "idle";
+}
+
 /** `~/.pi/agent/cache-guard.json`: the Pi-only user file, which `/cache-guard jev` writes. */
 export function userSettingsFile() {
   return path.join(agentDir(), `${NAME}.json`);

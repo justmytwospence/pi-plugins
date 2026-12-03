@@ -62,7 +62,7 @@ Cache guard preserves supported deliberate effort changes in request history usi
 
 ## Warming belongs to Pi
 
-Cache guard does not implement keep-warm calls. Pi’s own setting controls them in `~/.pi/agent/settings.json`:
+Pi warms the cache for the first 30 minutes idle with this setting in `~/.pi/agent/settings.json`; cache guard continues past that while a return is likely enough to pay for it (`warm.*` in cache-guard.json):
 
 ```json
 {
