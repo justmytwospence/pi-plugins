@@ -573,4 +573,51 @@ export default function promptStash(pi: ExtensionAPI): void {
   pi.on("thinking_level_select", () => {
     if (session) restore(session, true);
   });
+
+  // For PiFi's stash chip: the terminal's Ctrl+S, as commands an adapter can run.
+  pi.registerCommand("stash", {
+    description: 'Prompt stash: push "<json string>", drop [n] (n = 1 is the newest)',
+    getArgumentCompletions: (prefix: string) =>
+      ["push", "drop"].filter((name) => name.startsWith(prefix)).map((name) => ({ value: name, label: name })),
+    handler: async (args, ctx) => {
+      const state = session;
+      if (!stash || !state) {
+        ctx.ui.notify("pi-stash: the stash needs Pi's terminal editor.", "warning");
+        return;
+      }
+      const [sub = "", ...rest] = args.trim().split(/\s+/u);
+      const tail = args.trim().slice(sub.length).trim();
+      if (sub === "push") {
+        let text: unknown;
+        try {
+          text = JSON.parse(tail);
+        } catch {
+          text = undefined;
+        }
+        if (typeof text !== "string" || text.trim().length === 0) {
+          ctx.ui.notify('Usage: /stash push "<text>"', "warning");
+          return;
+        }
+        stash.stash({ text });
+        persist(state);
+        updateStatus(state);
+        ctx.ui.notify(`Prompt stashed (${stash.entries.length} stashed)`, "info");
+        return;
+      }
+      if (sub === "drop") {
+        const n = rest.length === 0 ? 1 : Number(rest[0]);
+        if (rest.length > 1 || !Number.isInteger(n) || n < 1 || n > stash.entries.length) {
+          ctx.ui.notify("Usage: /stash drop [n]", "warning");
+          return;
+        }
+        const list = [...stash.entries];
+        list.splice(list.length - n, 1);
+        stash.load(list, stash.autoRestore);
+        persist(state);
+        updateStatus(state);
+        return;
+      }
+      ctx.ui.notify('Usage: /stash push "<text>" | /stash drop [n]', "warning");
+    },
+  });
 }

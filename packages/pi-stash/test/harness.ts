@@ -2,6 +2,10 @@
 import { EDITOR_SNAPSHOT, EDITOR_SURFACE, type EditorSnapshot } from "../src/contract.ts";
 
 type Handler = (event: unknown, ctx: unknown) => unknown;
+/** What a registered slash command gives the tests: its handler. */
+export interface CommandDefinition {
+  handler: (args: string, ctx: unknown) => unknown;
+}
 
 export const CTRL_S = "\x13";
 export const ENTER = "\r";
@@ -123,6 +127,7 @@ export function harness() {
     return records;
   };
   const handlers = new Map<string, Handler[]>();
+  const commands = new Map<string, CommandDefinition>();
   const listeners = new Map<string, Array<(data: unknown) => void>>();
   const events = {
     on: (channel: string, listener: (data: unknown) => void) => {
@@ -148,7 +153,9 @@ export function harness() {
       handlers.set(event, [...(handlers.get(event) ?? []), handler]);
       return () => undefined;
     },
-    registerCommand: () => undefined,
+    registerCommand: (name: string, definition: unknown) => {
+      commands.set(name, definition as CommandDefinition);
+    },
     registerShortcut: () => undefined,
   };
   async function emit(event: string, payload: unknown, ctx: unknown) {
@@ -235,7 +242,7 @@ export function harness() {
   }
 
   return {
-    pi: pi as never, events, emit, session, writes,
+    pi: pi as never, events, emit, commands, session, writes,
     get writeError(): unknown { return writeError; },
     set writeError(error: unknown) { writeError = error; },
     get failWrites(): boolean { return failWrites; },

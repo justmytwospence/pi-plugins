@@ -1,0 +1,14 @@
+{
+  "id": "stash",
+  "version": "0.1.0",
+  "target": {
+    "entrypoints": ["src/index.ts"],
+    "extension": "@justmytwospence/pi-stash",
+    "versionRange": ">=0.1.0 <0.2.0",
+    "testedVersions": ["0.1.125"]
+  },
+  "protocolVersion": 1,
+  "server": "adapter.ts",
+  "webRenderer": null,
+  "capabilities": ["panels", "state"]
+}

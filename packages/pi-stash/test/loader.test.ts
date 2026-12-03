@@ -33,7 +33,7 @@ test("SDK 1.2.0 loads the standalone manifest with no sibling packages", async (
       "model_select", "session_shutdown", "session_start", "thinking_level_select",
     ]);
     expect(result.extensions[0]!.tools.size).toBe(0);
-    expect(result.extensions[0]!.commands.size).toBe(0);
+    expect([...result.extensions[0]!.commands.keys()]).toEqual(["stash"]);
   } finally {
     rmSync(temp, { recursive: true, force: true });
   }

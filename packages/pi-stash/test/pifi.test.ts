@@ -1,0 +1,122 @@
+import { describe, expect, it } from "vitest";
+import adapter, {
+  type AdapterContext,
+  DRAFT_ID,
+  parseStashEntry,
+  TRACKER_ID,
+} from "../src/pifi/adapter.ts";
+
+const V2 = ["adapter.trackers.v1", "ui.nodes.v2", "composer.footer.v1"];
+const V3 = [...V2, "adapter.commands.v1", "adapter.ui.v3"];
+
+function makeCtx(features: readonly string[] = V2, commands?: string[]) {
+  const store = new Map<string, unknown>();
+  const contributions = new Map<string, any>();
+  const ctx: AdapterContext = {
+    features,
+    state: {
+      get: <T>(k: string) => store.get(k) as T | undefined,
+      set: (k: string, v: unknown) => {
+        store.set(k, v);
+      },
+      delete: (k: string) => {
+        store.delete(k);
+      },
+      keys: () => [...store.keys()],
+    },
+    setContribution: (id: string, c: unknown) => {
+      if (c === null) contributions.delete(id);
+      else contributions.set(id, c);
+    },
+    ...(commands ? { runCommand: (c: string) => void commands.push(c) } : {}),
+  };
+  return { ctx, contributions };
+}
+
+const entry = (data: unknown) => ({ customType: "pi-stash.state", data });
+const v2 = (...texts: string[]) => ({ version: 2, prompts: texts.map((text) => ({ text })), autoRestore: true });
+
+describe("stash PiFi adapter", () => {
+  it("reads v1 and v2 stash entries and refuses others", () => {
+    expect(parseStashEntry({ version: 1, prompt: null })).toEqual([]);
+    expect(parseStashEntry({ version: 1, prompt: { text: "a" } })).toEqual(["a"]);
+    expect(parseStashEntry(v2("a", "b"))).toEqual(["a", "b"]);
+    expect(parseStashEntry({ version: 3 })).toBeUndefined();
+    expect(parseStashEntry({ version: 2, prompts: [{ text: "" }] })).toBeUndefined();
+    expect(parseStashEntry(null)).toBeUndefined();
+  });
+
+  it("lists the stash newest first, with Load only where the client can insert", () => {
+    const { ctx, contributions } = makeCtx(V3, []);
+    adapter.onEntry(entry(v2("old\nsecond line", "new")), ctx);
+    const stash = contributions.get(TRACKER_ID);
+    expect(stash).toMatchObject({
+      title: "Stash",
+      tracker: { count: "2", status: "idle", role: "control" },
+    });
+    expect(stash.node.children[0].rows).toEqual([
+      { title: "new", actions: [{ id: "load:1", label: "Load", tone: "primary", insert: "new" }] },
+      {
+        title: "old",
+        meta: "2 lines",
+        actions: [{ id: "load:2", label: "Load", tone: "primary", insert: "old\nsecond line" }],
+      },
+    ]);
+    const older = makeCtx(V2);
+    adapter.onEntry(entry(v2("a")), older.ctx);
+    expect(older.contributions.get(TRACKER_ID).node.children[0].rows).toEqual([{ title: "a" }]);
+    expect(older.contributions.get(TRACKER_ID).node.children).toHaveLength(1);
+    expect(older.contributions.has(DRAFT_ID)).toBe(false);
+  });
+
+  it("offers Stash draft once the stash is known to be active, only on v3", () => {
+    const { ctx, contributions } = makeCtx(V3, []);
+    expect(contributions.has(DRAFT_ID)).toBe(false);
+    adapter.onEntry(entry({ version: 1, prompt: null }), ctx);
+    expect(contributions.has(TRACKER_ID)).toBe(false);
+    expect(contributions.get(DRAFT_ID)).toMatchObject({
+      placement: "composer.action",
+      node: { t: "actions", actions: [{ id: "push", label: "Stash draft", takeDraft: true }] },
+    });
+    adapter.onEntry(entry(v2("a")), ctx);
+    adapter.onEntry(entry({ version: 1, prompt: null }), ctx);
+    expect(contributions.has(TRACKER_ID)).toBe(false);
+  });
+
+  it("runs /stash drop for Load and /stash push for a draft, as one escaped line", () => {
+    const commands: string[] = [];
+    const { ctx } = makeCtx(V3, commands);
+    adapter.onAction("load:2", undefined, ctx);
+    adapter.onAction("push", { draft: 'line one\nline "two"' }, ctx);
+    expect(commands).toEqual(["/stash drop 2", '/stash push "line one\\nline \\"two\\""']);
+    expect(commands[1]).not.toContain("\n");
+    adapter.onAction("push", { draft: "   " }, ctx);
+    adapter.onAction("push", { draft: "x".repeat(15_001) }, ctx);
+    adapter.onAction("push", undefined, ctx);
+    adapter.onAction("load:x", undefined, ctx);
+    expect(commands).toHaveLength(2);
+  });
+
+  it("keeps the generic chip while the stash text is unknown, and takes over once it is", () => {
+    const { ctx } = makeCtx(V3, []);
+    expect(adapter.onStatus("prompt-stash", "prompt stashed", ctx)).toBe(false);
+    adapter.onEntry(entry(v2("a")), ctx);
+    expect(adapter.onStatus("prompt-stash", "prompt stashed", ctx)).toBe(true);
+    expect(adapter.onStatus("prompt-stash", undefined, ctx)).toBe(true);
+    expect(adapter.onStatus("other", "x", ctx)).toBe(false);
+  });
+
+  it("does nothing before v2 and restores from state", () => {
+    const old = makeCtx([]);
+    adapter.onEntry(entry(v2("a")), old.ctx);
+    expect(old.contributions.size).toBe(0);
+    expect(adapter.onStatus("prompt-stash", "x", old.ctx)).toBe(false);
+
+    const { ctx, contributions } = makeCtx(V3, []);
+    adapter.onEntry(entry(v2("a")), ctx);
+    contributions.clear();
+    adapter.onRestore(ctx);
+    expect(contributions.has(TRACKER_ID)).toBe(true);
+    expect(contributions.has(DRAFT_ID)).toBe(true);
+  });
+});

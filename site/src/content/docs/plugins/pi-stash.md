@@ -8,12 +8,18 @@ plugin: pi-stash
 
 - **Use it for:** Set half-written main prompts aside, run a command and restore them without overwriting new text.
 - **Enable:** Select `packages/pi-stash/src/index.ts` with [`pi config`](/guides/install/#enable-an-explicit-subset).
-- **Controls:** Ctrl+S stashes, restores and (pressed again) browses drafts in the main editor, and in [pi-sidebar](/plugins/pi-sidebar/)'s composer with a stash of its own. No slash command or model tool.
+- **Controls:** Ctrl+S stashes, restores and (pressed again) browses drafts in the main editor, and in [pi-sidebar](/plugins/pi-sidebar/)'s composer with a stash of its own. `/stash push "<json string>"` and `/stash drop [n]` (n = 1 is the newest) give [PiFi](/architecture/pifi/)'s chip the same controls; no model tool.
 - **Settings:** No settings; one main-editor stack of up to 20 drafts per saved session. Reopening leaves them stashed until Ctrl+S restores one; supported text/cursor/modal snapshots survive restart. Sidebar's separate stashes stay in memory.
 - **Requirements, cost & privacy:** TUI only; no network, inference or external program. Stashed text is plaintext custom session data, included in JSONL exports but not model context. Current unstashed drafts and attachments are not persisted.
 - **Integrations & limits:** Optional Vim snapshots/footer hint; stashes a shown next-prompt suggestion. Embedded fields are untouched. Migrating from the upstream stash requires a full restart after saving the draft.
 
 `pi-stash` gives the main prompt editor a stash per saved Pi session: a stack of up to 20 drafts, newest on top. Press **Ctrl+S** to set the current draft aside and clear the editor, run a slash command such as `/model` or a `!` shell command, and the draft comes back on its own. Press Ctrl+S in an empty editor to bring back the newest draft, and again to step through the older ones. Reopening a session leaves its recovered drafts stashed, ready for Ctrl+S. It began as [`@saadjs/pi-stash`](https://www.npmjs.com/package/@saadjs/pi-stash) 0.0.3 (MIT, Saad Bash) and was adapted for the suite.
+
+## PiFi
+
+The optional adapter turns the stash entries into a **Stash** chip above PiFi's input, listing the stashed prompts newest first. On hosts with `adapter.ui.v3` each row has **Load**, which puts the prompt into PiFi's composer and takes it out of the stash (`/stash drop`), and the composer's + menu has **Stash draft**, which sets the draft aside (`/stash push`). The stash lives in the terminal editor, so a session without one has nothing to show, and a prompt stashed before PiFi attached appears at the next change. Without the adapter the generic chip says that something is stashed.
+
+See the [PiFi integration contract](/architecture/pifi/).
 
 ## Enable and requirements
 
