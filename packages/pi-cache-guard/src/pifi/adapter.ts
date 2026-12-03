@@ -104,6 +104,8 @@ export function renderCache(ctx: AdapterContext): void {
       count,
       status,
       ...(supports(ctx, "composer.footer.v1") ? { role: "metric" as const } : {}),
+      // The state is all there is to say: the chip opens nothing but "Show details".
+      ...(supports(ctx, "adapter.ui.v3") && !interactive ? { detail: false as const } : {}),
     },
     order: 30,
   });

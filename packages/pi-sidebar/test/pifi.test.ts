@@ -50,7 +50,7 @@ describe("sidebar PiFi adapter", () => {
     expect(adapter.onStatus("sidebar-headsup", waitingStatus(note("risk", "Look here"), 3), ctx)).toBe(true);
     expect(contributions.get(TRACKER_ID)).toMatchObject({
       title: "Heads-up",
-      tracker: { count: "3", status: "attention", step: "risk" },
+      tracker: { count: "3", status: "attention" },
       node: {
         t: "section",
         children: [

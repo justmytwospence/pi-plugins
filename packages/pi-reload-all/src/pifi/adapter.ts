@@ -53,7 +53,12 @@ export function renderReload(ctx: AdapterContext): void {
     title: "Reload",
     node: { t: "section", children },
     mobileFallback: reload.reason ? `${intro}\nWaiting for: ${reload.reason}` : intro,
-    tracker: { status: "attention", ...(reload.reason ? { step: reload.reason.slice(0, 160) } : {}) },
+    tracker: {
+      status: "attention",
+      ...(reload.reason ? { step: reload.reason.slice(0, 160) } : {}),
+      // The chip already says what it waits for.
+      ...(supports(ctx, "adapter.ui.v3") ? { detail: false as const } : {}),
+    },
     order: -20,
   });
 }

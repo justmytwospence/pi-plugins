@@ -47,6 +47,15 @@ describe("reload-all PiFi adapter", () => {
     assert.equal(contributions.has(TRACKER_ID), false);
   });
 
+  it("is a plain label on hosts with adapter.ui.v3", () => {
+    const v3 = makeCtx(["adapter.trackers.v1", "ui.nodes.v2", "adapter.ui.v3"]);
+    adapter.onStatus("reload-all", "reload pending: typing", v3.ctx);
+    assert.equal(v3.contributions.get(TRACKER_ID).tracker.detail, false);
+    const older = makeCtx();
+    adapter.onStatus("reload-all", "reload pending: typing", older.ctx);
+    assert.equal(older.contributions.get(TRACKER_ID).tracker.detail, undefined);
+  });
+
   it("leaves unreadable text, other keys and pre-v2 hosts to the generic chip", () => {
     const { ctx, contributions } = makeCtx();
     assert.equal(adapter.onStatus("reload-all", "nope", ctx), false);

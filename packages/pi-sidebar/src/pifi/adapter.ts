@@ -56,7 +56,6 @@ export function renderHeadsUp(ctx: AdapterContext): void {
     tracker: {
       ...(note.count > 1 ? { count: String(note.count) } : {}),
       status: "attention",
-      step: note.kind.slice(0, 160),
     },
     order: 10,
   });

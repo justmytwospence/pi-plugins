@@ -87,6 +87,19 @@ describe("cache-guard PiFi adapter", () => {
     expect(commands).toEqual(["/cache-guard status"]);
   });
 
+  it("is a plain label on v3 unless Show details is offered", () => {
+    const quiet = makeCtx([...V2, "adapter.ui.v3"]);
+    adapter.onStatus("cache-guard", "cache 1:00", quiet.ctx);
+    expect(quiet.contributions.get(TRACKER_ID).tracker.detail).toBe(false);
+    const older = makeCtx();
+    adapter.onStatus("cache-guard", "cache 1:00", older.ctx);
+    expect(older.contributions.get(TRACKER_ID).tracker.detail).toBeUndefined();
+    const commands: string[] = [];
+    const rich = makeCtx([...V2, "adapter.ui.v3", "adapter.commands.v1"], commands);
+    adapter.onStatus("cache-guard", "cache 1:00", rich.ctx);
+    expect(rich.contributions.get(TRACKER_ID).tracker.detail).toBeUndefined();
+  });
+
   it("leaves unreadable text and pre-v2 hosts to the generic chip", () => {
     const { ctx, contributions } = makeCtx();
     expect(adapter.onStatus("cache-guard", "cache whatever", ctx)).toBe(false);
