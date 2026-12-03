@@ -604,7 +604,7 @@ describe("choices", () => {
       return h.ui.notes.at(-1) as string;
     };
     expect(await status()).toContain("The next prompt asks before sending.");
-    expect(await status()).toContain("Warning: on, from 100k tokens (warn.minTokens)");
+    expect(await status()).toContain("Warning: on, from 400k tokens (warn.askMinTokens), certain misses only");
 
     h.ui.answers = ["Send, and stop"];
     await h.emit("input", input("a"));
@@ -1063,20 +1063,38 @@ describe("warning status", () => {
     expect(h.ui.notes.at(-1)).toContain("Warning: on");
   });
 
-  test("the threshold is warn.minTokens even when prices are known, and 0 always asks", async () => {
-    writeFileSync(userFile(), JSON.stringify({ warn: { minCost: 0, minTokens: 0 } }));
+  test("the threshold is warn.askMinTokens even when prices are known, and 0 always asks", async () => {
+    writeFileSync(userFile(), JSON.stringify({ warn: { minCost: 0, minTokens: 0, askMinTokens: 0 } }));
     const h = harness([assistant(NOW - 900_000, 5_000)]);
     await h.emit("session_start", {});
     await h.commands.get("cache-guard").handler("status", h.ctx);
-    expect(h.ui.notes.at(-1)).toContain("Warning: on, from 0 tokens (warn.minTokens)");
+    expect(h.ui.notes.at(-1)).toContain("Warning: on, from 0 tokens (warn.askMinTokens)");
     expect(h.ui.notes.at(-1)).not.toContain("$");
     h.ui.answer = undefined;
     await h.emit("input", input("next"));
     expect(h.ui.confirms).toHaveLength(1);
 
-    writeFileSync(userFile(), JSON.stringify({ warn: { minCost: 0, minTokens: 10_000 } }));
+    writeFileSync(userFile(), JSON.stringify({ warn: { minCost: 0, minTokens: 10_000, askMinTokens: 10_000 } }));
     expect(await h.emit("input", input("again"))).toEqual({ action: "continue" });
     expect(h.ui.confirms).toHaveLength(1);
+  });
+
+  test("a certain miss below warn.askMinTokens is sent without asking", async () => {
+    const h = harness([assistant(NOW - 900_000, 300_000)]);
+    await h.emit("session_start", {});
+    expect(await h.emit("input", input("go"))).toEqual({ action: "continue" });
+    expect(h.ui.confirms).toEqual([]);
+    await h.commands.get("cache-guard").handler("status", h.ctx);
+    expect(h.ui.notes.at(-1)).toContain("Below the warning threshold.");
+  });
+
+  test("a probable miss (an estimated lifetime) never holds a prompt", async () => {
+    const h = harness([assistant(NOW - 2_400_000, 600_000, codex as any)], codex);
+    await h.emit("session_start", {});
+    expect(await h.emit("input", input("go"))).toEqual({ action: "continue" });
+    expect(h.ui.confirms).toEqual([]);
+    await h.commands.get("cache-guard").handler("status", h.ctx);
+    expect(h.ui.notes.at(-1)).toContain("Only probably cold");
   });
 
   test("status does not promise a dialog without UI", async () => {

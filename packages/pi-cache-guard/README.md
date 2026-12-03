@@ -45,7 +45,7 @@ A provider keeps a cached prompt prefix for its TTL from the start of the last r
 - **The rest of OpenAI** (`prompt_cache_retention`: the Codex backend, `openai` with a ChatGPT sign-in, models before GPT-5.6): no minimum exists. The clock uses the documented typical lifetime of the retention each response reports: about 30 minutes for `24h` (the default, and what the ChatGPT backends use), about 10 for `in_memory`. Past it the cache is probably, not certainly, cold.
 - **Anything else** (for example OpenRouter or Azure): no lifetime is known, so it asks after `warn.idleMinutes` (default 180) idle.
 
-`PI_CACHE_RETENTION=none` caches nothing, so there is nothing to guard. The first prompt after the TTL writes the whole conversation to the cache again, at the model's cache-write price from Pi's catalog (always 2x input for the 1-hour tier) instead of the much cheaper cache-read price. When that rewrite is at least `warn.minTokens` tokens (default 100,000; `0` asks on every cold cache), the prompt waits for a choice. The question counts tokens, not dollars, so it reads the same on a subscription as on API billing.
+`PI_CACHE_RETENTION=none` caches nothing, so there is nothing to guard. The first prompt after the TTL writes the whole conversation to the cache again, at the model's cache-write price from Pi's catalog (always 2x input for the 1-hour tier) instead of the much cheaper cache-read price. When a certain miss (an expired guaranteed lifetime or a model switch) would re-write at least `warn.askMinTokens` tokens (default 400,000; never below `warn.minTokens`; `0` asks on every certain miss), the prompt waits for a choice. A probable miss (an estimated lifetime, or a long idle with none) is sent without asking. The question counts tokens, not dollars, so it reads the same on a subscription as on API billing.
 
 Example of the question:
 
@@ -93,7 +93,7 @@ The question only ever opens in answer to a prompt you sent: nothing pops up on 
 
 When the classifier is not set up (and not turned off), the question ends with a tip: `/cache-guard jev` sets up quick compaction, or turns it (and the tip) off.
 
-It also asks when the selected model differs from the one the conversation was cached for (each model has its own cache). Past a typical lifetime, or `warn.idleMinutes` without one, the question is worded as a likelihood.
+It also asks, above the same threshold, when the selected model differs from the one the conversation was cached for (each model has its own cache). It never asks on a likelihood: past a typical lifetime, or `warn.idleMinutes` without one, the status says `cache cold?` and the prompt is sent.
 
 Never held: commands (`/...`), shell input (`!...`), steering and follow-ups while the agent runs, input from other extensions (anything not typed interactively), and sessions without a UI.
 
@@ -174,7 +174,7 @@ Pi reads every setting except `warm` and `warn.confirmSeconds`, which are for po
 ```json
 {
   "enabled": true,
-  "warn": { "enabled": true, "minTokens": 100000, "idleMinutes": 180, "sound": "Basso" },
+  "warn": { "enabled": true, "minTokens": 100000, "askMinTokens": 400000, "idleMinutes": 180, "sound": "Basso" },
   "alarm": { "enabled": true, "misses": 3, "abort": true },
   "herdr": { "enabled": true, "expiringMinutes": 10 },
   "jev": { "enabled": true, "provider": "", "model": "", "timeoutMs": 2500 },
@@ -184,7 +184,7 @@ Pi reads every setting except `warm` and `warn.confirmSeconds`, which are for po
 }
 ```
 
-- `warn.minTokens` is the cold-cache question's threshold for every model; `0` asks on every cold cache. Pi ignores `warn.minCost` (the other ports still use it when they know prices). The Herdr `cache` and `cache_expires` tokens use the same threshold.
+- `warn.askMinTokens` is the cold-cache question's threshold for every model (a certain miss only; `0` asks on every one). `warn.minTokens` is the smaller threshold behind `cache:state.big`, plan mode's decision and the Herdr tokens. Pi ignores `warn.minCost` (the other ports still use it when they know prices). The Herdr `cache` and `cache_expires` tokens use the same threshold.
 - `alarm.misses` is how many unexplained misses in a row raise the broken-cache alarm; `alarm.abort` stops the run when it does; `alarm.enabled: false` turns it off.
 - `herdr.expiringMinutes` is how long before expiry an idle session shows `⧗` in the `cache` token and reports `cache_expires`; `0` turns that token off.
 - In Jev mode, an empty `jev.provider` picks the first available provider; an empty `jev.model` uses that provider's default from the table.

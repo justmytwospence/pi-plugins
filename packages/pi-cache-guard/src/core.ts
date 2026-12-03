@@ -34,6 +34,8 @@ export interface Settings {
     minCost: number;
     /** Without prices, ask when at least this many tokens would be re-sent uncached. */
     minTokens: number;
+    /** Interactive question threshold: ask only when a certain miss re-caches at least this many tokens (still at least `minTokens`). */
+    askMinTokens: number;
     /** Where a harness can only block, sending the same prompt again within this window sends it. */
     confirmSeconds: number;
     /** Providers that publish no TTL (OpenAI, Codex): warn after this long idle. */
@@ -108,7 +110,7 @@ export const DEFAULT_SETTINGS: Settings = {
   enabled: true,
   effortUpdates: { enabled: true, models: ["openai-codex/gpt-6-astra", "openai-codex/gpt-6.1-sol", "openai-codex/gpt-6.1-terra"] },
   alarm: { enabled: true, misses: 3, abort: true },
-  warn: { enabled: true, minCost: 0.5, minTokens: 100_000, confirmSeconds: 120, idleMinutes: 180, sound: "Basso" },
+  warn: { enabled: true, minCost: 0.5, minTokens: 100_000, askMinTokens: 400_000, confirmSeconds: 120, idleMinutes: 180, sound: "Basso" },
   warm: {
     enabled: true,
     continuationProbability: 0.15,
@@ -194,6 +196,11 @@ export function decideWarm(tokens: number, price: Price, ttlMs: number, idle: bo
 /** The last moment a refresh may be sent for a cache last used by a real request at `lastRealAt`. */
 export function warmDeadline(lastRealAt: number, ttlMs: number, settings: Settings): number {
   return lastRealAt + settings.warm.idleMinutes[tier(ttlMs)] * 60_000;
+}
+
+/** Whether the interactive question should hold a prompt whose certain miss re-caches `tokens`. */
+export function worthAsking(tokens: number, settings: Settings): boolean {
+  return worthWarning(tokens, undefined, settings) && tokens >= settings.warn.askMinTokens;
 }
 
 /** Whether a re-cache of `tokens` (costing `cost`, when prices are known) is worth asking about. */

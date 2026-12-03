@@ -12,6 +12,7 @@ import {
   missCost,
   warmDeadline,
   warmDelayMs,
+  worthAsking,
   worthWarning,
 } from "../src/core.ts";
 
@@ -139,5 +140,12 @@ describe("herdr token", () => {
     expect(herdrExpiresValue(now + 3_000_000, 300_000, undefined, now, wide)?.ttlMs).toBe(3_000_000);
     expect(herdrExpiresValue(now + 60_000, 300_000, undefined, now, mergeSettings(DEFAULT_SETTINGS, ['{"herdr":{"expiringMinutes":0}}']))).toBeUndefined();
     expect(herdrExpiresValue(now + 60_000, 300_000, undefined, now, mergeSettings(DEFAULT_SETTINGS, ['{"herdr":{"enabled":false}}']))).toBeUndefined();
+  });
+});
+
+describe("asking", () => {
+  test("only a miss of at least warn.askMinTokens is worth a question", () => {
+    expect(worthAsking(399_999, DEFAULT_SETTINGS)).toBe(false);
+    expect(worthAsking(400_000, DEFAULT_SETTINGS)).toBe(true);
   });
 });

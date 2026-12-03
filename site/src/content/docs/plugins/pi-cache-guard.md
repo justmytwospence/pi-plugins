@@ -35,7 +35,7 @@ Use [Install & select](/guides/install/) with `packages/pi-cache-guard/src/index
 
 ## Decide what to send
 
-The warning threshold is `warn.minTokens`: the dialog appears when a cold cache would re-send at least that many tokens (default 100,000; `0` asks on every cold cache). It counts tokens rather than dollars for every model, and `warn.minCost` is ignored in Pi. Anthropic's clock uses five minutes, or one hour with `PI_CACHE_RETENTION=long`. OpenAI's API on GPT-5.6 and later uses the `prompt_cache_options.ttl` each request sends (30 minutes by default, 12 hours for `"12h"`), also a guaranteed minimum. The rest of OpenAI (the Codex backend, ChatGPT sign-ins, older models) uses `prompt_cache_retention`, which guarantees nothing: the clock shows an estimate (`cache ~12:00`) of the documented typical lifetime (about 30 minutes for `24h`, 10 for `in_memory`) and then calls the cache probably cold. For providers with no documented lifetime, the default three-hour idle threshold describes a possible miss rather than a certain expiry. A model switch can also trigger a warning.
+The warning threshold is `warn.askMinTokens`: the dialog appears when a certain miss (an expired guaranteed lifetime or a model switch) would re-send at least that many tokens (default 400,000, never below `warn.minTokens`; `0` asks on every certain miss). A probable miss, from an estimated lifetime, is sent without asking. `warn.minTokens` (100,000) remains the threshold behind `cache:state.big` and the Herdr tokens. It counts tokens rather than dollars for every model, and `warn.minCost` is ignored in Pi. Anthropic's clock uses five minutes, or one hour with `PI_CACHE_RETENTION=long`. OpenAI's API on GPT-5.6 and later uses the `prompt_cache_options.ttl` each request sends (30 minutes by default, 12 hours for `"12h"`), also a guaranteed minimum. The rest of OpenAI (the Codex backend, ChatGPT sign-ins, older models) uses `prompt_cache_retention`, which guarantees nothing: the clock shows an estimate (`cache ~12:00`) of the documented typical lifetime (about 30 minutes for `24h`, 10 for `in_memory`) and then calls the cache probably cold. For providers with no documented lifetime, the default three-hour idle threshold describes a possible miss rather than a certain expiry. A model switch can also trigger a warning.
 
 The dialog lets you send, send and stop asking for the session, compact first, open a linked fresh session, or keep the prompt in the editor. With a classifier available, classifier-only compaction and a conventional summary are separate choices. Enter defaults to sending; Esc keeps the prompt. The headline and option labels give the tokens each path re-sends uncached.
 
@@ -79,6 +79,7 @@ For warning-only operation, place this in `.pi/cache-guard.json`:
   "warn": {
     "enabled": true,
     "minTokens": 100000,
+    "askMinTokens": 400000,
     "idleMinutes": 180
   },
   "jev": { "enabled": false }

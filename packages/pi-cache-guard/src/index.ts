@@ -38,7 +38,7 @@ import {
   herdrCacheValue,
   herdrExpiresValue,
   expiringLabel,
-  worthWarning,
+  worthAsking,
 } from "./core.ts";
 
 // Model choice in the cold-cache question: the events, their payloads and the offer cleaning.
@@ -313,7 +313,7 @@ export default function cacheGuard(
     if (!settings.warn.enabled) return "off (\"warn.enabled\": false in settings)";
     if (!sessionOn) return `off for this session (/${NAME} on turns it back on)`;
     if (!askOn) return `muted for this session after "Send, and stop asking" (/${NAME} on turns it back on)`;
-    return `on, from ${formatTokens(settings.warn.minTokens)} tokens (warn.minTokens)`;
+    return `on, from ${formatTokens(Math.max(settings.warn.minTokens, settings.warn.askMinTokens))} tokens (${settings.warn.askMinTokens >= settings.warn.minTokens ? "warn.askMinTokens" : "warn.minTokens"}), certain misses only`;
   };
   // A held prompt the `/cache-guard fresh` command carries into a new session.
   let pending: { text: string; images?: ImageContent[] } | undefined;
@@ -613,9 +613,10 @@ export default function cacheGuard(
     settings = loadSettings(context.cwd);
     if (!warningOn()) return { action: "continue" };
     const v = current(context);
-    if (!v?.cold) return { action: "continue" };
+    // A probable miss (an estimated lifetime) is often still warm: never hold a prompt on a guess.
+    if (!v?.cold || v.cold.kind === "idle") return { action: "continue" };
     // The warning is framed in tokens: prices (undefined here) would switch core to warn.minCost.
-    if (!worthWarning(v.last.tokens, undefined, settings)) return { action: "continue" };
+    if (!worthAsking(v.last.tokens, settings)) return { action: "continue" };
     // Other extensions' model offers, gathered while Jev is looked up (OFFER_TIMEOUT_MS at most).
     const model = context.model;
     const [jev, offers] = await Promise.all([
@@ -807,7 +808,9 @@ export default function cacheGuard(
         if (!warningOn()) {
           const reason = sessionOn && settings.enabled && settings.warn.enabled ? "muted for this session" : "off";
           lines.push(`The next prompt is sent without asking: the warning is ${reason}.`);
-        } else if (!worthWarning(v.last.tokens, undefined, settings)) {
+        } else if (v.cold.kind === "idle") {
+          lines.push("Only probably cold, so the next prompt is sent without asking.");
+        } else if (!worthAsking(v.last.tokens, settings)) {
           lines.push("Below the warning threshold.");
         } else {
           lines.push(context.hasUI ? "The next prompt asks before sending." : "The next prompt is sent without asking: no UI is available.");

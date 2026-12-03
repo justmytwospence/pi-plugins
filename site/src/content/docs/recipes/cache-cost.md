@@ -23,7 +23,7 @@ Keep the distinctions clear:
 
 ## Decide when the cache is cold
 
-After enough idle time, a large conversation can be expensive to write into the cache again. Cache guard holds a user prompt when the conversation it would re-cache reaches `warn.minTokens` (default 100,000; `0` always asks). The question counts tokens, not dollars. Unknown TTLs use an idle-time warning instead of a guaranteed expiry claim.
+After enough idle time, a large conversation can be expensive to write into the cache again. Cache guard holds a user prompt when a certain miss (an expired guaranteed TTL or a model switch) would re-cache at least `warn.askMinTokens` (default 400,000; `0` always asks). The question counts tokens, not dollars. Probable misses (estimated or unknown TTLs) are never held.
 
 The menu lets you send, stop asking for the session, compact, start fresh or keep the prompt in the editor. Esc keeps the text without sending. Images attached to a held prompt are not restored to the editor.
 
