@@ -42,6 +42,12 @@ export const INTERACTIVE_INSTRUCTION =
   "When the user accepts your suggested `!i` draft with Tab or Right and submits it exactly unchanged with Enter, the agent continues automatically when it ends: after a failure, read the recorded output, diagnose the cause, check what state the command left, and fix it or offer a corrected command rather than retrying blindly. " +
   "Keystrokes (passwords included) are never sent to the model, and a successful command's output is not either; an inline terminal leaves a static, memory-only output preview in the chat after exit. Manually entered, edited, externally offered, and `!!i` commands do not automatically resume the agent (`!!i` records nothing). Unsupported layouts return an explicit blocked reason and do not run the command.";
 
+/** Where the terminal is the user's own, not this session's: PiFi shows the command and the user copies it. */
+export const RPC_TERMINAL_INSTRUCTION =
+  "\nIn PiFi, use offer_terminal for a shell command the user must run themselves (sudo, sign-ins, interactive tools) with the complete raw command: " +
+  "PiFi shows it as a suggestion they copy into their own terminal. It is never run for them, and nothing is inserted into their prompt. " +
+  LAYOUT_GUIDELINE;
+
 /** A line that is only a tag (surrounding whitespace allowed). */
 const TAG_LINE = /^[ \t]*<next>(.*?)<\/next>[ \t]*$/gmu;
 

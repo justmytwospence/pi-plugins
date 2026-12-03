@@ -219,8 +219,8 @@ test("timeout and abort clear owned offers", async () => {
 });
 
 test("blocked states report concrete reasons", async () => {
-  for (const mode of ["disabled", "focus", "external", "missing", "unsupported", "rpc", "unattached", "limit"]) {
-    const s = await setup({ shell: mode !== "missing", context: mode === "rpc" ? { mode: "rpc" } : mode === "unattached" ? { hasUI: false } : {}, maxChars: mode === "limit" ? 4 : undefined });
+  for (const mode of ["disabled", "focus", "external", "missing", "unsupported", "rpc-no-ui", "unattached", "limit"]) {
+    const s = await setup({ shell: mode !== "missing", context: mode === "rpc-no-ui" ? { mode: "rpc", hasUI: false } : mode === "unattached" ? { hasUI: false } : {}, maxChars: mode === "limit" ? 4 : undefined });
     if (mode === "disabled") await s.h.commands.get("next-prompt").handler("off", s.ctx);
     if (mode === "focus") s.ctx.ui.focus({});
     if (mode === "external") s.h.pi.events.emit("prompt:offer", { source: "other", text: "external" });

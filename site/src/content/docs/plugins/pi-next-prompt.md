@@ -10,6 +10,12 @@ On hosts with PiFi adapter contract v2, the optional adapter makes each `offer_p
 
 See the [PiFi integration contract](/architecture/pifi/).
 
+## PiFi
+
+In a PiFi-hosted session `offer_terminal` works too: the shell command shows as a suggestion in PiFi's composer, and accepting it copies the raw command for the user to run in their own terminal. PiFi never runs it. Prompt and slash-command suggestions insert into the composer as before.
+
+See the [PiFi integration contract](/architecture/pifi/).
+
 ## Quick reference
 
 - **Use it for:** Offer one automatic next step or a verified requested prompt/slash-command handoff, without a separate generation request.

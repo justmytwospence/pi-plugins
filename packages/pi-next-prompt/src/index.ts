@@ -10,7 +10,7 @@ import { Type } from "typebox";
 import { loadConfig } from "./config.ts";
 import { type ClassifierQuestion, type JevConfig, askJev, bool } from "./jev.ts";
 import { SYSTEM1_CHANGED, installSystem1Notifications, provenanceOf, resolveSystem1Target, type System1DecisionProvenance } from "./system1.js";
-import { INSTRUCTION, INTERACTIVE_INSTRUCTION, LAYOUT_GUIDELINE, OFFER_ETIQUETTE, PROMPT_OFFER_INSTRUCTION, extractNext } from "./tag.ts";
+import { INSTRUCTION, INTERACTIVE_INSTRUCTION, LAYOUT_GUIDELINE, OFFER_ETIQUETTE, PROMPT_OFFER_INSTRUCTION, RPC_TERMINAL_INSTRUCTION, extractNext } from "./tag.ts";
 import { clip, clipTail, messageText } from "./transcript.ts";
 
 export interface NextPromptConfig extends Record<string, unknown> {
@@ -629,7 +629,7 @@ export default function nextPrompt(pi: ExtensionAPI) {
   // Keep terminal eligibility ahead of its shell probe; both tools share these guards.
   const explicitBlocker = (kind: OfferKind, signal: AbortSignal | undefined, ctx: ExtensionContext): string | undefined => {
     if (!active()) return "next-prompt is disabled";
-    if (kind === "prompt" && ctx.mode === "rpc" && ctx.hasUI && rpcUi) {
+    if (ctx.mode === "rpc" && ctx.hasUI && rpcUi) {
       if (signal?.aborted) return "tool aborted";
       return undefined;
     }
@@ -652,7 +652,7 @@ export default function nextPrompt(pi: ExtensionAPI) {
     const reason = explicitBlocker(kind, signal, ctx);
     if (reason) return failDetails(reason);
     if (offerSource !== undefined) return failDetails("another extension owns the current offer");
-    if (kind === "prompt" && !ui && rpcUi) {
+    if (!ui && rpcUi) {
       if (explicit) {
         if (explicit.kind !== kind || explicit.text !== text) return failDetails("a different explicit offer is outstanding");
         if (explicit.acknowledged && shown === text) return displayed(explicit);
@@ -779,6 +779,8 @@ export default function nextPrompt(pi: ExtensionAPI) {
       if (config.maxChars > 0 && text.length > config.maxChars) return result(blocked("command exceeds maxChars; shell commands are never truncated"));
       const reason = explicitBlocker("terminal", signal, ctx);
       if (reason) return result(blocked(reason));
+      // A PiFi-hosted session has no terminal shell here: the client copies the command for the user's own.
+      if (!ui && rpcUi) return result(await offerExplicit("terminal", text, signal, ctx));
       let shell: { available?: boolean; layout?: string; source?: string; reason?: string; shape?: unknown; rendererMode?: string } | undefined;
       pi.events.emit("interactive-shell:inspect", { reply: (info: typeof shell) => { shell = info; } });
       if (!shell) return result(blocked("interactive-shell support is missing"));
@@ -939,7 +941,7 @@ export default function nextPrompt(pi: ExtensionAPI) {
     if (instruction !== "injected") return undefined;
     let interactive = false;
     if (ui) pi.events.emit("interactive-shell:probe", { reply: () => { interactive = true; } });
-    event.systemPromptOptions.sections[SECTION] = INSTRUCTION + PROMPT_OFFER_INSTRUCTION + (interactive ? INTERACTIVE_INSTRUCTION : "");
+    event.systemPromptOptions.sections[SECTION] = INSTRUCTION + PROMPT_OFFER_INSTRUCTION + (interactive ? INTERACTIVE_INSTRUCTION : "") + (!ui && rpcUi ? RPC_TERMINAL_INSTRUCTION : "");
     // A hidden message, not a system prompt change, so the prompt cache survives.
     const gone = withdrawn;
     withdrawn = undefined;

@@ -447,6 +447,15 @@ test("RPC with hasUI displays offer_prompt on portable surface and publishes ent
   expectNoSubmission(s);
 });
 
+test("RPC with hasUI displays offer_terminal as a command offer without a shell", async () => {
+  const s = await setup({ context: { mode: "rpc", hasUI: true } });
+  const result = await s.terminal("sudo true");
+  expect(result.details).toMatchObject({ status: "displayed", kind: "terminal", text: "!i sudo true", surface: "portable" });
+  expect(result.isError).not.toBe(true);
+  expect(s.h.entries?.filter((e: any) => e.customType === "next-prompt:offer").at(-1)?.data).toEqual({ version: 1, text: "!i sudo true", kind: "command" });
+  expectNoSubmission(s);
+});
+
 test.each([false, true])("preexisting draft queues exact prompt immediately without mounting or accepting (ghost=%s)", async ghost => {
   const s = await setup({ ghost });
   const draft = "PRIVATE_DRAFT  日本語\nsecond line";
