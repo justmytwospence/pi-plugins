@@ -400,6 +400,31 @@ export default function cacheGuard(
     }
   };
 
+  const pifiState = (key: string, value: unknown) => { try { pi.events?.emit?.('pifi.state.v1', { key, value }); } catch { /* best effort */ } };
+  // The last `pifi.state.v1` value sent, so ticks only emit changes.
+  let sentPifi: string | undefined;
+  const publishPifi = (v: CacheView | undefined, text: string | undefined) => {
+    // `cold.idleMs` is left out: it ticks every second and would defeat the dedupe.
+    let value: Record<string, unknown> | undefined;
+    if (text === "cache broken") value = { state: "broken", warn: warningOn() };
+    else if (v && text !== undefined) {
+      const cold = v.cold;
+      value = {
+        state: v.remainingMs !== undefined ? "warm" : "cold",
+        ...(v.remainingMs !== undefined && v.ttlMs !== undefined ? { expiresAt: v.last.at + v.ttlMs } : {}),
+        ...(v.ttlMs !== undefined ? { ttlMs: v.ttlMs } : {}),
+        ...(v.likely ? { likely: true } : {}),
+        ...(cold ? { cold: { kind: cold.kind, ...cold.kind === "model" ? { from: cold.from, to: cold.to } : {} } } : {}),
+        warn: warningOn(),
+        last: { at: v.last.at, tokens: v.last.tokens, model: v.last.model },
+      };
+    }
+    const key = JSON.stringify(value);
+    if (key === sentPifi) return;
+    sentPifi = key;
+    pifiState("cache-guard", value);
+  };
+
   const publish = () => {
     if (!ctx) return;
     noteWarms(ctx);
@@ -411,6 +436,7 @@ export default function cacheGuard(
       shown = text;
       ctx.ui.setStatus(STATUS_KEY, text);
     }
+    publishPifi(v, text);
     const expiresAt = v && !running && !v.cold && v.remainingMs !== undefined && v.ttlMs !== undefined ? v.last.at + v.ttlMs : undefined;
     const soon = v ? herdrExpiresValue(expiresAt, v.last.tokens, undefined, Date.now(), settings) : undefined;
     // One sidebar slot: cold (`❄ 601k`) or about to go cold (`⧗ 8m`), never both.
@@ -443,6 +469,8 @@ export default function cacheGuard(
     if (timer) clearInterval(timer);
     timer = undefined;
     if (ctx && shown !== undefined) ctx.ui.setStatus(STATUS_KEY, undefined);
+    if (sentPifi !== undefined) pifiState("cache-guard", undefined);
+    sentPifi = undefined;
     shown = undefined;
     void herdr.clear();
     void expiring.clear();

@@ -83,6 +83,7 @@ function harnessWith(entries: unknown[], herdr: HerdrReporter, model: any = opus
   const blocked: unknown[] = [];
   const alerts: string[] = [];
   const states: unknown[] = [];
+  const pifi: Array<{ key: string; value: unknown }> = [];
   const choices: unknown[] = [];
   const listeners = new Map<string, Array<(data: any) => void>>();
   const listen = (channel: string, fn: (data: any) => void) => listeners.set(channel, [...(listeners.get(channel) ?? []), fn]);
@@ -91,6 +92,7 @@ function harnessWith(entries: unknown[], herdr: HerdrReporter, model: any = opus
       emit: (channel: string, data: unknown) => {
         if (channel === "herdr:blocked") blocked.push(data);
         if (channel === "cache:state") states.push(data);
+        if (channel === "pifi.state.v1") pifi.push(data as never);
         if (channel === "cache:model-choice") choices.push(data);
         for (const fn of listeners.get(channel) ?? []) fn(data);
       },
@@ -163,7 +165,7 @@ function harnessWith(entries: unknown[], herdr: HerdrReporter, model: any = opus
     for (const handler of handlers.get(name) ?? []) result = (await handler(event, context)) ?? result;
     return result;
   };
-  return { emit, ui, ctx, pi, commands, sent, sessions, appended, renderers, blocked, alerts, states, choices, listen, aborts };
+  return { emit, ui, ctx, pi, commands, sent, sessions, appended, renderers, blocked, alerts, states, pifi, choices, listen, aborts };
 }
 
 const input = (text: string, extra: Record<string, unknown> = {}) => ({ type: "input", text, source: "interactive", ...extra });
@@ -247,6 +249,29 @@ describe("extension", () => {
     expect(h.ui.status.get("cache-guard")).toBe("cache cold");
     await h.emit("session_shutdown", {});
     expect(h.ui.status.get("cache-guard")).toBeUndefined();
+  });
+
+  test("publishes structured state for PiFi, only on change, and clears it on shutdown", async () => {
+    const h = harness([assistant(NOW - 60_000, 600_000)]);
+    await h.emit("session_start", {});
+    const first = h.pifi.filter((e) => e.key === "cache-guard");
+    expect(first).toHaveLength(1);
+    expect(first[0]!.value).toMatchObject({
+      state: "warm",
+      expiresAt: NOW - 60_000 + 300_000,
+      ttlMs: 300_000,
+      warn: expect.any(Boolean),
+      last: { at: NOW - 60_000, tokens: 601_000, model: opus.id },
+    });
+    vi.advanceTimersByTime(5_000);
+    expect(h.pifi.filter((e) => e.key === "cache-guard")).toHaveLength(1);
+    vi.advanceTimersByTime(300_000);
+    const cold = h.pifi.filter((e) => e.key === "cache-guard");
+    expect(cold).toHaveLength(2);
+    expect(cold[1]!.value).toMatchObject({ state: "cold", cold: { kind: "expired" } });
+    expect((cold[1]!.value as any).expiresAt).toBeUndefined();
+    await h.emit("session_shutdown", {});
+    expect(h.pifi.at(-1)).toEqual({ key: "cache-guard", value: undefined });
   });
 
   test("the clock follows the cache lifetime the wire reports", async () => {

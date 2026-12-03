@@ -103,6 +103,14 @@ export function leanContext(pi: ExtensionAPI): Lean {
   let armed: JevCompaction | undefined;
   let failure: string | undefined;
   let saved = 0;
+  const pifiState = (key: string, value: unknown) => { try { pi.events?.emit?.('pifi.state.v1', { key, value }); } catch { /* best effort */ } };
+  // The last `pifi.state.v1` token count sent, so repeated trims only emit changes.
+  let sentSaved: number | undefined;
+  const publishSaved = (tokens: number | undefined) => {
+    if (tokens === sentSaved) return;
+    sentSaved = tokens;
+    pifiState(TRIM_STATUS_KEY, tokens === undefined ? undefined : { savedTokens: tokens });
+  };
   const trimmedThisTurn = new Set<string>();
   const pending = new Set<AbortController>();
   let generation = 0;
@@ -164,6 +172,7 @@ export function leanContext(pi: ExtensionAPI): Lean {
     }
   });
   pi.on("session_shutdown", () => {
+    publishSaved(undefined);
     invalidate();
     lastContext = undefined;
   });
@@ -172,6 +181,7 @@ export function leanContext(pi: ExtensionAPI): Lean {
     settings = loadSettings(ctx.cwd);
     current = undefined;
     saved = 0;
+    publishSaved(undefined);
     armed = undefined;
     trimmedThisTurn.clear();
     void refresh(ctx);
@@ -230,7 +240,10 @@ export function leanContext(pi: ExtensionAPI): Lean {
       }
       trimmedThisTurn.add(key);
       saved += text.length - verdict.text.length;
-      if (ctx.hasUI) ctx.ui.setStatus(TRIM_STATUS_KEY, trimStatus(saved));
+      if (ctx.hasUI) {
+        ctx.ui.setStatus(TRIM_STATUS_KEY, trimStatus(saved));
+        publishSaved(saved > 0 ? Math.round(saved / 4) : undefined);
+      }
       return {
         content: [...content.filter((b) => b.type !== "text"), { type: "text", text: verdict.text }] as never,
         ...(passUsage ?? {}),

@@ -7,6 +7,8 @@
  *   `lean-context` status become one Cache tracker. Its detail view says what the state means; on
  *   `adapter.commands.v1` "Show details" runs `/cache-guard status`, as the terminal's cache chip
  *   does. Older hosts keep the generic chips.
+ * - `plugin.state.v1`: the plugin also publishes structured state (`pifi.state.v1`, keys
+ *   `cache-guard` and `lean-context`); rendering prefers it and falls back to the parsed status.
  */
 
 import type {
@@ -49,6 +51,62 @@ export function parseLeanStatus(text: string): string | undefined {
   return m ? `${m[1]}k tokens` : undefined;
 }
 
+/** The producer's `formatClock` (src/core.ts): "4:05" under an hour, "1h05m" above. */
+function clock(ms: number): string {
+  const seconds = Math.max(0, Math.ceil(ms / 1000));
+  if (seconds >= 3600) return `${Math.floor(seconds / 3600)}h${String(Math.floor((seconds % 3600) / 60)).padStart(2, "0")}m`;
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+}
+
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const finite = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+
+/** The `cache-guard` structured state, as the plugin's `publish()` emits it. */
+export interface CachePluginState {
+  state: "warm" | "cold" | "broken";
+  expiresAt?: number;
+  likely?: boolean;
+  cold?: { kind: string };
+}
+
+/** The structured cache state when it is well formed, else undefined (never throws). */
+export function parseCacheState(value: unknown): CachePluginState | undefined {
+  if (!isRecord(value)) return undefined;
+  const { state, expiresAt, likely, cold } = value;
+  if (state !== "warm" && state !== "cold" && state !== "broken") return undefined;
+  if (state === "warm" && !finite(expiresAt)) return undefined;
+  if (expiresAt !== undefined && !finite(expiresAt)) return undefined;
+  if (cold !== undefined && !(isRecord(cold) && typeof cold.kind === "string")) return undefined;
+  return {
+    state,
+    ...(finite(expiresAt) ? { expiresAt } : {}),
+    ...(likely === true ? { likely: true } : {}),
+    ...(isRecord(cold) ? { cold: { kind: cold.kind as string } } : {}),
+  };
+}
+
+/** The structured lean state's tokens saved, else undefined. */
+export function parseLeanState(value: unknown): number | undefined {
+  if (!isRecord(value) || !finite(value.savedTokens) || value.savedTokens <= 0) return undefined;
+  return value.savedTokens;
+}
+
+/** The view the renderer draws: structured state wins over the parsed status. */
+function cacheView(ctx: AdapterContext, now: number): CacheState | undefined {
+  const plugin = parseCacheState(ctx.state.get("plugin"));
+  if (plugin) {
+    if (plugin.state === "warm") return { state: "warm", left: clock(plugin.expiresAt! - now), estimated: plugin.likely === true };
+    if (plugin.state === "broken") return { state: "broken" };
+    return { state: plugin.cold?.kind === "idle" ? "idle" : plugin.cold?.kind === "model" ? "model" : "cold" };
+  }
+  return ctx.state.get<CacheState>("cache");
+}
+
+function leanView(ctx: AdapterContext): string | undefined {
+  const tokens = parseLeanState(ctx.state.get("pluginLean"));
+  return tokens !== undefined ? `${Math.round(tokens / 1000)}k tokens` : ctx.state.get<string>("lean");
+}
+
 const STATE_TEXT: Record<Exclude<CacheState["state"], "warm">, string> = {
   cold: "Cold: the next request writes the cache again",
   idle: "Probably cold: idle past the cache lifetime",
@@ -64,8 +122,8 @@ const COUNT: Record<Exclude<CacheState["state"], "warm">, string> = {
 
 export function renderCache(ctx: AdapterContext): void {
   if (!ctx.setContribution || !supports(ctx, "adapter.trackers.v1")) return;
-  const cache = ctx.state.get<CacheState>("cache");
-  const lean = ctx.state.get<string>("lean");
+  const cache = cacheView(ctx, Date.now());
+  const lean = leanView(ctx);
   if (!cache && !lean) {
     ctx.setContribution(TRACKER_ID, null);
     return;
@@ -125,6 +183,17 @@ export default {
     renderCache(ctx);
     // Cleared text is ours to clear; text we cannot read stays on the generic chip.
     return parsed !== undefined || !text;
+  },
+
+  onPluginState(key: string, value: unknown, ctx: AdapterContext): void {
+    if (key !== CACHE_KEY && key !== LEAN_KEY) return;
+    const stateKey = key === CACHE_KEY ? "plugin" : "pluginLean";
+    const valid = key === CACHE_KEY ? parseCacheState(value) : parseLeanState(value);
+    // Malformed state is ignored; a cleared key (undefined) clears.
+    if (value !== undefined && valid === undefined) return;
+    if (valid !== undefined) ctx.state.set(stateKey, value);
+    else ctx.state.delete(stateKey);
+    renderCache(ctx);
   },
 
   onAction(actionId: string, _payload: unknown, ctx: AdapterContext): void {

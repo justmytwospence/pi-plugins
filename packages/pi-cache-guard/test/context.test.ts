@@ -55,9 +55,13 @@ function setup(answer: Answerer, available?: Array<{ provider: string; id: strin
   const handlers = new Map<string, Array<(event: any, ctx: any) => any>>();
   const entries: Array<{ customType: string; data: any }> = [];
   const listeners = new Map<string, Array<() => void>>();
+  const pifi: Array<{ key: string; value: unknown }> = [];
   const events = {
     on: (name: string, handler: () => void) => listeners.set(name, [...(listeners.get(name) ?? []), handler]),
-    emit: (name: string) => { for (const listener of listeners.get(name) ?? []) listener(); },
+    emit: (name: string, data?: unknown) => {
+      if (name === "pifi.state.v1") pifi.push(data as never);
+      for (const listener of listeners.get(name) ?? []) listener();
+    },
   };
   const pi = {
     events,
@@ -87,7 +91,7 @@ function setup(answer: Answerer, available?: Array<{ provider: string; id: strin
     for (const handler of handlers.get(name) ?? []) result = (await handler(event, ctx)) ?? result;
     return result;
   };
-  return { lean, reg, ctx, emit, entries, notes, status, events };
+  return { lean, reg, ctx, emit, entries, notes, status, events, pifi };
 }
 
 const big = Array.from({ length: 2_000 }, (_, i) => (i === 1_000 ? "Error: expected 3 retries, got 1" : `ok ${i} ${"-".repeat(10)}`)).join("\n");
@@ -102,7 +106,7 @@ const keepErrors: Answerer = (questions, state) =>
   );
 
 test("large output is trimmed to the needed blocks and saved in full", async () => {
-  const { reg, emit, entries, status } = setup(keepErrors);
+  const { reg, emit, entries, status, pifi } = setup(keepErrors);
   await emit("session_start", { reason: "startup" });
   await emit("before_agent_start", { prompt: "x" });
   const out: any = await emit("tool_result", toolResult());
@@ -117,6 +121,11 @@ test("large output is trimmed to the needed blocks and saved in full", async () 
   expect(reg.calls[0]?.state.intent).toMatchObject({ user_request: "Fix the retry test", agent_said: "Running the tests.", tool: "bash" });
   expect(entries[0]).toMatchObject({ customType: DECISION_TYPE, data: { kind: "trim", tool: "bash", lines: 2_000 } });
   expect(status.get("lean-context")).toMatch(/^lean: −\d+k tok$/u);
+  // PiFi gets the same figure as structured state, cleared on shutdown.
+  const sent = pifi.filter((e) => e.key === "lean-context" && e.value !== undefined);
+  expect(sent).toEqual([{ key: "lean-context", value: { savedTokens: expect.any(Number) } }]);
+  await emit("session_shutdown", {});
+  expect(pifi.at(-1)).toEqual({ key: "lean-context", value: undefined });
 
   // Asking for the same thing again in the same turn returns it in full.
   expect(await emit("tool_result", toolResult("t2"))).toBeUndefined();

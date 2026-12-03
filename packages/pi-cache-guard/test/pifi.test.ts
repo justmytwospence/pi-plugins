@@ -116,4 +116,82 @@ describe("cache-guard PiFi adapter", () => {
     adapter.onRestore(ctx);
     expect(contributions.has(TRACKER_ID)).toBe(true);
   });
+
+  describe("structured plugin state (plugin.state.v1)", () => {
+    const NOW = 1_000_000_000;
+    const withNow = (fn: () => void) => {
+      const real = Date.now;
+      Date.now = () => NOW;
+      try {
+        fn();
+      } finally {
+        Date.now = real;
+      }
+    };
+
+    it("renders the Cache tracker from structured state", () => {
+      withNow(() => {
+        const { ctx, contributions } = makeCtx();
+        adapter.onPluginState("cache-guard", { state: "warm", expiresAt: NOW + 723_000, likely: true, warn: true }, ctx);
+        expect(contributions.get(TRACKER_ID)).toMatchObject({
+          tracker: { count: "~12:03", status: "ok" },
+          node: { children: [{ items: [{ label: "State", value: "Warm, about 12:03 left" }] }] },
+        });
+        adapter.onPluginState("cache-guard", { state: "warm", expiresAt: NOW + 3_900_000 }, ctx);
+        expect(contributions.get(TRACKER_ID).tracker.count).toBe("1h05m");
+        adapter.onPluginState("cache-guard", { state: "cold", cold: { kind: "idle", idleMs: 5 } }, ctx);
+        expect(contributions.get(TRACKER_ID).tracker).toMatchObject({ count: "cold?", status: "attention" });
+        adapter.onPluginState("cache-guard", { state: "cold", cold: { kind: "model", from: "a", to: "b" } }, ctx);
+        expect(contributions.get(TRACKER_ID).node.children[0].items[0].value).toMatch(/model changed/u);
+        adapter.onPluginState("cache-guard", { state: "broken" }, ctx);
+        expect(contributions.get(TRACKER_ID).tracker).toMatchObject({ count: "broken", status: "error" });
+        adapter.onPluginState("lean-context", { savedTokens: 12_000 }, ctx);
+        expect(contributions.get(TRACKER_ID).node.children[0].items).toContainEqual({ label: "Context trimmed", value: "12k tokens saved" });
+        adapter.onPluginState("cache-guard", undefined, ctx);
+        expect(contributions.get(TRACKER_ID).tracker).toMatchObject({ count: "lean", status: "idle" });
+        adapter.onPluginState("lean-context", undefined, ctx);
+        expect(contributions.has(TRACKER_ID)).toBe(false);
+      });
+    });
+
+    it("prefers structured state over the status text, and status ticks keep the countdown live", () => {
+      const { ctx, contributions } = makeCtx();
+      const real = Date.now;
+      try {
+        Date.now = () => NOW;
+        adapter.onPluginState("cache-guard", { state: "warm", expiresAt: NOW + 60_000 }, ctx);
+        expect(adapter.onStatus("cache-guard", "cache cold", ctx)).toBe(true);
+        expect(contributions.get(TRACKER_ID).tracker.count).toBe("1:00");
+        Date.now = () => NOW + 5_000;
+        adapter.onStatus("cache-guard", "cache 0:55", ctx);
+        expect(contributions.get(TRACKER_ID).tracker.count).toBe("0:55");
+      } finally {
+        Date.now = real;
+      }
+    });
+
+    it("ignores malformed values and other keys without throwing", () => {
+      const { ctx, contributions } = makeCtx();
+      for (const bad of [null, 5, "warm", [], {}, { state: "lukewarm" }, { state: "warm" }, { state: "warm", expiresAt: "soon" }, { state: "cold", cold: 3 }]) {
+        expect(() => adapter.onPluginState("cache-guard", bad, ctx)).not.toThrow();
+      }
+      for (const bad of [null, {}, { savedTokens: "x" }, { savedTokens: -1 }, { savedTokens: NaN }]) {
+        expect(() => adapter.onPluginState("lean-context", bad, ctx)).not.toThrow();
+      }
+      adapter.onPluginState("other", { state: "cold" }, ctx);
+      expect(contributions.has(TRACKER_ID)).toBe(false);
+      // A malformed value does not replace good state.
+      adapter.onPluginState("cache-guard", { state: "cold" }, ctx);
+      adapter.onPluginState("cache-guard", { state: "nope" }, ctx);
+      expect(contributions.get(TRACKER_ID).tracker.count).toBe("cold");
+    });
+
+    it("falls back to the parsed status when no structured state arrives", () => {
+      const { ctx, contributions } = makeCtx();
+      adapter.onStatus("cache-guard", "cache 4:00", ctx);
+      adapter.onStatus("lean-context", "lean: −3k tok", ctx);
+      expect(contributions.get(TRACKER_ID)).toMatchObject({ tracker: { count: "4:00" } });
+      expect(contributions.get(TRACKER_ID).node.children[0].items).toContainEqual({ label: "Context trimmed", value: "3k tokens saved" });
+    });
+  });
 });
