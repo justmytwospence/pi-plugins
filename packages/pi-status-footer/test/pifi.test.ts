@@ -119,10 +119,10 @@ describe("status-footer PiFi adapter", () => {
       placement: "composer.tracker",
       title: "Claude",
       node: {
-        t: "facts",
-        items: [
-          { label: "5h", value: "75% used (resets 1h 30m)" },
-          { label: "7d", value: "20% used" },
+        t: "rows",
+        rows: [
+          { title: "5h", status: "75% used", tone: "warning", meta: "resets 1h 30m" },
+          { title: "7d", status: "20% used", tone: "muted" },
         ],
       },
       mobileFallback: "5h: 75% used (resets 1h 30m)\n7d: 20% used",
@@ -138,6 +138,21 @@ describe("status-footer PiFi adapter", () => {
     // Clearing status removes the contribution.
     expect(adapter.onStatus(STATUS_KEY, undefined, ctx)).toBe(true);
     expect(contributions.has(TRACKER_ID)).toBe(false);
+  });
+
+  it("lists each usage window as a row with its tone and reset", () => {
+    const { ctx, contributions } = makeCtx();
+    adapter.onStatus(STATUS_KEY, "Claude · week 50% (resets 4d 14h) · Fable 35% · extra $0", ctx);
+    expect((contributions.get(TRACKER_ID) as any).node).toEqual({
+      t: "rows",
+      rows: [
+        { title: "Week", status: "50% used", tone: "muted", meta: "resets 4d 14h" },
+        { title: "Fable", status: "35% used", tone: "muted" },
+        { title: "Extra usage", status: "$0" },
+      ],
+    });
+    adapter.onStatus(STATUS_KEY, "Claude · week 92% (resets 1d)", ctx);
+    expect((contributions.get(TRACKER_ID) as any).node.rows[0]).toMatchObject({ tone: "danger" });
   });
 
   it("leaves status generic on pre-v2 hosts without adapter.trackers.v1", () => {

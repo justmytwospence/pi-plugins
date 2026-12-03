@@ -8,7 +8,7 @@
  *   string in the generic Status panel.
  */
 
-import type { AdapterContext as HostContext, AdapterFeature } from "./contract.ts";
+import type { AdapterContext as HostContext, AdapterFeature, UIRow } from "./contract.ts";
 
 export type AdapterContext = Pick<HostContext, "state" | "features"> &
   Partial<Pick<HostContext, "setContribution">>;
@@ -24,6 +24,8 @@ export interface UsageSegment {
   label: string;
   value: string;
   usedPct?: number;
+  /** When the window resets, as the plugin words it ("resets 4d 14h"). */
+  reset?: string;
 }
 
 export interface ParsedUsageStatus {
@@ -57,6 +59,7 @@ export function parseUsageStatus(text: string): ParsedUsageStatus | undefined {
         label,
         value: suffix ? `${pct}% used (${suffix})` : `${pct}% used`,
         usedPct: pct,
+        ...(suffix ? { reset: suffix } : {}),
       });
       compactParts.push(`${label} ${pct}%`);
       continue;
@@ -90,11 +93,27 @@ export function renderUsage(ctx: AdapterContext): void {
     return;
   }
   const facts = parsed.segments.map((s) => ({ label: s.label, value: s.value }));
+  const rows: UIRow[] = parsed.segments.map((s) => {
+    const title = s.label[0]!.toUpperCase() + s.label.slice(1);
+    if (s.usedPct === undefined) {
+      return {
+        title,
+        status: s.value,
+        ...(/limit reached|expired|capped|rejected/i.test(s.value) ? { tone: "danger" as const } : {}),
+      };
+    }
+    return {
+      title,
+      status: `${s.usedPct}% used`,
+      tone: s.usedPct >= 90 ? "danger" : s.usedPct >= 70 ? "warning" : "muted",
+      ...(s.reset ? { meta: s.reset } : {}),
+    };
+  });
   ctx.setContribution(TRACKER_ID, {
     placement: "composer.tracker",
     title: parsed.provider.slice(0, 24),
     node: supports(ctx, "ui.nodes.v2")
-      ? { t: "facts", items: facts }
+      ? { t: "rows", rows }
       : { t: "table", columns: ["Limit", "Usage"], rows: facts.map((f) => [f.label, f.value]) },
     mobileFallback: facts.map((f) => `${f.label}: ${f.value}`).join("\n"),
     tracker: {
