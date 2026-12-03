@@ -75,7 +75,10 @@
       "./packages/pi-herdr/src/pifi",
       "./packages/pi-system1/src/pifi",
       "./packages/pi-status-footer/src/pifi",
-      "./packages/pi-cache-guard/src/pifi"
+      "./packages/pi-cache-guard/src/pifi",
+      "./packages/pi-reload-all/src/pifi",
+      "./packages/pi-pressure/src/pifi",
+      "./packages/pi-sidebar/src/pifi"
     ]
   },
   "peerDependencies": {
