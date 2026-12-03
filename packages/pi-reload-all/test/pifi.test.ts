@@ -63,4 +63,28 @@ describe("reload-all PiFi adapter", () => {
     assert.equal(contributions.size, 0);
     assert.equal(adapter.onStatus("reload-all", "reload pending", makeCtx([]).ctx), false);
   });
+
+  it("renders the reason from the plugin's structured state, preferring it over status text", () => {
+    const { ctx, contributions } = makeCtx();
+    adapter.onPluginState("reload-all", { pending: true, reason: "typing", since: 5 }, ctx);
+    const c = contributions.get(TRACKER_ID);
+    assert.deepEqual(c.tracker, { status: "attention", step: "typing" });
+    assert.deepEqual(c.node.children[1], { t: "facts", items: [{ label: "Waiting for", value: "typing" }] });
+    assert.equal(adapter.onStatus("reload-all", "reload pending: a question", ctx), true);
+    assert.equal(contributions.get(TRACKER_ID).tracker.step, "typing");
+    adapter.onPluginState("reload-all", { pending: true, since: 6 }, ctx);
+    assert.equal(contributions.get(TRACKER_ID).node.children.length, 1);
+    adapter.onPluginState("reload-all", undefined, ctx);
+    assert.equal(contributions.get(TRACKER_ID).tracker.step, "a question");
+  });
+
+  it("ignores malformed or foreign structured state", () => {
+    const { ctx, contributions } = makeCtx();
+    for (const bad of [null, 3, "x", [], {}, { pending: false }, { pending: true, reason: 4 }]) {
+      assert.doesNotThrow(() => adapter.onPluginState("reload-all", bad, ctx));
+    }
+    adapter.onPluginState("other", { pending: true, since: 1 }, ctx);
+    assert.equal(contributions.size, 0);
+    assert.equal(ctx.state.get("plugin"), undefined);
+  });
 });

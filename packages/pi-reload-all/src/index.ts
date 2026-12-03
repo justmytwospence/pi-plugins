@@ -73,6 +73,24 @@ interface ReportData {
 
 export default function reloadAll(pi: ExtensionAPI, deps: Deps = defaultDeps): void {
   let startedAt = deps.now();
+  // Structured state for PiFi's adapter (`pifi.state.v1`), beside the status text.
+  const pifiState = (key: string, value: unknown) => { try { pi.events?.emit?.('pifi.state.v1', { key, value }); } catch { /* best effort */ } };
+  let pendingSince: number | undefined;
+  let lastPending: string | undefined;
+  const publishPending = (reason?: string) => {
+    pendingSince ??= deps.now();
+    const value = { pending: true, ...(reason ? { reason } : {}), since: pendingSince };
+    const json = JSON.stringify(value);
+    if (json === lastPending) return;
+    lastPending = json;
+    pifiState(STATUS, value);
+  };
+  const clearPending = () => {
+    pendingSince = undefined;
+    if (lastPending === undefined) return;
+    lastPending = undefined;
+    pifiState(STATUS, undefined);
+  };
   const handled = new Set<string>();
   let watcher: FSWatcher | undefined;
   let poll: ReturnType<typeof setInterval> | undefined;
@@ -156,6 +174,7 @@ export default function reloadAll(pi: ExtensionAPI, deps: Deps = defaultDeps): v
     pending = true;
     try {
       ctxRef.ui.setStatus(STATUS, "reload pending");
+      publishPending();
     } catch {
       // stale runtime
     }
@@ -216,6 +235,7 @@ export default function reloadAll(pi: ExtensionAPI, deps: Deps = defaultDeps): v
 
   pi.on("session_shutdown", () => {
     stale = true;
+    clearPending();
     ctxRef = undefined;
     watcher?.close();
     watcher = undefined;
@@ -288,6 +308,7 @@ export default function reloadAll(pi: ExtensionAPI, deps: Deps = defaultDeps): v
         ack(requestId, "pending", reason);
         try {
           ctx.ui.setStatus(STATUS, text);
+          publishPending(reason);
         } catch {
           // stale runtime
         }
@@ -302,6 +323,7 @@ export default function reloadAll(pi: ExtensionAPI, deps: Deps = defaultDeps): v
     ack(requestId, "failed", "Pi skipped the reload (compacting?)");
     // Not reloaded (Pi skips it while compacting): accept the next request.
     pending = false;
+    clearPending();
     try {
       ctx.ui.setStatus(STATUS, undefined);
     } catch {

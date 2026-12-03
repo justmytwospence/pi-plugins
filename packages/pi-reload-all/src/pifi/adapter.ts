@@ -3,6 +3,8 @@
  * with Node's native type stripping, so it uses erasable TypeScript only and imports nothing but
  * the types of its contract copy (`contract.ts`, erased on load).
  *
+ * - Structured state (`plugin.state.v1`): when the plugin publishes `pifi.state.v1`, rendering prefers it
+ *   over the parsed status text; the parser stays as the fallback for older hosts and plugins.
  * - Reload (contract v2): the `reload-all` status ("reload pending", "reload pending: typing")
  *   becomes a Reload tracker saying what the reload waits for. It is read-only, like the
  *   terminal's chip. Older hosts keep the generic chip.
@@ -19,6 +21,8 @@ const supports = (ctx: { readonly features?: readonly string[] }, feature: Adapt
 export const STATUS_KEY = "reload-all";
 export const TRACKER_ID = "reload";
 const STATE_KEY = "reload";
+/** Where the plugin's structured state (`pifi.state.v1`) is kept; it wins over the parsed status text. */
+const PLUGIN_KEY = "plugin";
 const ANSI = /\x1b\[[0-9;]*m/g;
 
 export interface ReloadStatus {
@@ -32,9 +36,18 @@ export function parseReloadStatus(text: string): ReloadStatus | undefined {
   return m[1] ? { reason: m[1].trim() } : {};
 }
 
+/** The plugin's structured state ({ pending: true, reason?, since }); undefined when malformed or not pending. */
+export function reloadFromState(value: unknown): ReloadStatus | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+  const v = value as Record<string, unknown>;
+  if (v.pending !== true) return undefined;
+  if (v.reason !== undefined && typeof v.reason !== "string") return undefined;
+  return typeof v.reason === "string" && v.reason.trim() ? { reason: v.reason.trim() } : {};
+}
+
 export function renderReload(ctx: AdapterContext): void {
   if (!ctx.setContribution || !supports(ctx, "adapter.trackers.v1")) return;
-  const reload = ctx.state.get<ReloadStatus>(STATE_KEY);
+  const reload = reloadFromState(ctx.state.get<unknown>(PLUGIN_KEY)) ?? ctx.state.get<ReloadStatus>(STATE_KEY);
   if (!reload) {
     ctx.setContribution(TRACKER_ID, null);
     return;
@@ -65,6 +78,19 @@ export function renderReload(ctx: AdapterContext): void {
 
 export default {
   onRestore: renderReload,
+
+  /** `plugin.state.v1`: the plugin's own structured state; malformed values are ignored. */
+  onPluginState(key: string, value: unknown, ctx: AdapterContext): void {
+    if (key !== STATUS_KEY) return;
+    try {
+      if (value === undefined) ctx.state.delete(PLUGIN_KEY);
+      else if (reloadFromState(value)) ctx.state.set(PLUGIN_KEY, value);
+      else return;
+      renderReload(ctx);
+    } catch {
+      /* best effort */
+    }
+  },
 
   onStatus(key: string, text: string | undefined, ctx: AdapterContext): boolean {
     if (key !== STATUS_KEY || !ctx.setContribution || !supports(ctx, "adapter.trackers.v1")) return false;

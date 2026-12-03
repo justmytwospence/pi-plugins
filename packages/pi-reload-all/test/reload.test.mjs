@@ -206,6 +206,7 @@ function harness({ now = () => 100_000 } = {}) {
   handlers.get('session_start')({}, ctx);
   return {
     events, statuses, ctx, commands,
+    shutdown: () => handlers.get('session_shutdown')({}, ctx),
     type: () => input?.('x'),
     setOverlay: (v) => { overlay = v; },
     onTick: (fn) => { tick = fn; },
@@ -228,6 +229,23 @@ test('a reload waits for subagents and planners, not for pi-bg jobs or herdr chi
   assert.equal(await h.run(), 1);
   assert.equal(ticks, 2);
   assert.ok(h.statuses.includes('reload pending: subagents (2), planner'));
+});
+
+test('a pending reload publishes structured state when its text changes and clears it on shutdown', async () => {
+  const h = harness();
+  const published = [];
+  h.events.on('pifi.state.v1', (d) => published.push(d));
+  h.type();
+  let ticks = 0;
+  h.onTick(() => { if (++ticks === 1) h.shutdown(); });
+  await h.run();
+  assert.equal(published[0].key, 'reload-all');
+  assert.equal(typeof published[0].value.since, 'number');
+  assert.deepEqual({ ...published[0].value, since: 0 }, { pending: true, reason: 'typing', since: 0 });
+  assert.equal(published.length, 2);
+  assert.deepEqual(published[1], { key: 'reload-all', value: undefined });
+  h.shutdown();
+  assert.equal(published.length, 2);
 });
 
 test('a reload waits for typing, open overlays, questions and probe holds such as Sidebar', async () => {
