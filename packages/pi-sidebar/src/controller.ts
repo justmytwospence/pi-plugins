@@ -12,7 +12,7 @@ import { herdrFocus, navDirection, navTarget } from "./nav.ts";
 import { SidebarPanel, type StatusPart } from "./panel.ts";
 import { requestPinService, requestStash, type PromptPinService, type StashController } from "./contract.ts";
 import { HeadsUp, headsUpChange, headsUpChanged } from "./headsup/headsup.ts";
-import { HEADSUP_STATUS, waitingStatus } from "./headsup/note.ts";
+import { HEADSUP_STATUS, KIND_LABEL, waitingStatus } from "./headsup/note.ts";
 import type { HeadsUpWhere } from "./headsup/mode.ts";
 import { FOOTER_ACTIONS_CHANNEL, type FooterActionsRequest } from "./footer-actions.ts";
 import type { HeadsUpNote } from "./headsup/protocol.ts";
@@ -78,6 +78,9 @@ const SIDE_PANEL_ID = "pi-sidebar";
 
 type FocusTui = TUI & { getFocusedComponent?(): Component | null };
 
+/** How many of the waiting notes the structured state carries (the newest last); `count` is the total. */
+const WAITING_NOTES_SHOWN = 10;
+
 export class SidebarController {
   readonly main: MainState;
   readonly agent: SidebarAgent;
@@ -106,6 +109,7 @@ export class SidebarController {
   private pendingNotes: HeadsUpNote[] = [];
   /** Notes that arrived while Sidebar was closed, newest last; main's footer shows the latest. */
   private waiting: HeadsUpNote[] = [];
+  private lastWaitingState: string | undefined;
   private pendingQuestion: { text: string; capture: QuestionCapture } | undefined;
   /** Notes already put in Sidebar's thread, so opening Sidebar does not add one twice. */
   private readonly delivered = new WeakSet<HeadsUpNote>();
@@ -496,6 +500,7 @@ export class SidebarController {
     this.resolvedChoice = undefined;
     this.pendingNotes = [];
     this.waiting = [];
+    this.publishWaitingState(undefined);
     try { ctx.ui.setStatus?.(HEADSUP_STATUS, undefined); } catch { /* no status line */ }
     if (newSession || !this.family.kernel) await this.agent.setThread(this.family.kernel?.messages ?? threadFromBranch(branch));
     await this.quiz.restore(quizFromBranch(branch), ctx.cwd).catch(() => {});
@@ -712,7 +717,25 @@ export class SidebarController {
     const ctx = this.main.ctx;
     if (!ctx?.hasUI) return;
     const latest = this.waiting.at(-1);
+    this.publishWaitingState(latest ? {
+      count: this.waiting.length,
+      notes: this.waiting.slice(-WAITING_NOTES_SHOWN).map((note) => ({
+        kind: note.kind,
+        kindLabel: KIND_LABEL[note.kind],
+        text: note.text.replace(/\s+/g, " ").trim(),
+        detail: note.detail,
+      })),
+    } : undefined);
     try { ctx.ui.setStatus(HEADSUP_STATUS, latest ? waitingStatus(latest, this.waiting.length) : undefined); } catch { /* main's session went away */ }
+  }
+
+  /** Structured state for PiFi's adapter (`pifi.state.v1`), once per change; the status text stays for older hosts. */
+  private publishWaitingState(value: { count: number; notes: { kind: string; kindLabel: string; text: string; detail: string }[] } | undefined): void {
+    const json = value === undefined ? undefined : JSON.stringify(value);
+    if (json === this.lastWaitingState) return;
+    this.lastWaitingState = json;
+    const pifiState = (key: string, v: unknown) => { try { this.pi.events?.emit?.("pifi.state.v1", { key, value: v }); } catch { /* best effort */ } };
+    pifiState(HEADSUP_STATUS, value);
   }
 
   private clearWaiting(): void {

@@ -72,4 +72,42 @@ describe("sidebar PiFi adapter", () => {
     expect(contributions.size).toBe(0);
     expect(adapter.onStatus("sidebar-headsup", waitingStatus(note("risk", "x"), 1), makeCtx([]).ctx)).toBe(false);
   });
+
+  it("renders the newest note from the plugin's structured state", () => {
+    const { ctx, contributions } = makeCtx();
+    const state = {
+      count: 2,
+      notes: [
+        { kind: "context", kindLabel: "context", text: "Old", detail: "" },
+        { kind: "suspect-result", kindLabel: "check this result", text: "Zero cases", detail: "No tests ran." },
+      ],
+    };
+    adapter.onPluginState("sidebar-headsup", state, ctx);
+    expect(contributions.get(TRACKER_ID)).toMatchObject({
+      tracker: { count: "2", status: "attention" },
+      node: {
+        children: [
+          { t: "badge", text: "Check this result", tone: "warning" },
+          { t: "text", text: "Zero cases" },
+          { t: "text", text: "No tests ran.", tone: "muted" },
+          { t: "text", text: "2 notes are waiting; this is the latest.", tone: "muted" },
+        ],
+      },
+    });
+    // The status text still reports true, but the structured state wins until it clears.
+    expect(adapter.onStatus("sidebar-headsup", waitingStatus(note("risk", "From status"), 1), ctx)).toBe(true);
+    expect(JSON.stringify(contributions.get(TRACKER_ID))).toContain("Zero cases");
+    adapter.onPluginState("sidebar-headsup", undefined, ctx);
+    expect(JSON.stringify(contributions.get(TRACKER_ID))).toContain("From status");
+  });
+
+  it("ignores malformed or foreign structured state", () => {
+    const { ctx, contributions } = makeCtx();
+    for (const bad of [null, 3, "x", [], {}, { notes: "no" }, { notes: [] }, { notes: [{ kind: "risk" }] }, { notes: [null] }]) {
+      expect(() => adapter.onPluginState("sidebar-headsup", bad, ctx)).not.toThrow();
+    }
+    adapter.onPluginState("other", { count: 1, notes: [{ kind: "risk", kindLabel: "risk", text: "x", detail: "" }] }, ctx);
+    expect(contributions.size).toBe(0);
+    expect(ctx.state.get("plugin")).toBeUndefined();
+  });
 });

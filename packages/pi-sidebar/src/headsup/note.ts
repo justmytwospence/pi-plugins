@@ -59,7 +59,7 @@ function shareChoices(note: HeadsUpNote, phase: NotePhase, targets: ShareTargets
 /** The note's mark; pi-recap's line has `※ ` in the same place. */
 export const MARK = "✦ ";
 
-const KIND_LABEL: Record<HeadsUpNote["kind"], string> = {
+export const KIND_LABEL: Record<HeadsUpNote["kind"], string> = {
   tradeoff: "tradeoff",
   "suspect-result": "check this result",
   risk: "risk",

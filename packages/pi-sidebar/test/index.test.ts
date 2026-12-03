@@ -865,6 +865,21 @@ describe("heads-up notes in Sidebar placement", () => {
     expect(actionsOf(pi)["headsup.open"]).toBeUndefined();
   });
 
+  it("publishes structured state beside the status, once per change, and clears it", () => {
+    const { pi, controller, ctx } = setup();
+    const emitted: any[] = [];
+    pi.events.on("pifi.state.v1", (d) => emitted.push(d));
+    controller.main.bind(ctx as never);
+    deliver(controller, "sidebar");
+    expect(emitted).toEqual([{ key: "sidebar-headsup", value: { count: 1, notes: [{ kind: "risk", kindLabel: "risk", text: "Careful.", detail: "Because." }] } }]);
+    deliver(controller, "sidebar");
+    expect(emitted).toHaveLength(2);
+    expect(emitted[1].value.count).toBe(2);
+    controller.toggle(ctx as never);
+    expect(emitted.at(-1)).toEqual({ key: "sidebar-headsup", value: undefined });
+    expect(emitted).toHaveLength(3);
+  });
+
   it("does not touch the footer while Sidebar is open", () => {
     const { controller, ctx, statuses } = setup();
     controller.main.bind(ctx as never);
