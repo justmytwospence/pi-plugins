@@ -291,7 +291,7 @@ export class PlanReviewViewport {
       view.scrollTo(section ?? half, { disableFollow: true });
       // The reader moved: resizes no longer snap back to the plan's top.
       review.jump = false;
-      review.tui.requestRender();
+      tui.requestRender();
       return true;
     } catch {
       return false;
