@@ -32,6 +32,7 @@ import { derivedSessionId, interleave, newPartAt, TRANSCRIPT_TAG, TranscriptPart
 import { modelKey, type ModelChoice, type ModelLike } from "./models.ts";
 import type { ToolRenderers } from "./pi-chat.ts";
 import { isVirtual } from "./routed-model.ts";
+import { declaredTools, enabledByResult, undeclaredNote } from "./undeclared-tools.ts";
 
 const BUILTIN_TOOLS = ["read", "grep", "find", "ls", "bash"];
 const COLD_MARGIN_MS = 20_000;
@@ -491,6 +492,25 @@ export class SidebarAgent {
         });
         return verdict.allowed ? undefined : { block: true, reason: verdict.reason };
       });
+
+      // web_enable enables tools in Sidebar's session, but its requests carry main's declarations
+      // (except on another model, which declares Sidebar's own): point the model at codemode instead.
+      if (!foreign) {
+        cpi.on("tool_result", (event) => {
+          if (event.toolName !== "web_enable" || event.isError) return undefined;
+          const enabled = enabledByResult(event.details);
+          const ctx = this.main.ctx;
+          if (enabled.length === 0 || !ctx) return undefined;
+          const declared = declaredTools(this.captured?.snapshot.messages ?? replayMessages(ctx, false).messages);
+          if (!declared) return undefined;
+          const missing = enabled.filter((name) => !declared.has(name));
+          if (missing.length === 0) return undefined;
+          return {
+            content: [{ type: "text" as const, text: undeclaredNote(missing, declared.has("codemode")) }],
+            details: { ...(event.details as object), undeclared: missing },
+          };
+        });
+      }
 
       cpi.on("context_with_system", (event) => {
         const ctx = this.main.ctx;

@@ -24,11 +24,11 @@ const entries = [
   { type: "message", id: "a1", parentId: "u1", timestamp: "", message: { role: "assistant", content: [{ type: "text", text: "Fixed a.ts." }], provider: "anthropic", model: "claude-x", api: "anthropic-messages", usage: { input: 100, cacheRead: 21_900, cacheWrite: 0 }, stopReason: "stop", timestamp: 0 } },
 ];
 
-function setup(opts: { request?: boolean; sentAt?: number; now?: number; api?: string } = {}) {
+function setup(opts: { request?: boolean; sentAt?: number; now?: number; api?: string; entries?: unknown[] } = {}) {
   const pi = new FakePi();
   const now = opts.now ?? 10_000;
   const state = new MainState(pi as never, () => now);
-  const { ctx } = fakeCtx({ leafId: "a1", entries, contextTokens: 22_000 });
+  const { ctx } = fakeCtx({ leafId: "a1", entries: (opts.entries ?? entries) as never, contextTokens: 22_000 });
   state.bind(ctx as never);
   if (opts.request !== false) {
     state.request = { api: opts.api ?? "anthropic-messages", provider: "anthropic", model: "claude-x", leafId: "u1", sentAt: opts.sentAt ?? now, payload: mainPayload() };
@@ -144,6 +144,39 @@ describe("Sidebar's requests", () => {
     const headers: Record<string, string> = { "x-session-affinity": "side-session", other: "keep" };
     await cpi.emit("before_provider_headers", { headers }, cctx);
     expect(headers).toEqual({ "x-session-affinity": "main-session", other: "keep" });
+  });
+});
+
+describe("web_enable in Sidebar", () => {
+  const declaring = (names: string[]) => [
+    { type: "message", id: "s0", parentId: null, timestamp: "", message: { role: "system", content: "", toolsAdded: names.map((name) => ({ name })), timestamp: 0 } },
+    { ...entries[0], parentId: "s0" },
+    entries[1],
+  ];
+  const enabled = ["web_search", "fetch_content"];
+  const result = { toolName: "web_enable", isError: false, content: [{ type: "text", text: "Enabled: web_search, fetch_content." }], details: { enabled } };
+
+  it("points the model at codemode for tools main has not declared", async () => {
+    const { cpi, cctx } = setup({ entries: declaring(["read", "web_enable", "codemode"]) });
+    const out = await cpi.emit("tool_result", result, cctx);
+    expect(out.content[0].text).toMatch(/reuse the main session's tool declarations, which do not include web_search, fetch_content/);
+    expect(out.content[0].text).toContain("tools.web_search");
+    expect(out.details).toEqual({ enabled, undeclared: enabled });
+  });
+
+  it("says so when main has no codemode either", async () => {
+    const { cpi, cctx } = setup({ entries: declaring(["read", "web_enable"]) });
+    const out = await cpi.emit("tool_result", result, cctx);
+    expect(out.content[0].text).toMatch(/cannot be called from this side chat/);
+  });
+
+  it("leaves the result alone when main declares the tools or recorded no declarations", async () => {
+    const declared = setup({ entries: declaring(["read", "web_enable", "codemode", ...enabled]) });
+    expect(await declared.cpi.emit("tool_result", result, declared.cctx)).toBeUndefined();
+    const legacy = setup();
+    expect(await legacy.cpi.emit("tool_result", result, legacy.cctx)).toBeUndefined();
+    const other = setup({ entries: declaring(["read"]) });
+    expect(await other.cpi.emit("tool_result", { ...result, toolName: "read" }, other.cctx)).toBeUndefined();
   });
 });
 
