@@ -285,8 +285,7 @@ export class PlanReviewViewport {
       if (!tui || !view || view.viewportHeight <= 0) return false;
       const tops = this.sectionTops(review, view, view.getContentWidth(tui.terminal.columns));
       const current = view.scrollTop;
-      const section =
-        direction > 0 ? tops.find((row) => row > current) : tops.filter((row) => row < current).at(-1);
+      const section = direction > 0 ? tops.find((row) => row > current) : tops.filter((row) => row < current).at(-1);
       const step = Math.max(1, Math.floor(view.viewportHeight / 2));
       const half = Math.max(0, current + direction * step);
       view.scrollTo(section ?? half, { disableFollow: true });
