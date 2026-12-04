@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
+import { headerCarriesData, urlCarriesData, valueCarriesData } from "./fetch-urls.ts";
 
 /**
  * Programs that only read, whatever their arguments (special cases are checked in
@@ -154,7 +155,13 @@ function shortOption(args: readonly string[], letters: string): boolean {
   return args.some((a) => new RegExp(`^-[^-]*[${letters}]`, "u").test(a));
 }
 
-/** A plain HTTP GET with curl or wget. Unknown options go to judgment, not the read-only path. */
+/** Options that send data along with a GET (cookies, credentials): judged, never a plain read. */
+const FETCH_DATA_OPTIONS = new Set(["b", "--cookie", "u", "--user"]);
+
+/**
+ * A plain HTTP GET with curl or wget. Unknown options go to judgment, not the read-only path, and so
+ * do URLs and options that could carry data off the machine (fetch-urls.ts).
+ */
 function isReadOnlyFetch(name: string, args: readonly string[]): boolean {
   const curl = name === "curl";
   const flags = new Set(curl
@@ -170,6 +177,10 @@ function isReadOnlyFetch(name: string, args: readonly string[]): boolean {
   let operands = false;
   const valueAllowed = (option: string, value: string | undefined): boolean => {
     if (value === undefined) return false;
+    if (curl && FETCH_DATA_OPTIONS.has(option)) return false;
+    if (option === "H" || option === "--header") return !headerCarriesData(value);
+    if ((curl ? option === "A" : option === "U") || option === "--user-agent") return !valueCarriesData(value);
+    if (option === "--url" || (curl && (option === "e" || option === "--referer"))) return urlCarriesData(value) === undefined;
     if (option === "X" || option === "--request") return value === "GET";
     if (option === "O" || option === "--output-document") {
       stdout = value === "-";
@@ -184,7 +195,7 @@ function isReadOnlyFetch(name: string, args: readonly string[]): boolean {
     const a = args[i] as string;
     if (a === "--" && !operands) { operands = true; continue; }
     if (operands || !a.startsWith("-")) {
-      if (!/^https?:\/\//u.test(a)) return false;
+      if (!/^https?:\/\//u.test(a) || urlCarriesData(a) !== undefined) return false;
     } else if (a.startsWith("--")) {
       const eq = a.indexOf("=");
       const option = eq < 0 ? a : a.slice(0, eq);

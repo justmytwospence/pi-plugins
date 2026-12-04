@@ -48,6 +48,7 @@ import {
   violations,
 } from "./dirs.ts";
 import { Downloads, downloadedRunReasons, downloadsOf, type Script, scriptFor, trackCall } from "./downloads.ts";
+import { URL_FETCH_TOOLS, dataCarryingUrls, fetchHosts } from "./fetch-urls.ts";
 import { grantsFile, legacyGrantErrors, loadGrants, removeGrant } from "./grants.ts";
 import {
   absolutizeRule,
@@ -405,6 +406,11 @@ function directoryHolds(tool: string, input: Record<string, unknown>, cwd: strin
 function basePlan(tool: string, input: Record<string, unknown>, cwd: string, c: PlanContext, call: Call): Plan {
   const { config } = c;
   const rules = c.rules ?? [];
+  // A fetch whose URL could send data along is judged even when the tool is on the allow list.
+  const carrying = URL_FETCH_TOOLS.has(tool) ? dataCarryingUrls(input) : [];
+  if (carrying.length && !allowing(rules, call)) {
+    return { kind: "judge", args: clip(JSON.stringify(input), 6_000), key: `fetch:${fetchHosts(carrying)}`, offer: rulesOffer(suggest(call)) };
+  }
   if (config.allowTools.includes(tool)) return { kind: "allow", why: "allow list" };
   if (SHELL_TOOLS.has(tool)) {
     const command = String(input.command ?? "");
