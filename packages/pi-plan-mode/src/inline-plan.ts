@@ -549,7 +549,8 @@ export function registerInlinePlanMode(pi: ExtensionAPI, host: InlineHost): Inli
     renderCall: (_args, theme, context) => toolCallRow(theme, context, context.isPartial ? "Plan review" : "Plan"),
     renderResult: (result, options, theme, context) => {
       const component = renderExit(result.details as ExitDetails | undefined, options, theme);
-      return options.isPartial ? reviewViewport.wrap(context.toolCallId, component) : component;
+      const plan = (result.details as ExitDetails | undefined)?.plan;
+      return options.isPartial ? reviewViewport.wrap(context.toolCallId, component, plan) : component;
     },
     async execute(id, params, signal, onUpdate, ctx) {
       settings.cancel("Plan review requested by tool.");

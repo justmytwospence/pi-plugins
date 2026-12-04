@@ -343,6 +343,36 @@ test("ctrl+d and ctrl+u scroll the plan half a page while you decide, and only t
   expect(h.keyHandlers.size).toBe(0); // after the review, ctrl+u/ctrl+d are the editor's again
 });
 
+test("ctrl+d and ctrl+u move between the plan's sections, then half a page past the last", async () => {
+  const steps = (n: number) =>
+    Array.from({ length: n }, (_, i) => `Step ${i + 1}: carefully implement and verify this part.`).join("\n\n");
+  const plan = `# Sectioned plan\n\n${steps(4)}\n\n## Context \`with_code\`\n\n${steps(12)}\n\n\`\`\`\n## not a heading\n\`\`\`\n\n### Verification\n\n${steps(30)}`;
+  const h = setup(plan);
+  const result = h.run();
+  await h.settle();
+  const start = h.scroll.scrollTop;
+  // A section starts one row below the top of the view, as the plan itself does.
+  const row = () => stripTerminalSequences(h.frame().lines[1] ?? "");
+  expect(h.press("\x04")).toBe(true);
+  await h.settle();
+  expect(row()).toContain("Context with_code");
+  expect(h.press("\x04")).toBe(true);
+  await h.settle();
+  expect(row()).toContain("### Verification");
+  const last = h.scroll.scrollTop;
+  expect(h.press("\x04")).toBe(true); // no section below: half a page
+  expect(h.scroll.scrollTop).toBe(last + Math.floor(h.scroll.viewportHeight / 2));
+  expect(h.press("\x15")).toBe(true);
+  expect(h.scroll.scrollTop).toBe(last);
+  expect(h.press("\x15")).toBe(true);
+  await h.settle();
+  expect(row()).toContain("Context with_code");
+  expect(h.press("\x15")).toBe(true);
+  expect(h.scroll.scrollTop).toBe(start);
+  h.choose();
+  await result;
+});
+
 test.each(["\x0b", "\x15"])("filename editing receives %j instead of review scrolling", async (clear) => {
   const h = setup(longPlan);
   const result = h.run();
@@ -432,9 +462,10 @@ test("a stale branch review's release cannot resume a newer review's filename pr
   releaseNew();
   releaseOld();
   expect(h.press("\x04")).toBe(true);
-  expect(h.scroll.scrollTop).toBeGreaterThan(start);
+  const after = h.scroll.scrollTop;
+  expect(after).toBeGreaterThan(start);
   expect(h.press("\x15")).toBe(true);
-  expect(h.scroll.scrollTop).toBe(start);
+  expect(h.scroll.scrollTop).toBeLessThan(after);
   viewport.end();
   expect(h.keyHandlers.size).toBe(0);
 });
