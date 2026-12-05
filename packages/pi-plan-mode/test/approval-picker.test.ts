@@ -23,6 +23,9 @@ import {
 } from "../src/approval-picker.js";
 import type { ModelSpec, ModelSpecThinkingLevel } from "../src/implementation-models.js";
 
+/** The option PiFi preselects (`initial` in a select's dialog options). */
+const initialOf = (opts: unknown): string | undefined => (opts as { initial?: string } | undefined)?.initial;
+
 const planner: ModelSpec = { provider: "test", modelId: "planner", thinkingLevel: "high" };
 const theme = { fg: (_color: string, text: string) => text, bold: (text: string) => text } as Theme;
 const keys = getKeybindings();
@@ -256,14 +259,15 @@ test("c toggles the context and a chosen context ignores the model's automatic o
 test("RPC follows the context default and says who answers the worker's questions", async () => {
   const cold = vi.fn<ExtensionContext["ui"]["select"]>().mockResolvedValueOnce(KEEP);
   await pickApproval(rpcContext(cold), { context: { cold: true, big: false } }, createApprovalState());
-  assert.deepEqual(cold.mock.calls[0]?.[1], [COMPACT_HERE, HERE, EDIT, SAVE, KEEP]);
+  assert.deepEqual(cold.mock.calls[0]?.[1], [HERE, COMPACT_HERE, EDIT, SAVE, KEEP]);
+  assert.equal(initialOf(cold.mock.calls[0]?.[2]), COMPACT_HERE);
   const configured = vi.fn<ExtensionContext["ui"]["select"]>().mockResolvedValueOnce(KEEP);
   await pickApproval(
     rpcContext(configured),
     { context: { cold: true, big: true, configured: "keep" } },
     createApprovalState(),
   );
-  assert.equal(configured.mock.calls[0]?.[1][0], HERE);
+  assert.equal(initialOf(configured.mock.calls[0]?.[2]), HERE);
   const pair = vi.fn<ExtensionContext["ui"]["select"]>().mockResolvedValueOnce(KEEP);
   await pickApproval(
     rpcContext(pair),
@@ -271,7 +275,7 @@ test("RPC follows the context default and says who answers the worker's question
     createApprovalState(),
   );
   assert.equal(pair.mock.calls[0]?.[0], `${APPROVAL_QUESTION} With Sonnet 5.5, Opus 5.5 answers its questions.`);
-  assert.equal(pair.mock.calls[0]?.[1][0], pairLabel("Claude Sonnet 5.5", true));
+  assert.equal(initialOf(pair.mock.calls[0]?.[2]), pairLabel("Claude Sonnet 5.5", true));
 });
 
 test("note appears in the RPC question", async () => {
@@ -579,7 +583,9 @@ test("RPC selects the action then supported effort; action cancellation declines
   const result = await pickApproval(rpcContext(select), input, createApprovalState());
   assert.deepEqual(result, { effortSource: "manual", choice: { kind: "here" }, thinkingLevel: "low" });
   assert.deepEqual(select.mock.calls[0]?.slice(0, 2), [APPROVAL_QUESTION, [HERE, COMPACT_HERE, EDIT, SAVE, KEEP]]);
-  assert.deepEqual(select.mock.calls[1]?.[1], ["high", "off", "minimal", "low", "medium"]);
+  assert.equal(initialOf(select.mock.calls[0]?.[2]), HERE);
+  assert.deepEqual(select.mock.calls[1]?.[1], ["off", "minimal", "low", "medium", "high"]);
+  assert.equal(initialOf(select.mock.calls[1]?.[2]), "high");
   for (const answers of [[undefined], [COMPACT_HERE, undefined, undefined]]) {
     const cancel = vi.fn<ExtensionContext["ui"]["select"]>();
     for (const answer of answers) cancel.mockResolvedValueOnce(answer);
@@ -602,9 +608,9 @@ test("RPC effort cancellation returns to the retained action and preserves the e
     select.mock.calls.map(([title]) => title),
     [APPROVAL_QUESTION, "Implementation effort", APPROVAL_QUESTION, "Implementation effort"],
   );
-  assert.equal(select.mock.calls[2]?.[1][0], COMPACT_HERE);
+  assert.equal(initialOf(select.mock.calls[2]?.[2]), COMPACT_HERE);
   assert.deepEqual(
-    [1, 3].map((index) => select.mock.calls[index]?.[1][0]),
+    [1, 3].map((index) => initialOf(select.mock.calls[index]?.[2])),
     ["low", "low"],
   );
   assert.equal(state.selectedId, "implement");
@@ -666,13 +672,15 @@ test("catalog registry fallback supplies the current model's supported effort ou
   assert.ok(find.mock.calls.length > 0);
 });
 
-test("RPC puts the normalized effort first so Enter retains the default", async () => {
+test("RPC keeps effort levels in order and preselects the normalized default", async () => {
   const select = vi
     .fn<ExtensionContext["ui"]["select"]>()
-    .mockImplementationOnce(async (_question, options) => options[1])
-    .mockImplementationOnce(async (_question, options) => {
-      assert.equal(options[0], "high");
-      return options[0];
+    .mockImplementationOnce(async (_question, options) => options.find((o) => o.startsWith("Yes, compact")))
+    .mockImplementationOnce(async (_question, options, opts) => {
+      const initial = (opts as { initial?: string } | undefined)?.initial;
+      assert.equal(initial, "high");
+      assert.equal(options.indexOf("high") > options.indexOf("low"), true);
+      return initial;
     });
   assert.deepEqual(await pickApproval(rpcContext(select), input, createApprovalState()), {
     effortSource: "fallback",
@@ -748,13 +756,14 @@ test("revised recommendation replaces only automatic defaults while manual edits
   next.component.dispose();
 });
 
-test("RPC offers recommended effort first and retains explicit selection across keys", async () => {
+test("RPC preselects recommended effort and retains explicit selection across keys", async () => {
   const state = createApprovalState();
   const select = vi
     .fn<ExtensionContext["ui"]["select"]>()
     .mockResolvedValueOnce(HERE)
-    .mockImplementationOnce(async (_question, options) => {
-      assert.equal(options[0], "low");
+    .mockImplementationOnce(async (_question, options, opts) => {
+      assert.equal((opts as { initial?: string } | undefined)?.initial, "low");
+      assert.ok(options.includes("medium"));
       return "medium";
     });
   assert.equal(

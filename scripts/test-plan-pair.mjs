@@ -66,12 +66,12 @@ try {
   const ui = new Proxy({
     setStatus() {},
     notify() {},
-    async select(title, options) {
-      if (title === 'Implementation effort') return options[0];
+    async select(title, options, opts) {
+      if (title === 'Implementation effort') return opts?.initial ?? options[0];
       assert.equal(title.startsWith('Implement this plan?'), true, title);
       assert.match(title, /With .*Sonnet.*, .*Opus.* answers its questions; back to .*Opus.* when the build ends\./u, 'the approval says the session returns to the planner');
       assert(options.some(option => option.startsWith('Yes, implement with') && /Opus/u.test(option)), `your own model is offered: ${options}`);
-      assert.match(options[0], /^Yes, compact and implement with .*Sonnet/u, 'the compact worker row is the default');
+      assert.match(opts?.initial ?? '', /^Yes, compact and implement with .*Sonnet/u, 'the compact worker row is the default');
       return options.find(option => option.startsWith('Yes, implement with') && /Sonnet/u.test(option));
     },
   }, { get(target, key) { return key in target ? target[key] : () => {}; } });

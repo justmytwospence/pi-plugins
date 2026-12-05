@@ -29,6 +29,9 @@ import { settingsCycles } from "../src/settings-cycle.js";
 import { SYSTEM1_CHANGED } from "../src/system1.js";
 import { createCustomSelectorHarness, createMockContext, createMockPi } from "./shared/support.js";
 
+/** The option PiFi preselects (`initial` in a select's dialog options). */
+const initialOf = (opts: unknown): string | undefined => (opts as { initial?: string } | undefined)?.initial;
+
 const opus = { provider: "anthropic", id: "claude-opus-5-5", name: "Claude Opus 5.5", reasoning: true };
 const sonnet = { provider: "anthropic", id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5", reasoning: true };
 
@@ -68,14 +71,14 @@ async function setup(
     }),
   });
   const answers = [...(options.select ?? [])];
-  const selects: Array<{ title: string; options: string[] }> = [];
+  const selects: Array<{ title: string; options: string[]; initial?: string }> = [];
   const context = createMockContext({
     // Keep the RPC fallback covered here; the viewport suite drives the real TUI picker.
     mode: "rpc",
     hasUI: true,
     cwd: options.cwd ?? "/work/app",
-    select: async (title: string, choices: string[]) => {
-      selects.push({ title, options: choices });
+    select: async (title: string, choices: string[], opts?: { initial?: string }) => {
+      selects.push({ title, options: choices, initial: opts?.initial });
       return title === "Implementation effort" && answers.length === 0 ? "high" : answers.shift();
     },
     input: async () => options.input,
@@ -177,11 +180,13 @@ for (const compact of [false, true]) {
     const pick = vi.fn<typeof pickImplementationEffort>().mockResolvedValue(recommendedEffort);
     const h = await setup({ models: true, pickImplementationEffort: pick });
     const ctx = h.context.ctx as ExtensionContext;
-    ctx.ui.select = async (title, choices) => {
+    ctx.ui.select = async (title, choices, opts) => {
       assert.deepEqual(h.mock.thinkingLevels, [], "opening review does not apply the recommendation");
       if (title === "Implementation effort") {
-        assert.equal(choices[0], "low");
-        return choices[0];
+        const initial = initialOf(opts);
+        assert.equal(initial, "low");
+        assert.ok(choices.includes("low"));
+        return initial;
       }
       return compact ? "Yes, compact plan and implement here" : "Yes, implement here";
     };
@@ -266,8 +271,8 @@ for (const changed of [false, true]) {
     const h = await setup({ models: true, pickImplementationEffort: pick });
     const ctx = h.context.ctx as ExtensionContext;
     let actions = 0;
-    ctx.ui.select = async (title, choices) =>
-      title === "Implementation effort" ? choices[0] : actions++ === 0 ? "Edit the plan" : "Yes, implement here";
+    ctx.ui.select = async (title, _choices, opts) =>
+      title === "Implementation effort" ? initialOf(opts) : actions++ === 0 ? "Edit the plan" : "Yes, implement here";
     ctx.ui.editor = async () => (changed ? "# Revised\n\nExact new text." : "# Original");
     const editor = process.env.EDITOR;
     const visual = process.env.VISUAL;
@@ -362,6 +367,7 @@ for (const gate of [false, true]) {
       assert.deepEqual(h.selects[1], {
         title: "Save plan as add-retry-support.md",
         options: ["Use suggested name", "Enter different name", "Cancel"],
+        initial: undefined,
       });
       assert.equal(result.terminate, true);
       assert.deepEqual(result.details, {
@@ -1353,7 +1359,7 @@ test("a worker build follows real approval and returns to your model when the ru
     ),
     h.selects[0]?.title,
   );
-  assert.equal(h.selects[0]?.options[0], "Yes, compact and implement with Sonnet 5.5");
+  assert.equal(h.selects[0]?.initial, "Yes, compact and implement with Sonnet 5.5");
   await h.emit("agent_before_settle", { outcome: "completed" });
   assert.deepEqual(h.mock.setModels, [sonnet], "the run is not over yet");
   await h.emit("agent_settled", { aborted: false });
@@ -1460,7 +1466,7 @@ test("cancelling RPC effort returns to actions; action cancel does not approve o
   const result = await h.tool(EXIT_TOOL).execute("cancel-effort", {}, undefined, undefined, h.context.ctx);
   assert.equal(h.selects.length, 3);
   assert.equal(h.selects[2]?.title, "Implement this plan?");
-  assert.equal(h.selects[2]?.options[0], "Yes, compact plan and implement here");
+  assert.equal(h.selects[2]?.initial, "Yes, compact plan and implement here");
   assert.equal(result.details.outcome, "kept");
   assert.equal(h.inline().active, true);
   assert.equal(await h.emit("agent_before_settle", { outcome: "completed" }), undefined);
@@ -1480,7 +1486,7 @@ test("RPC effort back navigation can change action before approving", async () =
   writeFileSync(h.inline().planFile, "# Plan\n");
   const result = await h.tool(EXIT_TOOL).execute("back", {}, undefined, undefined, h.context.ctx);
   assert.equal(h.selects.length, 4);
-  assert.equal(h.selects[2]?.options[0], "Yes, compact plan and implement here");
+  assert.equal(h.selects[2]?.initial, "Yes, compact plan and implement here");
   assert.equal(result.details.outcome, "approved");
   assert.notEqual(result.terminate, true);
   assert.equal(h.inline().active, false);
@@ -2087,18 +2093,18 @@ test("a host's context info makes compacting the first approval option", async (
       compactHere: vi.fn(),
       implementHere: vi.fn(() => "implemented"),
     });
-    const offered: string[][] = [];
-    ctx.ui.select = async (title, choices) => {
+    const offered: (string | undefined)[] = [];
+    ctx.ui.select = async (title, _choices, opts) => {
       if (!title.startsWith("Implement this plan?")) return undefined;
-      offered.push(choices);
-      return choices[0];
+      offered.push(initialOf(opts));
+      return initialOf(opts);
     };
     for (const handler of mock.events.get("session_start") ?? []) await handler({ reason: "startup" }, ctx);
     await inline.enter(ctx);
     writeFileSync(inline.planFile as string, "# Context plan\n");
     const exit = mock.tools.find((candidate) => candidate.name === EXIT_TOOL) as unknown as Tool;
     await exit.execute("context", {}, undefined, undefined, ctx);
-    assert.equal(offered[0]?.[0], first);
+    assert.equal(offered[0], first);
   }
 });
 
@@ -2199,9 +2205,11 @@ test("the default is the compact one-tier-down row and your own model never begi
     implementHere,
   });
   const offered: string[][] = [];
-  ctx.ui.select = async (title, choices) => {
+  const defaults: (string | undefined)[] = [];
+  ctx.ui.select = async (title, choices, opts) => {
     if (!title.startsWith("Implement this plan?")) return undefined;
     offered.push(choices);
+    defaults.push(initialOf(opts));
     return "Yes, implement with Opus 5.5";
   };
   for (const handler of mock.events.get("session_start") ?? []) await handler({ reason: "startup" }, ctx);
@@ -2209,7 +2217,7 @@ test("the default is the compact one-tier-down row and your own model never begi
   writeFileSync(inline.planFile as string, "# Planner plan\n");
   const exit = mock.tools.find((candidate) => candidate.name === EXIT_TOOL) as unknown as Tool;
   const result = await exit.execute("planner", {}, undefined, undefined, ctx);
-  assert.equal(offered[0]?.[0], "Yes, compact and implement with Sonnet 5.5");
+  assert.equal(defaults[0], "Yes, compact and implement with Sonnet 5.5");
   assert.ok(offered[0]?.includes("Yes, implement with Haiku 5.5"), "the two-tier-down worker is offered too");
   assert.equal(result.details.outcome, "approved");
   assert.equal(beginBuild.mock.calls.length, 0);

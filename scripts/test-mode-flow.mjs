@@ -285,10 +285,10 @@ export default function (pi) {
       const ui = new Proxy({
         setStatus(key, value) { if (value === undefined) statuses.delete(key); else statuses.set(key, value); },
         notify(message) { notifications.push(message); },
-        async select(title, options) {
+        async select(title, options, opts) {
           if (title === 'Implementation effort') {
             assert(!selectedEffort || options.includes(selectedEffort), `missing effort ${selectedEffort}`);
-            return selectedEffort ?? options[0];
+            return selectedEffort ?? opts?.initial ?? options[0];
           }
           assert.equal(title.startsWith('Implement this plan?'), true, title);
           approvalCount++;

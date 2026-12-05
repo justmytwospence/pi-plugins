@@ -1,5 +1,10 @@
 import { stripVTControlCharacters } from "node:util";
-import type { ExtensionContext, ExtensionUIContext, Theme } from "@earendil-works/pi-coding-agent";
+import type {
+  ExtensionContext,
+  ExtensionUIContext,
+  ExtensionUIDialogOptions,
+  Theme,
+} from "@earendil-works/pi-coding-agent";
 import {
   type Component,
   type KeybindingsManager,
@@ -453,8 +458,8 @@ export class ApprovalPicker implements Component {
         rows.findIndex((row) => row.id === currentId),
       );
       const currentLabel = labels[selectedIndex] as string;
-      const actions = [currentLabel, ...labels.filter((label) => label !== currentLabel)];
-      const selected = await ui.select(question, actions, { signal: this.signal });
+      // Options keep their order; PiFi preselects the current one (`initial`).
+      const selected = await ui.select(question, labels, selectOptions(this.signal, currentLabel));
       if (this.signal?.aborted) return undefined;
       if (selected === undefined) return undefined;
       const row = rows[labels.indexOf(selected)];
@@ -472,8 +477,12 @@ export class ApprovalPicker implements Component {
       const levels = this.levels(spec);
       if (spec && levels.length) {
         const current = this.effort(spec);
-        const options = [current ?? "Model default", ...levels.filter((level) => level !== current)];
-        const selectedEffort = await ui.select("Implementation effort", options, { signal: this.signal });
+        const options = current === undefined ? ["Model default", ...levels] : [...levels];
+        const selectedEffort = await ui.select(
+          "Implementation effort",
+          options,
+          selectOptions(this.signal, current ?? "Model default"),
+        );
         if (this.signal?.aborted) return undefined;
         if (selectedEffort === undefined) continue;
         if (!options.includes(selectedEffort)) return undefined;
@@ -488,6 +497,15 @@ export class ApprovalPicker implements Component {
     }
     return undefined;
   }
+}
+
+/**
+ * Dialog options for an RPC select that names its default: PiFi preselects `initial`, so the
+ * options can stay in their natural order. Pi's own dialogs ignore it.
+ */
+function selectOptions(signal: AbortSignal | undefined, initial: string): ExtensionUIDialogOptions {
+  const opts: ExtensionUIDialogOptions & { initial: string } = { signal, initial };
+  return opts;
 }
 
 /** The caller owns the review viewport and holdBlocked lease, including time spent editing. */
