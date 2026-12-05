@@ -79,7 +79,8 @@
       "./packages/pi-reload-all/src/pifi",
       "./packages/pi-pressure/src/pifi",
       "./packages/pi-sidebar/src/pifi",
-      "./packages/pi-stash/src/pifi"
+      "./packages/pi-stash/src/pifi",
+      "./packages/pi-vim/src/pifi"
     ]
   },
   "peerDependencies": {

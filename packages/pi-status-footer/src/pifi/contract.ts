@@ -1,4 +1,4 @@
-// Copied from PiFi packages/adapter-sdk/src/contract.ts (contract v2 + composer.suggestions.v1 + adapter.commands.v1 + composer.footer.v1 + interaction.display.v1 + adapter.ui.v3 + plugin.state.v1 + adapter.ui.v4 + adapter.ui.v5).
+// Copied from PiFi packages/adapter-sdk/src/contract.ts (contract v2 + composer.suggestions.v1 + adapter.commands.v1 + composer.footer.v1 + interaction.display.v1 + adapter.ui.v3 + plugin.state.v1 + adapter.ui.v4 + adapter.ui.v5 + adapter.ui.v6).
 // One identical copy per adapter directory (scripts/test-contracts.mjs); adapters use it
 // with `import type` only, so nothing is imported at run time. Refresh every copy from a PiFi release.
 /**
@@ -191,7 +191,9 @@ export type ContributionPlacement =
   /** `adapter.ui.v3`: one action in the composer's + menu (an `actions` node with one action). */
   | "composer.action"
   /** `adapter.ui.v4`: a key that runs one action (an `actions` node with one action) plus `keys`. */
-  | "keyboard.shortcut";
+  | "keyboard.shortcut"
+  /** `adapter.ui.v6`: the session's Pi edits its prompt this way. */
+  | "composer.editor";
 
 /** Coordinated footer placement tier (`composer.footer.v1`). */
 export type TrackerRole = "activity" | "control" | "metric";
@@ -247,6 +249,11 @@ export interface ComposerSuggestion {
   kind?: "prompt" | "command";
 }
 
+/** `adapter.ui.v6`: how the session's Pi edits its prompt. */
+export interface ComposerEditor {
+  mode: "vim";
+}
+
 export interface AdapterContribution {
   placement: ContributionPlacement;
   /** 1 to 100 characters. A tracker's label. */
@@ -267,6 +274,8 @@ export interface AdapterContribution {
   name?: string;
   /** `palette.item` only. */
   keywords?: string[];
+  /** `composer.editor` only. */
+  editor?: ComposerEditor;
   /** `keyboard.shortcut` only: lowercase Pi key id such as `shift+tab`, `alt+a` or `ctrl+s`. */
   keys?: string;
 }
@@ -371,7 +380,8 @@ export type AdapterFeature =
   | "adapter.ui.v3"
   | "plugin.state.v1"
   | "adapter.ui.v4"
-  | "adapter.ui.v5";
+  | "adapter.ui.v5"
+  | "adapter.ui.v6";
 
 export interface AdapterContext {
   readonly sessionId: string;

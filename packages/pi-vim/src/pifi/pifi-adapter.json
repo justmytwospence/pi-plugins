@@ -1,0 +1,1 @@
+{"id":"vim","version":"0.1.0","target":{"entrypoints":["src/index.ts"],"extension":"@justmytwospence/pi-vim","versionRange":">=0.1.0 <0.2.0","testedVersions":["0.1.132"]},"protocolVersion":1,"server":"adapter.ts","webRenderer":null,"capabilities":["panels"]}

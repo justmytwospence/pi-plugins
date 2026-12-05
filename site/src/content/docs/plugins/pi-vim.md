@@ -118,6 +118,10 @@ Settings live under a `piVim` key in Pi's own settings files, `~/.pi/agent/setti
 - `modeColors`, `borderSync` and `labelSync` choose per-mode colors for the input border and the footer label.
 - `modeChange` runs a shell command when the main or embedded editor changes mode. Because it executes commands, it is read **only from the global settings file**; a project file cannot set it.
 
+## In PiFi
+
+With a PiFi host (contract `adapter.ui.v6`), a session whose Pi loads pi-vim tells PiFi so, and PiFi's web prompt box edits with the same Vim motions when the device's **Vim editing** setting is *Follow Pi* (the default). PiFi's own engine does the editing there; it supports the common motions, operators, text objects, Visual modes, counts and dot repeat, not pi-vim's additions. Without PiFi nothing changes.
+
 See the [local motion cheatsheet](#motion-cheatsheet) and [full key reference at the imported upstream revision](https://github.com/lajarre/pi-vim/blob/e55b07c05b648f3bbccf656c2b0c6ec63f1a91d1/README.md) for Vim differences and limits; block Visual mode, macros, marks, `/` search and Vim ex semantics are out of scope.
 
 [GitHub source](https://github.com/justmytwospence/pi-plugins/tree/main/packages/pi-vim), including the [entry point](https://github.com/justmytwospence/pi-plugins/blob/main/packages/pi-vim/src/index.ts) and the [integration contract](https://github.com/justmytwospence/pi-plugins/blob/main/packages/pi-vim/src/contract.ts).
