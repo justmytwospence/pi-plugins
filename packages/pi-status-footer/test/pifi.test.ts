@@ -129,7 +129,7 @@ describe("status-footer PiFi adapter", () => {
       },
       mobileFallback: "5h: 75% used (resets 1h 30m)\n7d: 20% used",
       tracker: { count: "5h 75% · 7d 20%", status: "attention" },
-      order: 20,
+      order: 60,
     });
 
     // onRestore rebuilds from persisted state.

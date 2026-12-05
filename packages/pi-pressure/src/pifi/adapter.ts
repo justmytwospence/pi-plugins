@@ -129,8 +129,17 @@ export function renderPressure(ctx: AdapterContext): void {
       status,
       ...(supports(ctx, "composer.footer.v1") ? { role: "metric" as const } : {}),
     },
-    order: 40,
+    order: pressureOrder(status),
   });
+}
+
+/**
+ * Its place in PiFi's row above the composer (lower shows first; a phone shows the first few):
+ * with the other telemetry, near the end, until a hot reading is holding things up, when it
+ * moves up beside the work in progress.
+ */
+export function pressureOrder(status: "ok" | "attention" | "error"): number {
+  return status === "error" ? 0 : 70;
 }
 
 export default {

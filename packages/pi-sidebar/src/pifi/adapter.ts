@@ -83,7 +83,7 @@ export function renderHeadsUp(ctx: AdapterContext): void {
       ...(note.count > 1 ? { count: String(note.count) } : {}),
       status: "attention",
     },
-    order: 10,
+    order: -30, // first in PiFi's row above the composer: it only shows when something wants you
   });
 }
 

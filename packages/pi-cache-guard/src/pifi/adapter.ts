@@ -165,8 +165,38 @@ export function renderCache(ctx: AdapterContext): void {
       // The state is all there is to say: the chip opens nothing but "Show details".
       ...(supports(ctx, "adapter.ui.v3") && !interactive ? { detail: false as const } : {}),
     },
-    order: 30,
+    order: cacheOrder(cache, ctx, Date.now()),
   });
+}
+
+/** Seconds a warm cache has left: from the structured state, else the status clock. */
+function secondsLeft(cache: Extract<CacheState, { state: "warm" }>, ctx: AdapterContext, now: number): number {
+  const plugin = parseCacheState(ctx.state.get("plugin"));
+  if (plugin?.state === "warm" && plugin.expiresAt !== undefined) return Math.max(0, (plugin.expiresAt - now) / 1000);
+  const m = /^(\d+):(\d{2})$/.exec(cache.left);
+  if (m) return Number(m[1]) * 60 + Number(m[2]);
+  const h = /^(\d+)h(\d{2})m$/.exec(cache.left);
+  return h ? Number(h[1]) * 3600 + Number(h[2]) * 60 : Number.POSITIVE_INFINITY;
+}
+
+/** The last stretch of a warm cache, in which its chip climbs PiFi's row. */
+export const CLIMB_SECONDS = 120;
+/** Its place at rest, and at the front when the cache is about to go or is broken. */
+export const CACHE_ORDER = { rest: 80, first: -100 } as const;
+
+/**
+ * Its place in PiFi's row above the composer (lower shows first; a phone shows the first few):
+ * last with the other telemetry, climbing steadily over a warm cache's last two minutes to the
+ * very front as it is about to expire, and at the front while requests keep missing it. Once cold
+ * there is nothing left to save, so it drops back.
+ */
+export function cacheOrder(cache: CacheState | undefined, ctx: AdapterContext, now: number): number {
+  if (cache?.state === "broken") return CACHE_ORDER.first;
+  if (cache?.state !== "warm") return CACHE_ORDER.rest;
+  const left = secondsLeft(cache, ctx, now);
+  if (left >= CLIMB_SECONDS) return CACHE_ORDER.rest;
+  const span = CACHE_ORDER.rest - CACHE_ORDER.first;
+  return Math.round(CACHE_ORDER.first + (span * left) / CLIMB_SECONDS);
 }
 
 export default {

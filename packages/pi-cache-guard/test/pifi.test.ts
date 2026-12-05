@@ -3,6 +3,8 @@ import { statusText } from "../src/index.ts";
 import { trimStatus } from "../src/context.ts";
 import adapter, {
   type AdapterContext,
+  CACHE_ORDER,
+  cacheOrder,
   parseCacheStatus,
   parseLeanStatus,
   TRACKER_ID,
@@ -193,5 +195,34 @@ describe("cache-guard PiFi adapter", () => {
       expect(contributions.get(TRACKER_ID)).toMatchObject({ tracker: { count: "4:00" } });
       expect(contributions.get(TRACKER_ID).node.children[0].items).toContainEqual({ label: "Context trimmed", value: "3k tokens saved" });
     });
+  });
+});
+
+describe("its place in PiFi's row", () => {
+  it("rests at the end and climbs to the front over a warm cache's last two minutes", () => {
+    const { ctx, contributions } = makeCtx();
+    adapter.onStatus("cache-guard", "cache 4:00", ctx);
+    expect(contributions.get(TRACKER_ID).order).toBe(CACHE_ORDER.rest);
+    adapter.onStatus("cache-guard", "cache 1:00", ctx);
+    const midway = contributions.get(TRACKER_ID).order;
+    expect(midway).toBeLessThan(CACHE_ORDER.rest);
+    expect(midway).toBeGreaterThan(CACHE_ORDER.first);
+    adapter.onStatus("cache-guard", "cache 0:10", ctx);
+    expect(contributions.get(TRACKER_ID).order).toBeLessThan(midway);
+    adapter.onStatus("cache-guard", "cache 0:00", ctx);
+    expect(contributions.get(TRACKER_ID).order).toBe(CACHE_ORDER.first);
+    adapter.onStatus("cache-guard", "cache broken", ctx);
+    expect(contributions.get(TRACKER_ID).order).toBe(CACHE_ORDER.first);
+    adapter.onStatus("cache-guard", "cache cold", ctx);
+    expect(contributions.get(TRACKER_ID).order).toBe(CACHE_ORDER.rest);
+    expect(Number.isInteger(midway)).toBe(true);
+  });
+
+  it("reads the time left from the structured state when there is one", () => {
+    const { ctx } = makeCtx();
+    const now = 1_000_000;
+    ctx.state.set("plugin", { state: "warm", expiresAt: now + 30_000 });
+    expect(cacheOrder({ state: "warm", left: "9:59", estimated: false }, ctx, now)).toBeLessThan(0);
+    expect(cacheOrder(undefined, ctx, now)).toBe(CACHE_ORDER.rest);
   });
 });

@@ -20,6 +20,9 @@ import type {
   UIRow,
 } from "./contract.ts";
 
+/** Its place in PiFi's row above the composer: lower shows first (a phone shows the first few). */
+const ROW_ORDER = 10;
+
 export type SubagentLink = Parameters<HostContext["linkSubagent"]>[0];
 /** What the adapter uses of its context; `setContribution` is missing on the oldest hosts. */
 export type AdapterContext = Pick<HostContext, "state" | "setPanel" | "linkSubagent" | "features"> &
@@ -100,6 +103,7 @@ export function renderSubagents(ctx: AdapterContext): void {
     const text = `Subagents: ${count} running`;
     ctx.setContribution("subagents-pill", count ? {
       placement: "composer.pill", title: "Subagents", node: { t: "text", text }, mobileFallback: text,
+      order: ROW_ORDER,
     } : null);
   } else {
     ctx.setPanel("subagents", node, { title: "Subagents", mobileFallback: node ? fallback : null });
@@ -176,6 +180,7 @@ function renderTracker(ctx: AdapterContext & Required<Pick<AdapterContext, "setC
       status: running.length ? "running" : failed ? "error" : "ok",
       ...(step ? { step: step.slice(0, 120) } : {}),
     },
+    order: ROW_ORDER,
   });
 }
 

@@ -18,6 +18,9 @@ import type {
   UINode,
 } from "./contract.ts";
 
+/** Its place in PiFi's row above the composer: lower shows first (a phone shows the first few). */
+const ROW_ORDER = 40;
+
 /** What the adapter uses of its context; `setContribution` is missing on the oldest hosts. */
 export type AdapterContext = Pick<HostContext, "state" | "setPanel" | "features"> &
   Partial<Pick<HostContext, "setContribution">>;
@@ -134,6 +137,7 @@ function renderTracker(ctx: AdapterContext & Required<Pick<AdapterContext, "setC
             ...(s.step ? { step: s.step } : {}),
             ...(supports(ctx, "composer.footer.v1") ? { role: "activity" as const } : {}),
           },
+          order: ROW_ORDER,
         }
       : null,
   );
@@ -157,6 +161,7 @@ export function renderTodo(ctx: AdapterContext): void {
     const text = `Todo: ${complete} of ${items.length} complete`;
     ctx.setContribution("todo-pill", node ? {
       placement: "composer.pill", title: "Todo", node: { t: "text", text }, mobileFallback: text,
+      order: ROW_ORDER,
     } : null);
   } else {
     ctx.setPanel("todo", node, { title: "Todo", mobileFallback: fallback || null });

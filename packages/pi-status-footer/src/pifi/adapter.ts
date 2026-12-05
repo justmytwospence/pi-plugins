@@ -184,7 +184,8 @@ export function renderUsage(ctx: AdapterContext): void {
       status: parsed.status,
       ...(supports(ctx, "composer.footer.v1") ? { role: "metric" as const } : {}),
     },
-    order: 20,
+    // Telemetry sits late in PiFi's row above the composer (lower shows first).
+    order: 60,
   });
 }
 

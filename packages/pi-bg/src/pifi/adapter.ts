@@ -18,6 +18,9 @@ import type {
   UIRow,
 } from "./contract.ts";
 
+/** Its place in PiFi's row above the composer: lower shows first (a phone shows the first few). */
+const ROW_ORDER = 20;
+
 /** What the adapter uses of its context; `setContribution` and `runCommand` are missing on older hosts. */
 export type AdapterContext = Pick<HostContext, "state" | "setPanel" | "features"> &
   Partial<Pick<HostContext, "setContribution" | "runCommand">>;
@@ -84,6 +87,7 @@ export function renderBackground(ctx: AdapterContext): void {
     ctx.setContribution("bg-pill", s.status ? {
       placement: "composer.pill", title: "Background", node: bgPanel({ status: s.status, lines: [] })!,
       mobileFallback: s.status.slice(0, 2000),
+      order: ROW_ORDER,
     } : null);
   } else {
     ctx.setPanel("bg", node, { title: "Background", mobileFallback: fallback || null, state: s });
@@ -321,6 +325,7 @@ function renderTracker(ctx: AdapterContext & Required<Pick<AdapterContext, "setC
       ...(step ? { step: step.slice(0, 120) } : {}),
       ...(supports(ctx, "composer.footer.v1") ? { role: "activity" as const } : {}),
     },
+    order: ROW_ORDER,
   });
 }
 

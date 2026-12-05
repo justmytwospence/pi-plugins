@@ -128,7 +128,8 @@ function renderTracker(ctx: AdapterContext & Required<Pick<AdapterContext, "setC
     node: plan ? planDetail(plan) : { t: "text", text: run ? `Planners: ${run}` : "No plan yet.", tone: "muted" },
     mobileFallback: (plan?.plan ?? step).slice(0, 2000),
     tracker: { status: waiting ? "attention" : "running", step: step.slice(0, 120) },
-    order: -5,
+    // Right after the mode control in PiFi's row above the composer (lower shows first).
+    order: 0,
   });
 }
 

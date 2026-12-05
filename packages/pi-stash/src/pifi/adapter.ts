@@ -132,7 +132,8 @@ export function renderStash(ctx: AdapterContext): void {
       status: "idle",
       ...(supports(ctx, "composer.footer.v1") ? { role: "control" as const } : {}),
     },
-    order: 5,
+    // After the work trackers in PiFi's row above the composer: rarely needed, and in the + menu too.
+    order: 30,
   });
 }
 

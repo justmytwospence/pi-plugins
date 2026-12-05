@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { formatStatus } from "../src/pressure.ts";
 import pressureExtension, { pressureState } from "../src/index.ts";
-import adapter, { type AdapterContext, parsePressureStatus, TRACKER_ID } from "../src/pifi/adapter.ts";
+import adapter, { type AdapterContext, parsePressureStatus, pressureOrder, TRACKER_ID } from "../src/pifi/adapter.ts";
 
 const V2 = ["adapter.trackers.v1", "ui.nodes.v2", "composer.footer.v1"];
 
@@ -167,5 +167,13 @@ describe("pressure plugin state", () => {
     expect(emitted.at(-1)).toEqual({ key: "pressure", value: undefined });
     await handlers.get("session_shutdown")!({}, ctx);
     expect(emitted.length).toBe(before + 1);
+  });
+});
+
+describe("its place in PiFi's row", () => {
+  it("stays with the telemetry until a hot reading holds things up", () => {
+    expect(pressureOrder("ok")).toBe(70);
+    expect(pressureOrder("attention")).toBe(70);
+    expect(pressureOrder("error")).toBe(0);
   });
 });

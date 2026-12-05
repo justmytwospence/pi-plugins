@@ -114,6 +114,7 @@ describe("contract v2", () => {
       },
       mobileFallback: "[~] Write the tests\n[ ] Ship\n[x] Plan",
       tracker: { count: "1/3", status: "idle", step: "writing tests" },
+      order: 40,
     });
     // The retired badge is only ever cleared, so a session that published it loses it.
     expect(contributions.filter((c) => c.id === "todo-badge").every((c) => c.value === null)).toBe(true);
