@@ -1,6 +1,6 @@
 # Pi Plugins
 
-A modular suite of 38 extensions for [Pi](https://pi.dev): background work, subagents, planning, review, context awareness and terminal ergonomics. Every component can be enabled on its own; one Git ref versions the whole suite. It is not a fork of Pi.
+A modular suite of 39 extensions for [Pi](https://pi.dev): background work, subagents, planning, review, context awareness and terminal ergonomics. Every component can be enabled on its own; one Git ref versions the whole suite. It is not a fork of Pi.
 
 **[Documentation](https://pi-plugins.vercel.app)** · **[Keymap & focus](https://pi-plugins.vercel.app/guides/keyboard/)** · **[Requirements, cost & privacy](https://pi-plugins.vercel.app/guides/requirements/)** · **[Development & testing](https://pi-plugins.vercel.app/development/)**
 
@@ -60,6 +60,7 @@ All 35 references include activation, controls, defaults, requirements, costs an
 | [pi-select-nav](https://pi-plugins.vercel.app/plugins/pi-select-nav/) | Navigate pickers and task panels without hijacking text fields. |
 | [pi-cc-render](https://pi-plugins.vercel.app/plugins/pi-cc-render/) | Use compact tool cards, rich diffs and thinking summaries. |
 | [pi-markdown-extras](https://pi-plugins.vercel.app/plugins/pi-markdown-extras/) | Render diagrams, admonitions and tidier links. |
+| [pi-mermaid](https://pi-plugins.vercel.app/plugins/pi-mermaid/) | Show real, zoomable Mermaid diagrams in chat. |
 | [pi-prose-width](https://pi-plugins.vercel.app/plugins/pi-prose-width/) | Narrow paragraphs while keeping code and tables wide. |
 | [pi-sticky-last-prompt](https://pi-plugins.vercel.app/plugins/pi-sticky-last-prompt/) | Keep the scrolled-past prompt visible and jump back on click. |
 | [pi-clear-screen](https://pi-plugins.vercel.app/plugins/pi-clear-screen/) | Clear the fullscreen view without deleting context. |

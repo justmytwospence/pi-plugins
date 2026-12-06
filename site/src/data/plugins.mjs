@@ -40,6 +40,7 @@ export const groups = [
     { name: "pi-select-nav", label: "Picker navigation", description: "Consistent list movement that leaves text entry alone." },
     { name: "pi-cc-render", label: "Claude Code rendering", description: "Tool cards, grouped calls, rich diffs and compact thinking." },
     { name: "pi-markdown-extras", label: "Markdown extras", description: "Box-drawing diagrams, labeled admonitions and tidier links." },
+    { name: "pi-mermaid", label: "Mermaid", description: "Real Mermaid diagrams in chat; zoom, pan and follow links on Kitty-graphics terminals." },
     { name: "pi-prose-width", label: "Prose width", description: "Readable paragraphs without narrowing code blocks and tables." },
     { name: "pi-sticky-last-prompt", label: "Sticky prompt", description: "Keep the prompt you scrolled past in view, one click from the jump back." },
     { name: "pi-clear-screen", label: "Clear screen", description: "Move the fullscreen transcript out of view, not out of context." },

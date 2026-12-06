@@ -27,6 +27,7 @@ The configured SDK test target is **Pi 1.2.0**, covering loader selection, local
 | Clipboard picker | Pi’s clipboard support in your terminal environment. Optional System 1 classifier ranking. |
 | CC render | `@shikijs/cli` is an optional dependency of the component but a regular dependency of the root suite; it supplies diff syntax highlighting; hover, click and wheel need fullscreen mode and SGR mouse reporting. Patches private Pi rendering members. |
 | Markdown extras | `grok-mermaid` (a suite dependency) for diagrams; without it diagram fences pass through unchanged. |
+| Mermaid | `@mermanjs/node-wasm` and `@resvg/resvg-wasm` (suite dependencies) and a system sans font (or `PI_MERMAID_FONT`); live zoom needs Kitty graphics. |
 | Terminal refinements | Relevant TUI hooks and terminal behavior; clear-screen needs fullscreen mode, scrollbar-width only acts inside Herdr. |
 
 The documentation does **not** assert a Windows compatibility matrix for the whole collection. Several components use POSIX shell/process behavior. Check each component’s implementation before adopting it in a different environment.

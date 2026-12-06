@@ -26,6 +26,7 @@ Four previously used third-party packages remain external. They are optional, no
 | --- | --- |
 | Tool cards, grouping, rich diffs, compact thinking, turn summary, startup header, mouse support, `/ccstyle`, `cc-dark`/`cc-light` themes | [pi-cc-render](/plugins/pi-cc-render/) |
 | Mermaid dialects, admonitions, circled numbers, multi-line link cleanup | [pi-markdown-extras](/plugins/pi-markdown-extras/) |
+| Real, zoomable Mermaid diagrams | [pi-mermaid](/plugins/pi-mermaid/) |
 | `/context` | [pi-context](/plugins/pi-context/) |
 | Working message statistics and MCP status | [pi-status-footer](/plugins/pi-status-footer/) |
 | Subagent `@` references | `@subagent:` mentions and `@run:` references in [pi-subagents](/plugins/pi-subagents/) |
