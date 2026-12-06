@@ -318,12 +318,11 @@ describe("contract v2", () => {
         items: [
           { label: "Workflow", value: "work" },
           { label: "Approvals", value: "auto" },
-          { label: "When a call needs approval", value: "ask me" },
-          { label: "Gate this session", value: "3 auto · 0 pushed back · 1 asked" },
+          { label: "Gate", value: "3 auto · 0 pushed back · 1 asked" },
         ],
       },
       mobileFallback:
-        "Workflow: work\nApprovals: auto\nWhen a call needs approval: ask me\nGate this session: 3 auto · 0 pushed back · 1 asked",
+        "Workflow: work\nApprovals: auto\nGate: 3 auto · 0 pushed back · 1 asked",
       tracker: { count: "work · auto" },
       order: -10,
     });
@@ -331,7 +330,7 @@ describe("contract v2", () => {
     adapter.onStatus("workflow-mode", workflowStatus("plan", undefined), ctx);
     adapter.onStatus("permission-mode", modeStatus("bypassPermissions", undefined), ctx);
     adapter.onStatus("permission-prompting", "permission prompts: off", ctx);
-    expect(contributions.get("mode")?.tracker).toEqual({ count: "plan · yolo", status: "attention", step: "prompts off" });
+    expect(contributions.get("mode")?.tracker).toEqual({ count: "plan · yolo", status: "attention" });
     expect(contributions.has("mode-badge")).toBe(false);
     for (const key of ["workflow-mode", "permission-mode", "permission-prompting", "tool-gate"]) adapter.onStatus(key, undefined, ctx);
     expect(contributions.size).toBe(0);
@@ -355,6 +354,7 @@ describe("contract v2", () => {
       t: "section",
       children: [
         { t: "actions", label: "Workflow", layout: "segmented" },
+        { t: "text", tone: "muted", text: expect.stringContaining("Edits files") },
         { t: "actions", label: "Approvals", layout: "segmented" },
         { t: "text", tone: "muted", text: expect.stringContaining("unchecked") },
       ],
@@ -365,23 +365,15 @@ describe("contract v2", () => {
     expect(commands).toEqual(["/mode plan", "/approvals auto"]);
   });
 
-  it("adds a permission prompts control when the prompting status is known", () => {
-    const commands: string[] = [];
+  it("leaves permission prompting out of the Mode panel, as the terminal does", () => {
     const { ctx, contributions } = makeCtx(["adapter.trackers.v1", "ui.nodes.v2", "adapter.commands.v1"]);
-    const interactiveCtx = { ...ctx, runCommand: (cmd: string) => commands.push(cmd) };
+    const interactiveCtx = { ...ctx, runCommand: () => {} };
     adapter.onStatus("workflow-mode", workflowStatus("work", undefined), interactiveCtx);
-    adapter.onStatus("permission-prompting", "permission prompts: on", interactiveCtx);
-    const group = (contributions.get("mode") as any).node.children.find((c: any) => c.label === "When a call needs approval");
-    expect(group).toMatchObject({
-      t: "actions",
-      layout: "segmented",
-      actions: [
-        { id: "prompts:on", label: "Ask me", active: true },
-        { id: "prompts:off", label: "Refuse", active: false },
-      ],
-    });
-    adapter.onAction("prompts:off", undefined, interactiveCtx);
-    expect(commands).toEqual(["/gate prompts off"]);
+    adapter.onStatus("permission-mode", modeStatus("auto", undefined), interactiveCtx);
+    adapter.onStatus("permission-prompting", "permission prompts: off", interactiveCtx);
+    const mode = contributions.get("mode") as any;
+    expect(JSON.stringify(mode.node)).not.toMatch(/prompts/i);
+    expect(mode.tracker.step).toBeUndefined();
   });
 });
 
@@ -422,7 +414,12 @@ describe("plugin state and shortcuts (plugin.state.v1, adapter.ui.v4)", () => {
     adapter.onPluginState("tool-gate", state({ approval: { mode: "bypassPermissions", cycle: ["auto", "yolo"] } }), ctx);
     const mode = contributions.get("mode") as any;
     expect(mode.tracker).toMatchObject({ count: "work · yolo", status: "attention" });
-    expect(JSON.stringify(mode.node)).toContain("3 auto · 1 pushed back · 2 asked");
+    // Under yolo nothing is judged, so the tally stays out of the panel.
+    expect(JSON.stringify(mode.node)).not.toContain("pushed back");
+    adapter.onPluginState("tool-gate", state({}), ctx);
+    expect(JSON.stringify((contributions.get("mode") as any).node)).toContain(
+      "3 ran on their own · 1 pushed back · 2 asked you",
+    );
     adapter.onPluginState("tool-gate", undefined, ctx);
     expect((contributions.get("mode") as any).tracker.count).toBe("plan");
     expect(contributions.has("cycle-workflow")).toBe(false);
