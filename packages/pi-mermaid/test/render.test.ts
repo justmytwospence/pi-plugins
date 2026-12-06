@@ -1,5 +1,5 @@
 import { getPngDimensions } from "@earendil-works/pi-tui";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import type { DiagramPalette } from "../src/palette.ts";
 import { disposeEngine, encodePng, MAX_PREVIEW_SIDE, previewPng, renderDiagram } from "../src/render.ts";
 
@@ -58,5 +58,17 @@ describe("encodePng", () => {
   it("round-trips its size", () => {
     const png = encodePng(new Uint8Array(2 * 3 * 4).fill(255), 2, 3);
     expect(getPngDimensions(png.toString("base64"))).toMatchObject({ widthPx: 2, heightPx: 3 });
+  });
+});
+
+describe("resvg setup", () => {
+  it("survives a reload that loads this module again", async () => {
+    const palette2: DiagramPalette = { appearance: "dark", canvas: "#0d1117", ink: "#e6edf3", accent: "#4493f8", surface: "#151b23" };
+    const d = await renderDiagram("flowchart LR\nA-->B", palette2);
+    await previewPng(d, palette2.canvas);
+    vi.resetModules();
+    const fresh = await import("../src/render.ts");
+    const p = await fresh.previewPng(d, palette2.canvas);
+    expect(p.width).toBeGreaterThan(0);
   });
 });

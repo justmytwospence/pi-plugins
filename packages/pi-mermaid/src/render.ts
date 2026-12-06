@@ -151,7 +151,12 @@ function getResvg(): Promise<ResvgModule> {
   resvg ??= (async () => {
     const mod = await import("@resvg/resvg-wasm");
     const wasm = createRequire(import.meta.url).resolve("@resvg/resvg-wasm/index_bg.wasm");
-    await mod.initWasm(fs.readFileSync(wasm));
+    try {
+      await mod.initWasm(fs.readFileSync(wasm));
+    } catch (error) {
+      // After /reload this module is fresh but Node keeps resvg's WASM module, which is already set up.
+      if (!/already initialized/iu.test(error instanceof Error ? error.message : String(error))) throw error;
+    }
     return mod;
   })();
   resvg.catch(() => {
