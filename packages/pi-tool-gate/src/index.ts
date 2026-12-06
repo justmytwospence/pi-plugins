@@ -207,7 +207,7 @@ export const DEFAULT_CONFIG: GateConfig = {
     "codemode", "tool_search", "todo", "ask_user_question", "plan_mode_question", "plan_mode_complete",
     "enter_plan_mode", "exit_plan_mode",
     "web_search", "fetch_content", "get_search_content", "code_search", "radius_web_search", "web_enable",
-    "bg_status", "bg_logs", "bg_result", "bg_wait", "bg_kill", "subagents_enable",
+    "bg_status", "bg_logs", "bg_result", "bg_wait", "bg_kill", "subagents_enable", "show_mermaid",
   ],
   readOnlyCommands: [],
   pushBack: true,
