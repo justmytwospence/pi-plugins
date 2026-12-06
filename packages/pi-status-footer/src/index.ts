@@ -19,7 +19,7 @@ import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai/compat";
 import { clampThinkingLevel, type Model } from "@earendil-works/pi-ai";
 import { hyperlink, sliceByColumn, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
-import { builtinMcpOwnsCommand, connectedMcpServers, countMcp, McpConfigReader, MCP_STATUS_KEY, type McpCount } from "./mcp.ts";
+import { builtinMcpOwnsCommand, connectedMcpServers, countMcp, McpConfigReader, registeredMcpNames, MCP_STATUS_KEY, type McpCount } from "./mcp.ts";
 import { SHOW_TIMER_AFTER_MS, WORKING_REFRESH_MS, WORKING_STATS_CHANNEL, workingMessage, WorkingStats, workingStatsService, type WorkingStatsRequest } from "./working.ts";
 import { WORKING_MESSAGE_EVENT, type WorkingMessageClaim } from "./working-message.ts";
 import { SESSION_CHROME_CHANNEL, type SessionChromeOverrides, type SessionChromeRequest } from "./session-chrome.ts";
@@ -1714,7 +1714,7 @@ export default function statusFooter(pi: ExtensionAPI): void {
       if (builtinMcpOwnsCommand(pi.getCommands())) {
         const connected = connectedMcpServers(pi.getAllTools());
         const configured = await mcpConfig.configured({ agentDir: getAgentDir(), cwd: context.cwd, projectTrusted: context.isProjectTrusted() });
-        next = countMcp(connected, configured);
+        next = countMcp(connected, [...configured, ...(typeof pi.getMcpServers === "function" ? registeredMcpNames(pi.getMcpServers()) : [])]);
       }
       if (!active || epoch !== generation) return;
       if (next?.connected !== mcp?.connected || next?.total !== mcp?.total) { mcp = next; requestRender?.(); }

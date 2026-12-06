@@ -1898,6 +1898,8 @@ test("MCP counting: namespaces, hidden tools, built-in source precedence, name n
   assert.deepEqual(mod.countMcp(["stray"], []), { connected: 1, total: 1 }, "a connected server missing from mcp.json still counts");
   assert.equal(mod.countMcp([], []), undefined);
   assert.equal(mod.formatMcpChip(mod.countMcp(["a"], ["a", "b"])), "MCP 1/2");
+  assert.deepEqual(mod.registeredMcpNames([{ name: "a", config: {} }, { name: "b", config: { enabled: false } }]), ["a"], "extension-registered servers count unless disabled");
+  assert.deepEqual(mod.countMcp([], ["docs", "a"]), { connected: 0, total: 2 });
   assert.equal(mod.formatMcpChip(undefined), undefined);
   assert.equal(mod.builtinMcpOwnsCommand([{ name: "mcp", sourceInfo: builtin }, { name: "status", sourceInfo: foreign }]), true);
   assert.equal(mod.builtinMcpOwnsCommand([{ name: "mcp", sourceInfo: builtin }, { name: "mcp", sourceInfo: foreign }]), false, "a takeover of /mcp yields");

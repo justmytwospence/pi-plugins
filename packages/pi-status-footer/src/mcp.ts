@@ -59,6 +59,11 @@ export function countMcp(connected: readonly string[], configured: readonly stri
   return total === 0 ? undefined : { connected: connectedNames.size, total };
 }
 
+/** Enabled servers that extensions registered (`pi.registerMcpServer`), which no mcp.json lists. */
+export function registeredMcpNames(servers: readonly { name: string; config: unknown }[]): string[] {
+  return servers.filter((s) => !(s.config && typeof s.config === "object" && (s.config as { enabled?: unknown }).enabled === false)).map((s) => s.name);
+}
+
 /** `MCP 2/3` as text (no glyph). */
 export function formatMcpChip(count: McpCount | undefined): string | undefined {
   return count ? `MCP ${count.connected}/${count.total}` : undefined;
