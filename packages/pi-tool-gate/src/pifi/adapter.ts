@@ -350,8 +350,11 @@ export function renderModes(ctx: AdapterContext): void {
     ...(m.approvals ? [{ label: "Approvals", value: m.approvals }] : []),
     ...(m.gate ? [{ label: GATE_LABEL, value: m.gate }] : []),
   ];
+  const counted = plugin?.gate ? plugin.gate.auto + plugin.gate.pushedBack + plugin.gate.held : 0;
   const tally = plugin?.gate
-    ? `This session: ${plugin.gate.auto} ran on their own · ${plugin.gate.pushedBack} pushed back · ${plugin.gate.held} asked you`
+    ? counted === 0
+      ? undefined
+      : `This session: ${plugin.gate.auto} ran on their own · ${plugin.gate.pushedBack} pushed back · ${plugin.gate.held} asked you`
     : m.gate
       ? `This session: ${m.gate}`
       : undefined;
