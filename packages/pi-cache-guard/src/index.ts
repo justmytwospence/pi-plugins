@@ -632,7 +632,8 @@ export default function cacheGuard(
     if (!warningOn()) return { action: "continue" };
     const v = current(context);
     // A probable miss (an estimated lifetime) is often still warm: never hold a prompt on a guess.
-    if (!v?.cold || v.cold.kind === "idle") return { action: "continue" };
+    // A model switch was chosen on purpose and no answer brings a cache back for the new model.
+    if (!v?.cold || v.cold.kind === "idle" || v.cold.kind === "model") return { action: "continue" };
     // The warning is framed in tokens: prices (undefined here) would switch core to warn.minCost.
     if (!worthAsking(v.last.tokens, settings)) return { action: "continue" };
     // Other extensions' model offers, gathered while Jev is looked up (OFFER_TIMEOUT_MS at most).

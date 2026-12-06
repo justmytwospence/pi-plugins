@@ -381,12 +381,11 @@ describe("extension", () => {
     expect(h.ui.confirms).toEqual([]);
   });
 
-  test("asks before a model switch drops a large cache", async () => {
+  test("does not ask after a model switch: the new model has no cache to save", async () => {
     const h = harness([assistant(NOW - 10_000, 600_000)], sonnet);
     await h.emit("session_start", {});
-    h.ui.answer = undefined; // escape
-    expect(await h.emit("input", input("continue"))).toEqual({ action: "handled" });
-    expect(h.ui.confirms[0]).toContain("claude-sonnet-5-5 has no cache of this conversation");
+    expect(await h.emit("input", input("continue"))).toEqual({ action: "continue" });
+    expect(h.ui.confirms).toEqual([]);
   });
 
   test("the streaming message's start keeps the clock current", async () => {
