@@ -89,8 +89,9 @@ try {
     mkdirSync(dir, { recursive: true });
     process.chdir(dir);
     writeFileSync(resolve(temp, 'pi-plan-mode.json'), JSON.stringify({ thinkingLevel: 'inherit', ...test.plan }));
-    mkdirSync(resolve(dir, '.pi'), { recursive: true });
-    writeFileSync(resolve(dir, '.pi/tool-gate.json'), JSON.stringify(test.gate));
+    // Project policy lives in the agent directory (here also the temp home), keyed by the checkout.
+    mkdirSync(resolve(temp, 'projects/home', `case-${index}`), { recursive: true });
+    writeFileSync(resolve(temp, 'projects/home', `case-${index}`, 'tool-gate.json'), JSON.stringify(test.gate));
     const statuses = new Map();
     const notifications = [];
     const events = [];

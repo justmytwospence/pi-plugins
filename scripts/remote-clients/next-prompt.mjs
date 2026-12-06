@@ -22,8 +22,14 @@ const flush = async () => { await Promise.resolve(); await Promise.resolve(); };
 export async function nextPromptScreens({ theme, getEditorTheme, kb, sidebarScreen, idleFooter, height }) {
   const screens = [];
   const cwd = mkdtempSync(path.join(tmpdir(), 'pi-client-next-prompt-'));
-  mkdirSync(path.join(cwd, '.pi'));
-  writeFileSync(path.join(cwd, '.pi/next-prompt.json'), JSON.stringify({
+  // Project settings live in the user's agent directory, keyed by the checkout (project-config.ts).
+  const agent = mkdtempSync(path.join(tmpdir(), 'pi-client-next-prompt-agent-'));
+  const previousAgent = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = agent;
+  const { projectConfigFile } = await jiti.import('../../packages/pi-next-prompt/src/project-config.ts');
+  const settings = projectConfigFile(cwd, 'next-prompt.json');
+  mkdirSync(path.dirname(settings), { recursive: true });
+  writeFileSync(settings, JSON.stringify({
     enabled: true, acceptKeys: ['tab', 'right'], maxChars: 0, jev: { enabled: false },
   }));
   try {
@@ -147,7 +153,9 @@ export async function nextPromptScreens({ theme, getEditorTheme, kb, sidebarScre
       }
     }
   } finally {
+    if (previousAgent === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = previousAgent;
     rmSync(cwd, { recursive: true, force: true });
+    rmSync(agent, { recursive: true, force: true });
   }
   return screens;
 }
