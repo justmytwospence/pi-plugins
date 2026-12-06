@@ -1,6 +1,6 @@
 {
   "name": "@justmytwospence/pi-select-nav",
-  "version": "0.1.135",
+  "version": "0.1.136",
   "description": "ctrl+j/ctrl+k and j/k navigation in every pi picker, built-in or from any plugin.",
   "type": "module",
   "license": "MIT",
