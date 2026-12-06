@@ -26,6 +26,7 @@ export default defineConfig({
           { label: "Choosing subagent models", slug: "guides/subagent-models" },
           { label: "Keymap & focus", slug: "guides/keyboard" },
           { label: "Standalone & compatibility", slug: "guides/standalone" },
+          { label: "Project settings", slug: "guides/project-config" },
           { label: "External packages", slug: "guides/external" },
           { label: "Remote clients", slug: "guides/clients" },
           { label: "Troubleshooting & conflicts", slug: "guides/troubleshooting" },
