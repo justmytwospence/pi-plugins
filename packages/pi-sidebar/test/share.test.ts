@@ -89,6 +89,19 @@ describe("share configuration", () => {
     expect(shareConfig({ PI_SIDEBAR_BLUESKY_HANDLE: "me.bsky.social" })).toEqual({});
   });
 
+  it("reads the Bluesky app password from a file", () => {
+    const files: Record<string, string> = { "/home/u/.config/pi-sidebar/bluesky-app-password": "from-default\n", "/secrets/bsky": "from-named\n" };
+    const read = (file: string) => {
+      if (file in files) return files[file]!;
+      throw new Error("ENOENT");
+    };
+    const handle = { HOME: "/home/u", PI_SIDEBAR_BLUESKY_HANDLE: "me.bsky.social" };
+    expect(shareConfig(handle, read).bluesky?.password).toBe("from-default");
+    expect(shareConfig({ ...handle, PI_SIDEBAR_BLUESKY_APP_PASSWORD_FILE: "/secrets/bsky" }, read).bluesky?.password).toBe("from-named");
+    expect(shareConfig({ ...handle, PI_SIDEBAR_BLUESKY_APP_PASSWORD: "env-wins" }, read).bluesky?.password).toBe("env-wins");
+    expect(shareConfig({ ...handle, PI_SIDEBAR_BLUESKY_APP_PASSWORD_FILE: "/missing" }, read)).toEqual({});
+  });
+
   it("reads Bluesky and drafts, a command winning over a directory", () => {
     const config = shareConfig({
       HOME: "/home/u",

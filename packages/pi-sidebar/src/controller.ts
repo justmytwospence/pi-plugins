@@ -868,7 +868,7 @@ export class SidebarController {
     const note = this.headsUp.lastShare;
     const ctx = this.main.ctx;
     const bluesky = this.headsUp.share.bluesky;
-    if (!bluesky) return this.panel?.notice({ kind: "warning", text: "Bluesky is not configured: set PI_SIDEBAR_BLUESKY_HANDLE and PI_SIDEBAR_BLUESKY_APP_PASSWORD." });
+    if (!bluesky) return this.panel?.notice({ kind: "warning", text: "Bluesky is not configured: set PI_SIDEBAR_BLUESKY_HANDLE and put the app password in ~/.config/pi-sidebar/bluesky-app-password." });
     const sub = arg.trim();
     if (sub === "edit") {
       if (!note?.post) return this.panel?.notice({ kind: "info", text: "No share note with a drafted post yet." });

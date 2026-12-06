@@ -6,6 +6,12 @@ import { readFileSync } from "node:fs";
 export const SHARE_ENV = "PI_SIDEBAR_SHARE";
 export const BLUESKY_HANDLE_ENV = "PI_SIDEBAR_BLUESKY_HANDLE";
 export const BLUESKY_PASSWORD_ENV = "PI_SIDEBAR_BLUESKY_APP_PASSWORD";
+/**
+ * A file holding the app password, so it need not sit in every process's environment (where any
+ * `env` an agent runs prints it). Default: BLUESKY_PASSWORD_FILE_DEFAULT under the home directory.
+ */
+export const BLUESKY_PASSWORD_FILE_ENV = "PI_SIDEBAR_BLUESKY_APP_PASSWORD_FILE";
+export const BLUESKY_PASSWORD_FILE_DEFAULT = "~/.config/pi-sidebar/bluesky-app-password";
 /** The account's PDS. By default it is resolved from the handle (works for bsky.social and self-hosted). */
 export const BLUESKY_SERVICE_ENV = "PI_SIDEBAR_BLUESKY_SERVICE";
 /** The web app post links point at (default https://bsky.app); `none` reports the at:// URI. */
@@ -100,12 +106,25 @@ function parseExamplesArgs(raw: string | undefined): { value?: Record<string, un
   return { problem: `${SHARE_EXAMPLES_ARGS_ENV}: not a JSON object` };
 }
 
+/** The app password: from its variable, else from its file (named, or the default one). */
+function blueskyPassword(env: NodeJS.ProcessEnv, readFile: ReadFile): string | undefined {
+  const direct = env[BLUESKY_PASSWORD_ENV]?.trim();
+  if (direct) return direct;
+  const named = env[BLUESKY_PASSWORD_FILE_ENV]?.trim();
+  if (!named && !env.HOME) return undefined;
+  try {
+    return readFile(expandHome(named || BLUESKY_PASSWORD_FILE_DEFAULT, env.HOME)).trim() || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function shareConfig(env: NodeJS.ProcessEnv = process.env, readFile: ReadFile = readUtf8): ShareConfig {
   const off = env[SHARE_ENV]?.trim().toLowerCase();
   if (off === "0" || off === "off" || off === "false" || off === "no") return {};
   const config: ShareConfig = {};
   const handle = env[BLUESKY_HANDLE_ENV]?.trim().replace(/^@/, "");
-  const password = env[BLUESKY_PASSWORD_ENV]?.trim();
+  const password = handle ? blueskyPassword(env, readFile) : undefined;
   if (handle && password) {
     const url = (value: string | undefined) => value?.trim().replace(/\/+$/, "") || undefined;
     const service = url(env[BLUESKY_SERVICE_ENV]);
@@ -143,7 +162,7 @@ export function shareSummary(config: ShareConfig): string {
     ...(config.guideProblems ?? []).map((problem) => `Guide problem: ${problem}.`),
   ].join(" ");
   const withGuides = (line: string) => (guideLine ? `${line} ${guideLine}` : line);
-  if (!shareEnabled(config)) return withGuides(`Share notes are off: set ${BLUESKY_HANDLE_ENV} and ${BLUESKY_PASSWORD_ENV}, or ${DRAFTS_DIR_ENV} or ${DRAFTS_COMMAND_ENV}, to turn them on.`);
+  if (!shareEnabled(config)) return withGuides(`Share notes are off: set ${BLUESKY_HANDLE_ENV} and the app password (${BLUESKY_PASSWORD_FILE_DEFAULT}), or ${DRAFTS_DIR_ENV} or ${DRAFTS_COMMAND_ENV}, to turn them on.`);
   const where = [
     ...(config.bluesky ? [`Bluesky as @${config.bluesky.handle}${config.bluesky.service ? ` on ${config.bluesky.service}` : ""}`] : []),
     ...(config.drafts?.command ? ["blog drafts through your drafts command"] : config.drafts?.dir ? [`blog drafts in ${config.drafts.dir}`] : []),
