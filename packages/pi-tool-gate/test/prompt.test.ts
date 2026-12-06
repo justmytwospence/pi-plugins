@@ -193,7 +193,7 @@ describe("the approval dialog's rule rows", () => {
 
   test.each([46, 120])("managed globals keep project saves and session choices readable at %s columns", async (width) => {
     const options = OPTIONS.filter((row) => row !== "Allow rule everywhere");
-    const d = open(approval({ options, grant: ["Rule: Bash(git push:*)", "Project saves: ~/repo/.pi/tool-gate.json (shared)"] }), width);
+    const d = open(approval({ options, grant: ["Rule: Bash(git push:*)", "Project saves: ~/.pi/agent/projects/home/repo/tool-gate.json"] }), width);
     await Promise.resolve();
     const text = d.screen();
     expect(text).not.toContain("Allow rule everywhere");

@@ -12,7 +12,6 @@ const RIGHT = "\x1b[C";
 beforeEach(() => {
   // No config files: defaults only.
   const root = mkdtempSync("/tmp/next-prompt-");
-  process.env.XDG_CONFIG_HOME = path.join(root, "xdg");
   process.env.PI_CODING_AGENT_DIR = path.join(root, "pi");
 });
 

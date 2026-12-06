@@ -6,6 +6,7 @@ import { BUILTIN_AGENTS, GENERAL, WORKER } from "../src/agents.ts";
 import subagents, { DEFAULT_CONFIG, ROLE_MODEL, ROLE_MODEL_READY, type RoleModelRequest, roleModel } from "../src/index.ts";
 import { harness } from "./harness.ts";
 import { fakeUI } from "./ui-helpers.ts";
+import { projectConfigDir } from "../src/project-config.ts";
 
 const dirs: string[] = [];
 const cleanups: Array<() => Promise<unknown>> = [];
@@ -316,9 +317,9 @@ test("destination tiers merge user/project overrides while no cwd keeps the live
   const { user, live, a, b, bare } = sandbox();
   const models = ["parent", "user", "live", "a", "b", "changed"].map((id) => ({ provider: "p", id }));
   tierFile(user, "p/user");
-  tierFile(path.join(live, ".pi"), "p/live");
-  tierFile(path.join(a, ".pi"), "p/a");
-  tierFile(path.join(b, ".pi"), "p/b");
+  tierFile(projectConfigDir(live), "p/live");
+  tierFile(projectConfigDir(a), "p/a");
+  tierFile(projectConfigDir(b), "p/b");
   const r = runtime(live, models);
   await r.start();
   const ask = (cwd?: string) => r.ask({ role: GENERAL.name, parent: "p/parent", thinking: "medium", cwd, availableModels: models }).reply;
@@ -327,8 +328,8 @@ test("destination tiers merge user/project overrides while no cwd keeps the live
   expect(ask(a)).toEqual(expected("a"));
   expect(ask(path.relative(live, b))).toEqual(expected("b"));
   expect(ask(bare)).toEqual(expected("user"));
-  tierFile(path.join(live, ".pi"), "p/changed");
-  tierFile(path.join(a, ".pi"), "p/changed");
+  tierFile(projectConfigDir(live), "p/changed");
+  tierFile(projectConfigDir(a), "p/changed");
   expect(ask(a)).toEqual(expected("changed"));
   expect(ask(b)).toEqual(expected("b"));
   expect(ask(live)).toEqual(expected("changed"));

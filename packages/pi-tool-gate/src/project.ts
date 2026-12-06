@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { lstatSync, realpathSync } from "node:fs";
 import path from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { projectConfigDir } from "./project-config.ts";
 
 export type ProjectContext = { cwd: string; root: string; main: string; isGit: boolean };
 
@@ -209,19 +210,9 @@ export async function resolveProject(cwd: string, exec: ExtensionAPI["exec"]): P
   }
 }
 
-/** Low-to-high precedence JSON project scopes; never inherit the main checkout's shared policy. */
-export function projectFiles(project: ProjectContext): string[] {
-  return [
-    path.join(project.root, ".agents", "tool-gate.json"),
-    path.join(project.root, ".pi", "tool-gate.json"),
-    projectSaveFile(project),
-  ];
-}
-
-export function projectSaveFile(project: ProjectContext, persistence: "local" | "shared" = "local"): string {
-  return persistence === "shared"
-    ? path.join(project.root, ".pi", "tool-gate.json")
-    : path.join(project.main, ".pi", "tool-gate.local.json");
+/** This project's policy file (`tool-gate.json`, or another name in the same directory), keyed by the main checkout. */
+export function projectPolicyFile(project: ProjectContext, name = "tool-gate.json"): string {
+  return path.join(projectConfigDir(project.main), name);
 }
 
 /**

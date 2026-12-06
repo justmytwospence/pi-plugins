@@ -24,7 +24,7 @@ Expanded tasks retain the configurable row budget, status glyphs, dependencies, 
 
 ## Config
 
-User settings: `~/.pi/agent/pi-todo.json` (or `$PI_CODING_AGENT_DIR/pi-todo.json`). Project overrides: `.pi/pi-todo.json` under the working directory.
+User settings: `~/.pi/agent/pi-todo.json` (or `$PI_CODING_AGENT_DIR/pi-todo.json`). Project overrides: this project's `pi-todo.json` under `~/.pi/agent/projects/` ([Project settings](https://pi-plugins.vercel.app/guides/project-config/)).
 
 ```json
 {

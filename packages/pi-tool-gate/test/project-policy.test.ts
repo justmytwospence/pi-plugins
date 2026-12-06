@@ -4,12 +4,12 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import toolGate, { DECLINED } from "../src/index.ts";
+import { projectConfigDir } from "../src/project-config.ts";
 import { fakeJev, harness } from "./harness.ts";
 
 let configDir: string;
 beforeEach(() => {
   configDir = mkdtempSync(path.join(tmpdir(), "pi-tool-gate-project-policy-"));
-  vi.stubEnv("XDG_CONFIG_HOME", path.join(configDir, "xdg"));
   vi.stubEnv("PI_CODING_AGENT_DIR", path.join(configDir, "pi"));
 });
 afterEach(() => {
@@ -62,8 +62,8 @@ test("deployment policy allows previews but asks for production and publishing f
   git(root, "init", "-q");
   const nested = path.join(root, "components");
   mkdirSync(nested);
-  mkdirSync(path.join(root, ".pi"));
-  writeFileSync(path.join(root, ".pi", "tool-gate.json"), JSON.stringify(blogPolicy));
+  mkdirSync(projectConfigDir(root), { recursive: true });
+  writeFileSync(path.join(projectConfigDir(root), "tool-gate.json"), JSON.stringify(blogPolicy));
   const asks = [
     "vercel deploy --prod",
     "vercel --prod deploy",

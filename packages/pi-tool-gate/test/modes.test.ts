@@ -17,6 +17,7 @@ import { SETTINGS_CYCLE_CHANNEL, settingsCycles } from "../src/settings-cycle.ts
 import { declareReadOnlyCalls } from "../src/read-only-call.ts";
 import { fakeJev, harness, userEntry } from "./harness.ts";
 import { PROMPTING_ENTRY, PROMPTING_STATUS_KEY } from "../src/prompting.ts";
+import { projectConfigDir } from "../src/project-config.ts";
 import { inheritedModes, PROMPTING_ENV, subagentEnv } from "../src/subagent-env.ts";
 
 const approvalsQuestion = (state: "on" | "off") => `Approvals · Permission prompts: ${state}\n/gate prompts default restores inherited/config policy.`;
@@ -24,7 +25,6 @@ const approvalsQuestion = (state: "on" | "off") => `Approvals · Permission prom
 let configDir: string;
 beforeEach(() => {
   configDir = realpathSync(mkdtempSync(path.join(tmpdir(), "pi-tool-gate-modes-")));
-  vi.stubEnv("XDG_CONFIG_HOME", path.join(configDir, "xdg"));
   vi.stubEnv("PI_CODING_AGENT_DIR", path.join(configDir, "pi"));
 });
 afterEach(() => {
@@ -46,8 +46,8 @@ const entry = (customType: string, data: Record<string, unknown>) => ({ type: "c
 const defaults = { workflow: "work", approval: "auto" } as const;
 const workflowOf = (ctx: { ui: { status: Map<string, string | undefined> } }) => /^workflow: (\w+)/u.exec(ctx.ui.status.get(WORKFLOW_STATUS_KEY) ?? "")?.[1];
 function configure(config: Record<string, unknown>) {
-  mkdirSync(path.join(configDir, "xdg", "agents"), { recursive: true });
-  writeFileSync(path.join(configDir, "xdg", "agents", "tool-gate.json"), JSON.stringify(config));
+  mkdirSync(path.join(configDir, "pi"), { recursive: true });
+  writeFileSync(path.join(configDir, "pi", "tool-gate.json"), JSON.stringify(config));
 }
 function setup(branch: any[] = [userEntry("Fix the failing test")], answers: any = safe, exec?: (cmd: string, args: string[]) => any) {
   const cwd = path.join(configDir, "app");
@@ -266,8 +266,8 @@ describe("workflow and approval ownership", () => {
 describe("restore snapshots and destination queries", () => {
   test("factory-time query uses destination cwd defaults synchronously without side effects", async () => {
     const cwd = path.join(configDir, "destination");
-    mkdirSync(path.join(cwd, ".pi"), { recursive: true });
-    writeFileSync(path.join(cwd, ".pi", "tool-gate.json"), JSON.stringify({ defaultWorkflow: "chat", defaultApproval: "manual" }));
+    mkdirSync(projectConfigDir(cwd), { recursive: true });
+    writeFileSync(path.join(projectConfigDir(cwd), "tool-gate.json"), JSON.stringify({ defaultWorkflow: "chat", defaultApproval: "manual" }));
     const { h, ctx } = setup();
     const reply = vi.fn();
     const query = (entries: unknown[]) => h.pi.events.emit(WORKFLOW_QUERY, { entries, cwd, reply });

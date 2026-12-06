@@ -4,15 +4,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "vitest";
 import { loadWaterfallConfig, parseWaterfallOrder } from "../src/config.ts";
+import { projectConfigDir } from "../src/project-config.ts";
 
 let root, cwd, agentDir;
 const defaults = ["anthropic", "openai", "google"];
-const configPath = project => join(project ? join(cwd, ".pi") : agentDir, "model-waterfall.json");
+const configPath = project => join(project ? projectConfigDir(cwd, agentDir) : agentDir, "model-waterfall.json");
 const config = (value, project = false) => writeFileSync(configPath(project), JSON.stringify(value));
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "waterfall-config-"));
   cwd = join(root, "project"); agentDir = join(root, "custom-agent");
-  mkdirSync(join(cwd, ".pi"), { recursive: true }); mkdirSync(agentDir);
+  mkdirSync(cwd, { recursive: true }); mkdirSync(agentDir); mkdirSync(projectConfigDir(cwd, agentDir), { recursive: true });
 });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 

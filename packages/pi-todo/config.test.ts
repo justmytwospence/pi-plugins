@@ -11,6 +11,7 @@ import {
 	resolveCollapseKey,
 	validateGuidanceFields,
 } from "./config.js";
+import { projectConfigFile } from "./project-config.js";
 
 const CONFIG_PATH = join(process.env.HOME!, ".pi", "agent", "pi-todo.json");
 
@@ -24,6 +25,7 @@ function writeConfigFile(contents: string): void {
 }
 function removeConfigFile(): void {
 	rmSync(CONFIG_PATH, { force: true });
+	rmSync(projectConfigFile(process.cwd(), "pi-todo.json"), { force: true });
 }
 
 beforeEach(removeConfigFile);
@@ -31,7 +33,7 @@ afterEach(removeConfigFile);
 
 describe("native config and legacy migration", () => {
 	const legacyPath = join(process.env.HOME!, ".config", "rpiv-todo", "config.json");
-	const projectPath = join(process.cwd(), ".pi", "pi-todo.json");
+	const projectPath = projectConfigFile(process.cwd(), "pi-todo.json");
 
 	it("isolates all config I/O from the real home and project", () => {
 		expect(process.env.HOME).toContain("pi-todo-test-home-");

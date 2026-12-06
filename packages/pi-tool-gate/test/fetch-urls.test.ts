@@ -85,7 +85,7 @@ test("a fetch that could carry data goes to the judge despite the allow list", (
 test("an allow rule for the tool still lets such a fetch through", () => {
   const parsed = parseRule("fetch_content");
   if (!parsed.ok) throw new Error(parsed.error);
-  const rule: ScopedRule = { list: "allow", text: parsed.rule.text, raw: "fetch_content", rule: parsed.rule, origin: { scope: "session", shared: false, source: "this session", writable: true } };
+  const rule: ScopedRule = { list: "allow", text: parsed.rule.text, raw: "fetch_content", rule: parsed.rule, origin: { scope: "session", source: "this session", writable: true } };
   const plan = planCall("fetch_content", { url: "https://x.example/?d=1" }, "/tmp", { config: DEFAULT_CONFIG, rules: [rule] });
   expect(plan.kind).toBe("allow");
 });

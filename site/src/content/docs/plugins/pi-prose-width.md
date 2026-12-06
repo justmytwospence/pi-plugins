@@ -9,7 +9,7 @@ plugin: pi-prose-width
 - **Use it for:** Keep paragraphs readable without squeezing code blocks or tables.
 - **Enable:** Select `packages/pi-prose-width/src/index.ts` with [`pi config`](/guides/install/#enable-an-explicit-subset).
 - **Controls:** `/prose-width [columns|off]`; no tool or shortcut.
-- **Settings:** `PROSE_WIDTH`, then `~/.config/agents/prose-width.json`, then 80 columns; 0/off disables. Session commands are not saved.
+- **Settings:** `PROSE_WIDTH`, then `~/.pi/agent/prose-width.json`, then 80 columns; 0/off disables. Session commands are not saved.
 - **Requirements, cost & privacy:** Compatible private Markdown hook; no external program, network or inference calls. Display-only, no file reformatting.
 - **Integrations & limits:** Optional renderers using Pi Markdown inherit it. Wide code can keep enclosing containers wide; restart for a fully unpatched baseline.
 
@@ -35,7 +35,7 @@ There is no explicit operating-system check in the implementation. That absence 
 
 ## Settings and session commands
 
-The configured measure is resolved in this order: a valid `PROSE_WIDTH` environment value, then `width` in `~/.config/agents/prose-width.json`, then 80. There is no project-local settings layer in this implementation, and it does not relocate this file using `XDG_CONFIG_HOME`. A missing, unreadable, or invalid JSON file falls back to the default when no valid environment override exists.
+The configured measure is resolved in this order: a valid `PROSE_WIDTH` environment value, then `width` in `~/.pi/agent/prose-width.json` (`PI_CODING_AGENT_DIR` honored), then 80. There is no project-local settings layer. A missing, unreadable, or invalid JSON file falls back to the default when no valid environment override exists.
 
 A persistent file can contain:
 

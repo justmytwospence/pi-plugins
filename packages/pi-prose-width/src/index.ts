@@ -64,7 +64,7 @@ export function configuredMeasure(env = process.env, home = homedir()): number {
   const fromEnv = parseMeasure(env.PROSE_WIDTH);
   if (fromEnv !== undefined) return fromEnv;
   try {
-    const file = JSON.parse(readFileSync(path.join(home, ".config/agents/prose-width.json"), "utf8"));
+    const file = JSON.parse(readFileSync(path.join(env.PI_CODING_AGENT_DIR || path.join(home, ".pi", "agent"), "prose-width.json"), "utf8"));
     return parseMeasure(file?.width) ?? DEFAULT_MEASURE;
   } catch {
     return DEFAULT_MEASURE;

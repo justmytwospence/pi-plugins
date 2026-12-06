@@ -7,6 +7,7 @@ import subagents, { DEFAULT_CONFIG, promptGuidelines, truncateOutput } from "../
 import { fakeJev, harness } from "./harness.ts";
 import { fakeUI, normalFocus, plain } from "./ui-helpers.ts";
 import { readTranscriptCheckpoint } from "../src/transcript-contract.ts";
+import { projectConfigFile } from "../src/project-config.ts";
 
 beforeAll(() => initTheme("dark"));
 
@@ -130,8 +131,7 @@ test.each([["fast", "luna"], ["balanced", "terra"], ["strong", "sol"], ["premium
   setPiInvocation({ command: process.execPath, args: [path.join(import.meta.dirname, "fixtures", "fake-pi-loop.mjs")] });
   try {
     const cwd = mkdtempSync(path.join(tmpdir(), "subagents-routing-"));
-    mkdirSync(path.join(cwd, ".pi"));
-    writeFileSync(path.join(cwd, ".pi", "pi-subagents.json"), JSON.stringify({
+    writeProjectConfig(cwd, "pi-subagents.json", ({
       tiers: { fast: "anthropic/claude-haiku-5", balanced: "anthropic/claude-fable-5-1", strong: "anthropic/claude-opus-5-5", premium: "anthropic/claude-fable-5-1" },
     }));
     const jev = fakeJev(() => ({
@@ -329,8 +329,7 @@ test("delegation picks the first prompt guideline (economical by default); a pro
   expect(registered).toHaveLength(1);
   expect(registered[0]![0]).toMatch(/^Delegate work that can run in parallel/u);
   const cwd = mkdtempSync(path.join(tmpdir(), "subagents-delegation-"));
-  mkdirSync(path.join(cwd, ".pi"));
-  writeFileSync(path.join(cwd, ".pi", "pi-subagents.json"), JSON.stringify({ delegation: "conservative" }));
+  writeProjectConfig(cwd, "pi-subagents.json", { delegation: "conservative" });
   const ctx = h.ctx({ cwd, ui: fakeUI() });
   await h.emit("session_start", { type: "session_start" }, ctx);
   expect(registered).toHaveLength(2);
@@ -346,8 +345,7 @@ test("automatic picks are not marked in the result row", async () => {
   setPiInvocation({ command: process.execPath, args: [path.join(import.meta.dirname, "fixtures", "fake-pi-loop.mjs")] });
   try {
     const cwd = mkdtempSync(path.join(tmpdir(), "subagents-pressure-"));
-    mkdirSync(path.join(cwd, ".pi"));
-    writeFileSync(path.join(cwd, ".pi", "pi-subagents.json"), JSON.stringify({
+    writeProjectConfig(cwd, "pi-subagents.json", ({
       providerTiers: { p: { fast: "p/small", balanced: "p/mid", strong: "p/big" } },
     }));
     const jev = fakeJev(() => ({
@@ -379,3 +377,10 @@ test("automatic picks are not marked in the result row", async () => {
     setPiInvocation(undefined);
   }
 });
+
+/** Write a plugin setting where the plugin reads it: this project's directory under ~/.pi/agent/projects. */
+function writeProjectConfig(cwd: string, name: string, value: unknown) {
+  const file = projectConfigFile(cwd, name);
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, JSON.stringify(value));
+}

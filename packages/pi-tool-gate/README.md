@@ -119,7 +119,7 @@ When the classifier cannot produce a complete valid verdict (including when disa
 
 ## Permission rules
 
-Rules settle specific calls, in Claude Code's syntax and with its order: `deny` beats `ask` beats `allow`. They live in four scopes that are added together, and you write them in `tool-gate.json`, in the approval dialog (**Allow rule for this session / in this project / everywhere**) or with `/gate rules`.
+Rules settle specific calls, in Claude Code's syntax and with its order: `deny` beats `ask` beats `allow`. They live in three scopes that are added together, and you write them in `tool-gate.json`, in the approval dialog (**Allow rule for this session / in this project / everywhere**) or with `/gate rules`.
 
 | List | A matching call |
 | --- | --- |
@@ -160,7 +160,7 @@ The call is split into its simple commands (at `;`, `&&`, `||`, `|`, `&` and new
 
 - `src/**` is anchored at the project and covers everything below `src` and `src` itself (so `ls src` is a read of it); `**/*.test.ts` crosses directories; `*` and `?` stay within one path part. As in `.gitignore`, a pattern that matches a directory covers everything in it, so `src/*` covers `src/a/b.ts`.
 - A pattern with no slash matches at any depth (`*.env`, `generated`). `./package.json` is anchored at the project.
-- Anchors, as in Claude Code: `//etc/app/**` is an absolute path; `~/notes/**` is under your home; `/notes/**` is relative to the file the rule is written in (your user file's directory, `~/.pi/agent`, or `~/.config/agents`; otherwise, and for session rules, the project root); `./x` and `a/b` are relative to the project root; a bare name matches at any depth.
+- Anchors, as in Claude Code: `//etc/app/**` is an absolute path; `~/notes/**` is under your home; `/notes/**` is relative to the file the rule is written in (your user file's directory, `~/.pi/agent`; otherwise, and for session rules, the project root); `./x` and `a/b` are relative to the project root; a bare name matches at any depth.
 - An `Edit` rule covers every tool that changes a file (`edit` and `write`), in every list, and `Write(path)` is the same rule (a bare `Write` allows only `write`, and denies and asks about both). `Read` rules cover `read`, `grep`, `find` and `ls`, and a `Read` deny rule also stops `edit` and `write` of those files.
 - Rule files written before this syntax (a leading `/` meant an absolute path) have no `"pathSyntax": "claude-code"` marker. While a file has a single-slash path rule and no marker, it keeps the old meaning and `/gate` reports it; the first time the gate saves a rule into it, it rewrites `/x` to `//x` and adds the marker. Convert one yourself by writing absolute paths as `//path` and adding the marker. A rule saved for **everywhere** from a project-relative suggestion is written absolutely (`Edit(//Users/you/app/src/**)`).
 - A path rule applies to Pi's file tools, not to the paths a shell command names; use the [directory policy](#directories) and the always-held credential files for those. An allow rule for `Edit`, `Write` or `Read` also opens the directory policy for that tool: `Edit(~/dotfiles/**)` lets `edit` write there without a folder grant (a [derived path](#directories) stays held).
@@ -172,12 +172,10 @@ All scopes are added together; no scope overrides another's deny or ask.
 | Scope | Stored in | Changed by |
 | --- | --- | --- |
 | session | memory, never saved | the dialog, `/gate rules` |
-| project (local) | `<main>/.pi/tool-gate.local.json` | the dialog, `/gate rules` when configured for local saves |
-| project (shared) | `<active-root>/.agents/tool-gate.json` and `<active-root>/.pi/tool-gate.json`, `permissions` | you; dialog and `/gate rules` write `.pi/tool-gate.json` when configured for shared saves |
+| project | `~/.pi/agent/projects/<main checkout>/tool-gate.json`, `permissions` ([where](#project-settings-live-outside-the-repository)) | the dialog, `/gate rules` |
 | user | `~/.pi/agent/tool-gate.json` (`PI_CODING_AGENT_DIR` honored), `permissions` | the dialog, `/gate rules`, unless globals are managed |
-| user (shared) | `$XDG_CONFIG_HOME/agents/tool-gate.json` (default `~/.config/agents/`), `permissions` | you; read-only for `/gate rules` (it may be managed by another tool) |
 
-The active Git checkout root determines shared files even when launched in a subdirectory; linked worktrees use their own shared files and the main checkout's local file. Nested repositories are separate projects; outside Git the launch directory is used. Unresolvable main-checkout metadata blocks policy-requiring calls rather than guessing. The checkout is resolved at session and turn start (and when rules change), not on every call; a resolution error names the Git lookup that failed and its diagnostic. If a lookup times out or cannot start after the same directory resolved earlier in the session, the gate keeps that earlier checkout and warns; a lookup that answers with an error, or a stall with no earlier resolution, still blocks.
+The main checkout of the Git repository determines the project file, even when launched in a subdirectory or a linked worktree, so every worktree of a repository shares one file. Nested repositories are separate projects; outside Git the launch directory is used. A repository's own `.pi/tool-gate.json`, `.pi/tool-gate.local.json`, `.agents/tool-gate.json` and rules files are not read. Unresolvable main-checkout metadata blocks policy-requiring calls rather than guessing. The checkout is resolved at session and turn start (and when rules change), not on every call; a resolution error names the Git lookup that failed and its diagnostic. If a lookup times out or cannot start after the same directory resolved earlier in the session, the gate keeps that earlier checkout and warns; a lookup that answers with an error, or a stall with no earlier resolution, still blocks.
 
 Worktree discovery prefers modern Git's NUL-delimited porcelain output, retaining support for newline-containing paths and existing separate-Git-directory/submodule layouts. On older Git (including 2.30), only an exact unsupported-`-z` diagnostic (exit 129, not killed) triggers a retry with line-oriented porcelain; timeouts, other errors and malformed NUL output never trigger a retry. The fallback validates the complete, unquoted listing, including record fields and final terminators, and accepts only a verified main checkout whose canonical common directory is exactly `<main>/.git` and whose `.git` is an actual directory, not a symlink. Ordinary spaces and Unicode are supported; ambiguous or control-character paths, malformed or bare records, symlinked `.git`, separate Git directories and submodules are rejected by the legacy fallback. Unsupported layouts block policy-requiring calls rather than guessing or falling back to the launch directory.
 
@@ -193,7 +191,7 @@ The files take a Claude Code-style `permissions` block:
 }
 ```
 
-The permission lists from all files are added together; `directories.read` and `directories.write` are also additive and deduplicated, while other arrays replace. The `agents` files are read by the opencode and Claude Code ports of this plugin too, which ignore keys they do not know, and this package ignores the other keys Claude Code puts in a `permissions` block. Rules are re-read before each call.
+The permission lists from both files are added together; `directories.read` and `directories.write` are also additive and deduplicated, while other arrays replace. This package ignores the other keys Claude Code puts in a `permissions` block. Rules are re-read before each call.
 
 ### The approval dialog
 
@@ -234,7 +232,7 @@ Without Pi's terminal UI the same rows are a plain select, and Edit opens Pi's e
 /gate rules remove allow Bash(git push:*) [--scope session|project|user]
 ```
 
-`--scope` is `session`, `project` (the configured local or shared destination) or `user`; the default is `project`. With managed globals, user edits are refused: edit and deploy their source instead. `/gate grants` is the same command.
+`--scope` is `session`, `project` (the project file) or `user`; the default is `project`. With managed globals, user edits are refused: edit and deploy their source instead. `/gate grants` is the same command.
 
 ### Older saved grants
 
@@ -250,7 +248,7 @@ Different:
 - A single `/` is relative to the settings file (user files) or the project root, standing in for Claude Code's primary working directory.
 - Path rules apply to Pi's file tools, not to the paths in shell commands.
 - A prefix rule also matches through global options and wrappers (`git -C x push`, `time git push`) and sees through `sudo`, `sh -c`, `eval` and substitutions for deny and ask. Allow rules never open the calls the gate always holds, except an exact rule, and never downloaded code.
-- The scopes are session, local and shared project files and user files; managed global writes are a separate setting, not Claude's managed organization scope. Ask rules do not apply in yolo mode (deny rules do).
+- The scopes are session, the project file and the user file; managed global writes are a separate setting, not Claude's managed organization scope. Ask rules do not apply in yolo mode (deny rules do).
 - Modes, the judge and the directory policy are this plugin's own; `permissions.defaultMode` and `additionalDirectories` are not read (`directories` is the folder policy).
 
 ## Directories
@@ -274,7 +272,7 @@ Pi has no directory boundary of its own, so the gate keeps one. Under auto, manu
 }
 ```
 
-Put shared project grants in its `.pi/tool-gate.json` (the legacy `.agents/tool-gate.json` is also read):
+Put a project's grants in its `tool-gate.json` under `~/.pi/agent/projects/` (see [Configuration](#configuration)):
 
 ```json
 { "directories": { "read": ["*"], "write": ["~/Projects/dotfiles"] } }
@@ -306,10 +304,8 @@ Separate `workflow-mode` and `permission-mode` statuses show the axes and their 
 
 These are guidance for the classifier, not [permission rules](#permission-rules). Each top-level bullet (`-`, `*`, `+` or `1.`; indented lines continue it) in these files is a rule, checked on every judged call:
 
-1. `<project>/.agents/tool-gate-rules.md`
-2. `<project>/.pi/tool-gate-rules.md`
-3. `$XDG_CONFIG_HOME/agents/tool-gate-rules.md` (default `~/.config/agents/`)
-4. `~/.pi/agent/tool-gate-rules.md` (`$PI_CODING_AGENT_DIR` honored)
+1. this project's `tool-gate-rules.md` in its [settings directory](#project-settings-live-outside-the-repository)
+2. `~/.pi/agent/tool-gate-rules.md` (`$PI_CODING_AGENT_DIR` honored)
 
 They are read in that order, duplicates dropped, at most 30. Files are re-read when they change.
 
@@ -322,13 +318,14 @@ They are read in that order, duplicates dropped, at most 30. Files are re-read w
 
 `tool-gate.json` is read from these files, each merged on top of the last. Missing files are normal; malformed policy blocks permission-requiring calls, with a narrow diagnostic read of the errored file subject to deny and credential checks:
 
-1. `$XDG_CONFIG_HOME/agents/tool-gate.json` (default `~/.config/agents/`)
-2. `~/.pi/agent/tool-gate.json` (`$PI_CODING_AGENT_DIR` honored)
-3. `<project>/.agents/tool-gate.json`
-4. `<project>/.pi/tool-gate.json`
-5. `<main>/.pi/tool-gate.local.json`
+1. `~/.pi/agent/tool-gate.json` (`$PI_CODING_AGENT_DIR` honored)
+2. this project's `tool-gate.json` in its settings directory (below)
 
-The `agents` locations are shared with the opencode and Claude Code ports of this plugin; keys a port does not know are ignored. The `permissions` lists and `directories.read`/`directories.write` are additive; other arrays replace. Empty directory lists do not revoke inherited grants. Settings are reloaded at session start and before each agent run. The defaults:
+### Project settings live outside the repository
+
+A project's files are in `~/.pi/agent/projects/home/<path of its main checkout under ~>/` (outside your home, `~/.pi/agent/projects/root/<absolute path>/`): `tool-gate.json`, `tool-gate-rules.md`, and the other suite plugins' `<name>.json`. Linked worktrees share their main checkout's directory. Nothing is read from the repository itself, so nothing is committed and nothing needs ignoring. The directory is yours and per machine: it is not synced, and the agent cannot write it unasked (writes to tool-gate's own policy files are held, even under a folder grant on `~`). The suite guide [Project settings](https://pi-plugins.vercel.app/guides/project-config/) has the layout.
+
+The `permissions` lists and `directories.read`/`directories.write` are additive; other arrays replace. Empty directory lists do not revoke inherited grants. Settings are reloaded at session start and before each agent run. The defaults:
 
 ```json
 {
@@ -346,7 +343,7 @@ The `agents` locations are shared with the opencode and Claude Code ports of thi
   "readOnlyCommands": [],
   "pushBack": true,
   "denyInsteadOfPrompting": false,
-  "persistence": { "project": "local", "userWritable": true },
+  "persistence": { "userWritable": true },
   "defaultWorkflow": "work",
   "defaultApproval": "auto",
   "workflowShortcut": "shift+tab",
@@ -368,11 +365,11 @@ The `agents` locations are shared with the opencode and Claude Code ports of thi
 - `modes` is deprecated and no longer controls either cycle. `cycleShortcut` is a legacy fallback when `workflowShortcut` is not a string.
 - `workflowShortcut` and `approvalShortcut`: keys read at startup; `""` disables each. Reload after changing them. A duplicate key registers workflow only and reports the collision.
 - `jev`: the classifier model (`provider`/`model`, looked up among Pi's classifier models) and its timeout; `enabled: false` blocks calls requiring classification.
-- `persistence.project`: `local` (default) saves to the main checkout's `.pi/tool-gate.local.json`; `shared` saves to the active root's `.pi/tool-gate.json`. Saves are not committed automatically. `persistence.userWritable: false` manages global rules: the global save choice is hidden and user-scope edits are refused. Project files cannot change it.
+- `persistence.userWritable: false` manages global rules: the global save choice is hidden and user-scope edits are refused. The project file cannot change it. (An older `persistence.project` is ignored: project saves always go to the project file.)
 - `thresholds`: the bars described above; `readOnly` is the chat workflow's read check (and plan's with `planShell: "read-only"`), `planScope` is the plan workflow's repository check, the rest are the auto approval judge's.
 - `planShell`: `"scoped"` (default) or `"read-only"`; see [plan scope](#plan-scope).
 - `allowTools`: tools that never need a decision. Setting it replaces the whole default list.
-- **Project files may only tighten.** `.agents/tool-gate.json`, `.pi/tool-gate.json` and `.pi/tool-gate.local.json` are honored for permission rules, directory grants (`directories.read`/`write`), `directories.private` and `directories.derived` (added to yours, never replacing them), prompting set to `true`, and approvals or `planShell` set to something stricter. `enabled`, `allowTools`, `readOnlyCommands`, `thresholds`, `jev`, `persistence`, `modes`, a yolo default, `denyInsteadOfPrompting: false`, `planShell: "scoped"`, `directories.enabled: false`, `directories.alwaysWrite` and `directories.exemptCommands` are honored only from your user files (`~/.pi/agent/tool-gate.json`, `~/.config/agents/tool-gate.json`); from a project they are ignored and `/gate` says so.
+- **The project file may only tighten.** It is honored for permission rules, directory grants (`directories.read`/`write`), `directories.private` and `directories.derived` (added to yours, never replacing them), prompting set to `true`, and approvals or `planShell` set to something stricter. `enabled`, `allowTools`, `readOnlyCommands`, `thresholds`, `jev`, `persistence`, `modes`, a yolo default, `denyInsteadOfPrompting: false`, `planShell: "scoped"`, `directories.enabled: false`, `directories.alwaysWrite` and `directories.exemptCommands` are honored only from your user files (`~/.pi/agent/tool-gate.json`); from a project they are ignored and `/gate` says so.
 - `readOnlyCommands`: extra programs treated as read-only in shell commands.
 - `pushBack`: `false` asks you on the first hold instead of blocking it once, unless permission prompting is off.
 - `denyInsteadOfPrompting`: `true` denies calls that need a permission prompt and lets the agent continue. Defaults to `false`; branch overrides and inherited subagent values take precedence.
@@ -403,7 +400,7 @@ The bundled PiFi adapter (`src/pifi/`) reads the gate's structured state, publis
 - Classifier failure blocks calls routed to classification, but bypasses and explicit rules still apply; this is not an OS security boundary.
 - Downloaded code is found by the forms above. Files whose names the command does not give (`gh release download` without `-O`, `-D` or `-p`, `curl -J`), files unpacked from a downloaded archive, downloads by other programs or tools, and a downloaded program run by bare name from `PATH` are not tracked.
 - A script's content is read when the call is judged; a script that changes it while it runs is not seen.
-- Session rules and folder grants are held in memory until the session ends (`/tree` and branch moves keep them); project saves go to the configured local or shared project file. The mode is saved in the session.
+- Session rules and folder grants are held in memory until the session ends (`/tree` and branch moves keep them); project saves go to the project file. The mode is saved in the session.
 - Production string rules can catch identifiable commands and flags (for example blog production deploys, Git pushes and PR merges), but cannot enforce arbitrary scripts or API semantics. Preview commands may remain allowed; yolo bypasses ask rules. Use platform access controls as well.
 - Permission rules match command syntax, not what a program does: `Bash(rm -rf:*)` does not deny `rm -fr x` or `rm -r -f x`, and a rule for a script's name does not follow what the script runs. Path rules cover Pi's file tools, not the paths a shell command names. Treat deny rules as guardrails, not as a sandbox.
 

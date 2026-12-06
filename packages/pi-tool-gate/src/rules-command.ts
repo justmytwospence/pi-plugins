@@ -18,14 +18,12 @@ export interface ScopedDir extends DirGrant {
   /** Omitted for legacy callers; they store project grants in project-grants.json. */
   source?: string;
   writable?: boolean;
-  shared?: boolean;
 }
 
 /** What the command needs from the gate: the rules in force, and ways to change the ones it may. */
 export interface RuleStore {
   /** The project, for titles. */
   project: string;
-  projectPersistence?: "local" | "shared";
   userWritable?: boolean;
   sources?: () => readonly string[];
   diagnostics?: () => readonly string[];
@@ -41,14 +39,14 @@ export const ADD_A_RULE = "Add a rule...";
 const MANAGED_USER_RULES = "User rules are managed. Edit their source and deploy it; this command made no changes.";
 const scopes = (store: RuleStore): Array<{ label: string; scope: Scope }> => [
   { label: "This session", scope: "session" },
-  { label: `This project (${store.projectPersistence ?? "local"})`, scope: "project" },
+  { label: "This project", scope: "project" },
   ...(store.userWritable === false ? [] : [{ label: "Everywhere (your user settings)", scope: "user" as const }]),
 ];
-const SCOPE_ORDER = (o: Origin) => (o.scope === "session" ? 0 : o.scope === "project" ? (o.shared ? 2 : 1) : o.shared ? 4 : 3);
+const SCOPE_ORDER = (o: Origin) => (o.scope === "session" ? 0 : o.scope === "project" ? 1 : 2);
 
 const sourceOf = (o: Origin) => (o.scope === "session" ? "this session" : shown(o.source));
 const dirLabel = (d: ScopedDir) => `${d.access}s in ${shown(d.dir)}`;
-const dirScope = (d: ScopedDir) => d.scope === "session" ? "session" : d.shared ? "project (shared)" : d.source && !d.source.endsWith("project-grants.json") ? "project (local)" : "project (this machine)";
+const dirScope = (d: ScopedDir) => d.scope === "session" ? "session" : !d.source || d.source.endsWith("project-grants.json") ? "project (legacy grants)" : "project";
 const dirSource = (d: ScopedDir) => d.scope === "session" ? "this session" : shown(d.source ?? grantsFile());
 
 /** Rules grouped by list, then by scope and file, then the folders and any rule that could not be read. */
@@ -181,8 +179,7 @@ async function pick(ctx: ExtensionContext, store: RuleStore, entry: Entry) {
     return;
   }
   if (!rule.origin.writable) {
-    const shared = rule.origin.shared && rule.origin.scope === "user" ? ", which the opencode and Claude Code ports read too" : "";
-    ctx.ui.notify(`${rule.text} is in ${sourceOf(rule.origin)}${shared}; /gate rules does not edit that file. Edit it to change the rule.`, "info");
+    ctx.ui.notify(`${rule.text} is in ${sourceOf(rule.origin)}; /gate rules does not edit that file. Edit it to change the rule.`, "info");
     return;
   }
   const choice = await ctx.ui.select(`${rule.list}: ${rule.text}\nScope: ${scopeLabel(rule.origin)} (${sourceOf(rule.origin)})`, ["Remove", "Cancel"]);

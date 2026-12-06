@@ -1,7 +1,9 @@
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
 import nextPrompt from "../src/index.ts";
 import { fakeJev, harness } from "./harness.ts";
+import { projectConfigFile } from "../src/project-config.ts";
 
 afterEach(() => vi.useRealTimers());
 
@@ -121,9 +123,11 @@ async function setup(options: { shell?: boolean; ghost?: boolean; maxChars?: num
   Object.assign(h.pi, { sendUserMessage, executeCommand });
   const diagnostics = nextPrompt(h.pi);
   const cwd = mkdtempSync("/tmp/offer-terminal-");
+  vi.stubEnv("PI_CODING_AGENT_DIR", mkdtempSync("/tmp/offer-terminal-agent-"));
   if (options.maxChars !== undefined) {
-    mkdirSync(`${cwd}/.pi`);
-    writeFileSync(`${cwd}/.pi/next-prompt.json`, JSON.stringify({ maxChars: options.maxChars }));
+    const configFile = projectConfigFile(cwd, "next-prompt.json");
+    mkdirSync(dirname(configFile), { recursive: true });
+    writeFileSync(configFile, JSON.stringify({ maxChars: options.maxChars }));
   }
   const ctx = h.ctx({ cwd, ...options.context });
   if (options.ghost) ctx.ui.editor.render = () => ["\x1b[7m \x1b[0m"];

@@ -1,7 +1,7 @@
 // Permission rules, in Claude Code's syntax: `Bash(git push:*)` (a prefix), `Bash(npm test)` (one
 // exact command), `Edit(src/**)`, `Write(...)`, `Read(...)` (gitignore-style paths), or a bare tool
 // name (`web_fetch`, `mcp__server`). Three lists, `allow`, `ask` and `deny`, merged from every scope
-// (session, this project on this machine, the project's shared files, your user files); `deny`
+// (session, this project, your user file); `deny`
 // beats `ask` beats `allow` wherever each was written.
 //
 // A shell call is taken apart into its simple commands (bash.ts `bashUnits`): the parts of `a && b`,
@@ -16,9 +16,9 @@ import { setTimeout as delay } from "node:timers/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { type BashUnit, bashUnits, expandHome, READS_KEY, splitCommand } from "./bash.ts";
-import { agentDir, isRecord, sharedConfigDir } from "./config.ts";
+import { agentDir, isRecord } from "./config.ts";
 import type { Grant } from "./grants.ts";
-import { type ProjectContext, projectFiles } from "./project.ts";
+import { type ProjectContext, projectPolicyFile } from "./project.ts";
 
 /** The lists in the order they win: a matching deny rule beats ask, ask beats allow. */
 export const LISTS = ["deny", "ask", "allow"] as const;
@@ -29,8 +29,6 @@ export type Scope = "session" | "project" | "user";
 
 export interface Origin {
   scope: Scope;
-  /** Written in a file the other ports read too (`.agents/tool-gate.json`, `~/.config/agents/tool-gate.json`), or the project's own. */
-  shared: boolean;
   /** The file, or `this session`. */
   source: string;
   /** Whether the gate may change it: only the configured project destination and unmanaged user file. */
@@ -701,10 +699,10 @@ export function ruleKey(list: RuleList, text: string): string {
   return `${list}:${text}`;
 }
 
-export const SESSION: Origin = { scope: "session", shared: false, source: "this session", writable: true };
+export const SESSION: Origin = { scope: "session", source: "this session", writable: true };
 
 export function localOrigin(file: string): Origin {
-  return { scope: "project", shared: false, source: file, writable: true };
+  return { scope: "project", source: file, writable: true };
 }
 
 /** Rules and folder grants in this project's machine-local grants, migrating the old keys. */
@@ -772,7 +770,6 @@ export function migratePathSyntax(json: Record<string, unknown>): boolean {
 }
 
 export interface PersistenceOptions {
-  project?: "local" | "shared";
   userWritable?: boolean;
 }
 
@@ -821,21 +818,16 @@ function readRuleFile(file: string, origin: Origin): FileRules {
   return { rules, ignored, errors, legacyFiles: legacy ? [file] : [] };
 }
 
-/** Merged permission lists, user scopes then active shared policy and main-checkout local policy. */
+/** Merged permission lists: your user file, then this project's file in `~/.pi/agent/projects`. */
 export function loadFileRules(project: ProjectContext | string, options: PersistenceOptions = {}): FileRules {
   const context = typeof project === "string" ? { cwd: project, root: project, main: project, isGit: false } : project;
   const rules: ScopedRule[] = [];
   const ignored: IgnoredRule[] = [];
   const errors: PolicyLoadError[] = [];
   const legacyFiles: string[] = [];
-  const local = path.join(context.main, ".pi", "tool-gate.local.json");
-  const destination = options.project === "shared" ? path.join(context.root, ".pi", "tool-gate.json") : local;
   const files: Origin[] = [
-    { scope: "user", shared: true, source: path.join(sharedConfigDir(), "tool-gate.json"), writable: false },
-    { scope: "user", shared: false, source: userRulesFile(), writable: options.userWritable !== false },
-    ...projectFiles(context).map((file): Origin => ({
-      scope: "project", shared: file !== local, source: file, writable: file === destination,
-    })),
+    { scope: "user", source: userRulesFile(), writable: options.userWritable !== false },
+    { scope: "project", source: projectPolicyFile(context), writable: true },
   ];
   // Read afresh: neither same-tick file replacements nor changed persistence options may retain
   // stale policy or origins.
@@ -945,8 +937,8 @@ export async function editUserRules(op: "add" | "remove", list: RuleList, raw: s
 
 export function scopeLabel(o: Origin): string {
   if (o.scope === "session") return "session";
-  if (o.scope === "project") return o.shared ? "project (shared)" : path.basename(o.source) === "project-grants.json" ? "project (this machine)" : "project (local)";
-  return o.shared ? "user (shared)" : "user";
+  if (o.scope === "project") return path.basename(o.source) === "project-grants.json" ? "project (legacy grants)" : "project";
+  return "user";
 }
 
 /** Where a rule came from: the scope, and the file when it has one. */

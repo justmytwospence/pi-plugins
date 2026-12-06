@@ -96,7 +96,7 @@ Outside fullscreen mode (`tuiMode: "regular"`, where the terminal's own scrollba
 
 ## Configuration
 
-`~/.pi/agent/copy.json` (or `$PI_CODING_AGENT_DIR/copy.json`), with `<project>/.pi/copy.json` merged on top. Objects merge key by key; other values replace only when the type matches. Unreadable or invalid files are ignored. Defaults:
+`~/.pi/agent/copy.json` (or `$PI_CODING_AGENT_DIR/copy.json`), with this project's `copy.json` in its settings directory under `~/.pi/agent/projects/` ([Project settings](https://pi-plugins.vercel.app/guides/project-config/)) merged on top. Objects merge key by key; other values replace only when the type matches. Unreadable or invalid files are ignored. Defaults:
 
 ```json
 {
@@ -108,7 +108,7 @@ Outside fullscreen mode (`tuiMode: "regular"`, where the terminal's own scrollba
 }
 ```
 
-Settings are reread each time the picker opens. `shortcut` and `copyModeShortcut` (empty to register none) are read once when the extension loads (the global file, plus `.pi/copy.json` in the directory Pi was started from); a change takes effect after `/reload` or a restart.
+Settings are reread each time the picker opens. `shortcut` and `copyModeShortcut` (empty to register none) are read once when the extension loads (the global file, plus this project's `copy.json`, for the directory Pi was started from); a change takes effect after `/reload` or a restart.
 
 ## Requirements and costs
 

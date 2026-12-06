@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
 import { loadConfig, loadConfigReport, policyErrors, policyFiles } from "../src/policy-config.ts";
-import type { ProjectContext } from "../src/project.ts";
+import { projectPolicyFile, type ProjectContext } from "../src/project.ts";
 import { editDirectoryGrant } from "../src/permissions.ts";
 
 const defaults: Record<string, unknown> = { flag: true, denyInsteadOfPrompting: false, nested: { model: "default", timeoutMs: 1500 }, list: ["a"] };
@@ -13,15 +13,19 @@ afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-/** Fresh temp dirs for the shared user, pi user and project locations, with the env pointed at them. */
+/** Fresh temp dirs for the user and project locations, with the env pointed at them. */
 function setup() {
   const root = mkdtempSync("/tmp/config-");
   dirs.push(root);
-  vi.stubEnv("XDG_CONFIG_HOME", path.join(root, "xdg"));
   vi.stubEnv("PI_CODING_AGENT_DIR", path.join(root, "pi"));
   const cwd = path.join(root, "project");
   mkdirSync(cwd);
   return { cwd, root };
+}
+
+/** This project's central policy file for a checkout directory. */
+function central(cwd: string, name = "tool-gate.json") {
+  return projectPolicyFile({ cwd, root: cwd, main: cwd, isGit: false }, name);
 }
 
 function write(file: string, content: unknown) {
@@ -29,32 +33,32 @@ function write(file: string, content: unknown) {
   writeFileSync(file, typeof content === "string" ? content : JSON.stringify(content));
 }
 
-test("active shared policy and main local policy override users without inheriting main shared policy", () => {
+test("the main checkout's central policy overrides users; a worktree and its subdirectories share it, and repository files are ignored", () => {
   const { cwd: root, root: dir } = setup();
   const main = path.join(dir, "main");
   const project: ProjectContext = { cwd: path.join(root, "components"), root, main, isGit: true };
-  write(path.join(dir, "xdg/agents/tool-gate.json"), { source: "user", nested: { model: "user" } });
-  write(path.join(main, ".agents/tool-gate.json"), { source: "wrong-main", flag: false });
-  write(path.join(main, ".pi/tool-gate.json"), { source: "wrong-main", flag: false });
-  write(path.join(project.cwd, ".pi/tool-gate.json"), { source: "wrong-subdirectory", flag: false });
-  write(path.join(root, ".agents/tool-gate.json"), { source: "agents", nested: { timeoutMs: 10 } });
-  write(path.join(root, ".pi/tool-gate.json"), { source: "active" });
-  expect(loadConfig("tool-gate", defaults, project)).toEqual({ ...defaults, source: "active", nested: { model: "user", timeoutMs: 10 } });
-  write(path.join(main, ".pi/tool-gate.local.json"), { source: "local", nested: { timeoutMs: 20 } });
-  expect(loadConfig("tool-gate", defaults, project)).toEqual({ ...defaults, source: "local", nested: { model: "user", timeoutMs: 20 } });
+  write(path.join(dir, "pi/tool-gate.json"), { source: "user", nested: { model: "user" } });
+  write(path.join(root, ".agents/tool-gate.json"), { source: "repo-agents", flag: false });
+  write(path.join(root, ".pi/tool-gate.json"), { source: "repo-pi", flag: false });
+  write(path.join(root, ".pi/tool-gate.local.json"), { source: "repo-local", flag: false });
+  write(path.join(main, ".pi/tool-gate.json"), { source: "repo-main", flag: false });
+  expect(loadConfig("tool-gate", defaults, project)).toEqual({ ...defaults, source: "user", nested: { model: "user", timeoutMs: 1500 } });
+  write(projectPolicyFile(project), { source: "central", nested: { timeoutMs: 10 } });
+  expect(loadConfig("tool-gate", defaults, project)).toEqual({ ...defaults, source: "central", nested: { model: "user", timeoutMs: 10 } });
+  expect(projectPolicyFile({ ...project, cwd: root })).toBe(projectPolicyFile(project));
 });
 
 test("prompting defaults to false, user true wins over a project false, and a project may set it true", () => {
   const { cwd, root } = setup();
   expect(loadConfig("tool-gate", defaults, cwd)).toEqual(defaults);
-  write(path.join(root, "xdg/agents/tool-gate.json"), { denyInsteadOfPrompting: true, nested: { timeoutMs: 42 } });
+  write(path.join(root, "pi/tool-gate.json"), { denyInsteadOfPrompting: true, nested: { timeoutMs: 42 } });
   expect(loadConfig("tool-gate", defaults, cwd)).toEqual({ ...defaults, denyInsteadOfPrompting: true, nested: { model: "default", timeoutMs: 42 } });
   // A project may not turn prompting back on.
-  write(path.join(cwd, ".pi/tool-gate.json"), { denyInsteadOfPrompting: false });
+  write(central(cwd), { denyInsteadOfPrompting: false });
   expect(loadConfig("tool-gate", defaults, cwd)).toEqual({ ...defaults, denyInsteadOfPrompting: true, nested: { model: "default", timeoutMs: 42 } });
   // It may turn it off (tighten).
-  write(path.join(root, "xdg/agents/tool-gate.json"), { denyInsteadOfPrompting: false });
-  write(path.join(cwd, ".pi/tool-gate.json"), { denyInsteadOfPrompting: true });
+  write(path.join(root, "pi/tool-gate.json"), { denyInsteadOfPrompting: false });
+  write(central(cwd), { denyInsteadOfPrompting: true });
   expect(loadConfig("tool-gate", defaults, cwd)).toEqual({ ...defaults, denyInsteadOfPrompting: true });
 });
 
@@ -64,7 +68,7 @@ test.each(["true", "false", 0, 1, null, [], {}])("wrong-typed prompting %j prese
   write(user, { denyInsteadOfPrompting: invalid });
   expect(loadConfig("tool-gate", defaults, cwd)).toEqual(defaults);
   write(user, { denyInsteadOfPrompting: true });
-  write(path.join(cwd, ".pi/tool-gate.json"), { denyInsteadOfPrompting: invalid, flag: false, list: ["project"] });
+  write(central(cwd), { denyInsteadOfPrompting: invalid, flag: false, list: ["project"] });
   expect(loadConfig("tool-gate", defaults, cwd)).toEqual({ ...defaults, denyInsteadOfPrompting: true, flag: false, list: ["project"] });
 });
 
@@ -91,9 +95,9 @@ test("directory read/write grants union and deduplicate defaults and every polic
 });
 
 test("directory unions work without defaults and reject non-string lists", () => {
-  const { cwd } = setup();
-  write(path.join(cwd, ".agents/tool-gate.json"), { directories: { read: ["A", "A"], write: ["B", "B"] } });
-  write(path.join(cwd, ".pi/tool-gate.json"), { directories: { read: ["C", 42], write: [false] } });
+  const { cwd, root } = setup();
+  write(path.join(root, "pi/tool-gate.json"), { directories: { read: ["A", "A"], write: ["B", "B"] } });
+  write(central(cwd), { directories: { read: ["C", 42], write: [false] } });
   expect(loadConfig("tool-gate", {}, cwd)).toEqual({ directories: { read: ["A"], write: ["B"] } });
 });
 
@@ -106,41 +110,32 @@ test("arrays other than top-level directory read/write retain replacement preced
     write(file, value);
     expect(loadConfig("tool-gate", base, cwd)).toEqual(value);
   }
-  write(path.join(cwd, ".pi/tool-gate.local.json"), { list: [], directories: { exclude: [] }, nested: { directories: { read: [], write: [] } } });
-  expect(loadConfig("tool-gate", base, cwd)).toEqual({ list: [], directories: { exclude: [] }, nested: { directories: { read: [], write: [] } } });
 });
 
-test.each(["read", "write"] as const)("saving local directory %s grant B does not hide shared grant A", async access => {
+test.each(["read", "write"] as const)("saving project directory %s grant B keeps user grant A", async access => {
   const { cwd: root, root: dir } = setup();
   const project: ProjectContext = { cwd: path.join(root, "nested"), root, main: path.join(dir, "main"), isGit: true };
-  const shared = path.join(root, ".pi/tool-gate.json");
-  const local = path.join(project.main, ".pi/tool-gate.local.json");
-  write(shared, { directories: { [access]: ["/shared/A"] } });
-  await editDirectoryGrant(local, "add", access, "/local/B");
-  expect(loadConfig("tool-gate", {}, project)).toEqual({ directories: { [access]: ["/shared/A", "/local/B"] } });
-  await editDirectoryGrant(local, "remove", access, "/local/B");
-  expect(loadConfig("tool-gate", {}, project)).toEqual({ directories: { [access]: ["/shared/A"] } });
+  write(path.join(dir, "pi/tool-gate.json"), { directories: { [access]: ["/user/A"] } });
+  const file = projectPolicyFile(project);
+  await editDirectoryGrant(file, "add", access, "/project/B");
+  expect(loadConfig("tool-gate", {}, project)).toEqual({ directories: { [access]: ["/user/A", "/project/B"] } });
+  await editDirectoryGrant(file, "remove", access, "/project/B");
+  expect(loadConfig("tool-gate", {}, project)).toEqual({ directories: { [access]: ["/user/A"] } });
 });
 
-test("persistence is user-owned: project files cannot change it, and say so", () => {
+test("persistence is user-owned: the project file cannot change it, and says so; an old project key is dropped", () => {
   const { cwd, root } = setup();
-  const base = { persistence: { project: "local", userWritable: true } };
-  write(path.join(root, "xdg/agents/tool-gate.json"), { persistence: { project: "shared", userWritable: false } });
-  write(path.join(root, "pi/tool-gate.json"), { persistence: { userWritable: true } });
-  write(path.join(cwd, ".agents/tool-gate.json"), { persistence: { userWritable: false } });
-  write(path.join(cwd, ".pi/tool-gate.local.json"), { persistence: { project: "local", userWritable: false } });
+  const base = { persistence: { userWritable: true } };
+  write(path.join(root, "pi/tool-gate.json"), { persistence: { project: "shared", userWritable: false } });
+  write(central(cwd), { persistence: { userWritable: true } });
   const report = loadConfigReport("tool-gate", base, cwd);
-  expect(report.config).toEqual({ persistence: { project: "shared", userWritable: true } });
-  expect(report.ignored.map(i => [path.basename(i.file), i.key])).toEqual([["tool-gate.json", "persistence"], ["tool-gate.local.json", "persistence"]]);
-  write(path.join(root, "pi/tool-gate.json"), { persistence: { userWritable: false } });
-  write(path.join(cwd, ".pi/tool-gate.json"), { persistence: { userWritable: true } });
-  write(path.join(cwd, ".pi/tool-gate.local.json"), { persistence: { project: "shared", userWritable: true } });
-  expect(loadConfig("tool-gate", base, cwd)).toEqual({ persistence: { project: "shared", userWritable: false } });
+  expect(report.config).toEqual({ persistence: { userWritable: false } });
+  expect(report.ignored.map(i => [path.basename(i.file), i.key])).toEqual([["tool-gate.json", "persistence"]]);
 });
 
 test("project files cannot supply persistence when no user value exists", () => {
   const { cwd } = setup();
-  write(path.join(cwd, ".pi/tool-gate.json"), { persistence: { project: "shared", userWritable: false } });
+  write(central(cwd), { persistence: { userWritable: false } });
   expect(loadConfig("tool-gate", {}, cwd)).toEqual({});
 });
 
@@ -159,27 +154,25 @@ const LOOSENING: Array<[string, unknown, string]> = [
 
 test.each(LOOSENING)("a project file cannot loosen %s; user files can", (key, value, reported) => {
   const { cwd, root } = setup();
-  for (const file of [".agents/tool-gate.json", ".pi/tool-gate.json", ".pi/tool-gate.local.json"]) {
-    write(path.join(cwd, file), { [key]: value });
-    const report = loadConfigReport("tool-gate", {}, cwd);
-    expect(report.config).toEqual({});
-    expect(report.ignored.map(i => i.key)).toEqual([reported]);
-    rmSync(path.join(cwd, file));
-  }
+  write(central(cwd), { [key]: value });
+  const report = loadConfigReport("tool-gate", {}, cwd);
+  expect(report.config).toEqual({});
+  expect(report.ignored.map(i => i.key)).toEqual([reported]);
+  rmSync(central(cwd));
   write(path.join(root, "pi/tool-gate.json"), { [key]: value });
   expect(loadConfigReport("tool-gate", {}, cwd)).toEqual({ config: { [key]: value }, ignored: [] });
 });
 
 test("a project file may tighten: manual approvals, prompting off, read-only plan shell", () => {
   const { cwd } = setup();
-  write(path.join(cwd, ".pi/tool-gate.json"), { defaultApproval: "manual", denyInsteadOfPrompting: true, planShell: "read-only" });
+  write(central(cwd), { defaultApproval: "manual", denyInsteadOfPrompting: true, planShell: "read-only" });
   expect(loadConfigReport("tool-gate", {}, cwd)).toEqual({ config: { defaultApproval: "manual", denyInsteadOfPrompting: true, planShell: "read-only" }, ignored: [] });
 });
 
 test("project directories keep private and derived roots, add to them, and cannot loosen the rest", () => {
   const { cwd, root } = setup();
   write(path.join(root, "pi/tool-gate.json"), { directories: { private: ["~/A"], derived: [{ path: "~/.config" }], alwaysWrite: ["/tmp"], enabled: true } });
-  write(path.join(cwd, ".pi/tool-gate.json"), {
+  write(central(cwd), {
     directories: { private: ["~/B", "~/A"], derived: [{ path: "~/.config" }, { path: "~/.x" }], alwaysWrite: ["/"], exemptCommands: ["make"], enabled: false },
   });
   const report = loadConfigReport("tool-gate", { directories: { enabled: true, private: [], derived: [], alwaysWrite: [] } }, cwd);
@@ -189,54 +182,41 @@ test("project directories keep private and derived roots, add to them, and canno
 
 test.each([false, true, "managed", null, [], 42])("project persistence scalar %j cannot bypass managed globals", persistence => {
   const { cwd, root } = setup();
-  const base = { persistence: { project: "local", userWritable: true } };
-  write(path.join(root, "pi/tool-gate.json"), { persistence: { project: "shared", userWritable: false } });
-  write(path.join(cwd, ".agents/tool-gate.json"), { persistence });
-  write(path.join(cwd, ".pi/tool-gate.json"), { persistence });
-  write(path.join(cwd, ".pi/tool-gate.local.json"), { persistence });
-  expect(loadConfig("tool-gate", base, cwd)).toEqual({ persistence: { project: "shared", userWritable: false } });
-  expect(loadConfig("tool-gate", {}, cwd)).toEqual({ persistence: { project: "shared", userWritable: false } });
+  const base = { persistence: { userWritable: true } };
+  write(path.join(root, "pi/tool-gate.json"), { persistence: { userWritable: false } });
+  write(central(cwd), { persistence });
+  expect(loadConfig("tool-gate", base, cwd)).toEqual({ persistence: { userWritable: false } });
+  expect(loadConfig("tool-gate", {}, cwd)).toEqual({ persistence: { userWritable: false } });
 });
 
-test.each(["invalid", "", false, null, 42, {}])("invalid persistence.project %j retains lower precedence", invalid => {
-  const { cwd, root } = setup();
-  const base = { persistence: { project: "local", userWritable: true } };
-  const user = path.join(root, "pi/tool-gate.json");
-  write(user, { persistence: { project: invalid } });
-  expect(loadConfig("tool-gate", base, cwd)).toEqual(base);
-  write(user, { persistence: { project: "shared", userWritable: false } });
-  for (const file of [".agents/tool-gate.json", ".pi/tool-gate.json", ".pi/tool-gate.local.json"])
-    write(path.join(cwd, file), { persistence: { project: invalid, userWritable: true } });
-  expect(loadConfig("tool-gate", base, cwd)).toEqual({ persistence: { project: "shared", userWritable: false } });
-});
-
-test("policy diagnostics cover every scope, distinguish malformed/nonobject/unreadable, and ignore missing files", () => {
+test("policy diagnostics cover both files, distinguish malformed/nonobject/unreadable, and ignore missing files", () => {
   const { cwd: root, root: dir } = setup();
   const project: ProjectContext = { cwd: path.join(root, "nested"), root, main: path.join(dir, "main"), isGit: true };
   const files = policyFiles(project);
-  expect(files).toEqual([
-    path.join(dir, "xdg/agents/tool-gate.json"),
-    path.join(dir, "pi/tool-gate.json"),
-    path.join(root, ".agents/tool-gate.json"),
-    path.join(root, ".pi/tool-gate.json"),
-    path.join(project.main, ".pi/tool-gate.local.json"),
-  ]);
+  expect(files).toEqual([path.join(dir, "pi/tool-gate.json"), projectPolicyFile(project)]);
   expect(policyErrors(project)).toEqual([]);
   write(files[0]!, "{");
-  write(files[1]!, "null");
-  write(files[2]!, "[]");
-  mkdirSync(files[3]!, { recursive: true });
-  write(files[4]!, "true");
-  const errors = policyErrors(project);
-  expect(errors).toHaveLength(5);
-  for (const [i, file] of files.entries()) expect(errors[i]).toContain(file);
+  mkdirSync(files[1]!, { recursive: true });
+  let errors = policyErrors(project);
+  expect(errors).toHaveLength(2);
   expect(errors[0]).toContain("Invalid policy JSON");
+  expect(errors[1]).toContain("Could not read policy file");
+  write(files[0]!, "null");
+  rmSync(files[1]!, { recursive: true });
+  write(files[1]!, "true");
+  errors = policyErrors(project);
+  expect(errors).toHaveLength(2);
+  for (const [i, file] of files.entries()) expect(errors[i]).toContain(file);
+  expect(errors[0]).toContain("must be an object");
   expect(errors[1]).toContain("must be an object");
-  expect(errors[2]).toContain("must be an object");
-  expect(errors[3]).toContain("Could not read policy file");
-  expect(errors[4]).toContain("must be an object");
   expect(loadConfig("tool-gate", defaults, project)).toEqual(defaults);
-  rmSync(files[3]!, { recursive: true });
   for (const file of files) write(file, {});
   expect(policyErrors(project)).toEqual([]);
+});
+
+test("a repository's .pi/tool-gate.json, .pi/tool-gate.local.json and .agents/tool-gate.json are ignored", () => {
+  const { cwd } = setup();
+  for (const file of [".agents/tool-gate.json", ".pi/tool-gate.json", ".pi/tool-gate.local.json"]) write(path.join(cwd, file), { flag: false, directories: { write: ["~"] } });
+  expect(loadConfig("tool-gate", defaults, cwd)).toEqual(defaults);
+  expect(policyFiles(cwd).some(file => file.startsWith(cwd))).toBe(false);
 });

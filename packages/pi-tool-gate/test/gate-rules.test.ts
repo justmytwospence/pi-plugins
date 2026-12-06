@@ -1,10 +1,11 @@
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import toolGate, { ALLOW_ONCE, BLOCK, choiceLabels, DECLINED, blockedBy } from "../src/index.ts";
 import { assistantEntry, fakeJev, harness, userEntry } from "./harness.ts";
 import { parseRule, type ScopedRule } from "../src/permissions.ts";
+import { projectPolicyFile } from "../src/project.ts";
 import { formatRules, rulesCommand, type RuleStore, type ScopedDir } from "../src/rules-command.ts";
 
 let root: string;
@@ -13,7 +14,6 @@ beforeEach(() => {
   root = realpathSync(mkdtempSync(path.join(tmpdir(), "pi-tool-gate-rules-")));
   cwd = path.join(root, "app");
   mkdirSync(cwd);
-  vi.stubEnv("XDG_CONFIG_HOME", path.join(root, "xdg"));
   vi.stubEnv("PI_CODING_AGENT_DIR", path.join(root, "pi"));
 });
 afterEach(() => {
@@ -39,7 +39,7 @@ const workaround = { workaround: { type: "choice", choice: "local", probabilitie
 
 const projectGrantsFile = () => path.join(root, "pi", "tool-gate", "project-grants.json");
 const userFile = () => path.join(root, "pi", "tool-gate.json");
-const projectFile = (persistence: "local" | "shared" = "local") => path.join(cwd, ".pi", persistence === "local" ? "tool-gate.local.json" : "tool-gate.json");
+const projectFile = () => projectPolicyFile({ cwd, root: cwd, main: cwd, isGit: false });
 const write = (file: string, value: unknown) => {
   mkdirSync(path.dirname(file), { recursive: true });
   writeFileSync(file, typeof value === "string" ? value : JSON.stringify(value, null, 2));
@@ -171,7 +171,8 @@ describe("allowing rules from the dialog", () => {
 
     // A malformed policy symlinked to credentials remains protected via either spelling.
     const secretCwd = path.join(root, "secret-project");
-    const secretPolicy = path.join(secretCwd, ".pi", "tool-gate.json");
+    mkdirSync(secretCwd, { recursive: true });
+    const secretPolicy = projectPolicyFile({ cwd: secretCwd, root: secretCwd, main: secretCwd, isGit: false });
     const credentials = path.join(root, "credentials.json");
     write(credentials, "{");
     mkdirSync(path.dirname(secretPolicy), { recursive: true });
@@ -192,7 +193,7 @@ describe("allowing rules from the dialog", () => {
     s.ctx.ui.selectAnswers.push("Allow rules for this session");
     expect(await run(s, "bash", { command }, "t2")).toBeUndefined();
     const { title, options } = s.ctx.ui.selects[0];
-    expect(title).toMatch(/\nRule: Bash\(git push:\*\)\nRule: Bash\(npm test:\*\)\nRule: Bash\(rm -rf build\)\nProject saves: .*tool-gate\.local\.json \(local\)$/u);
+    expect(title).toMatch(/\nRule: Bash\(git push:\*\)\nRule: Bash\(npm test:\*\)\nRule: Bash\(rm -rf build\)\nProject saves: .*tool-gate\.json$/u);
     expect(options).toEqual(["Allow once", "Allow rules for this session", "Allow rules in this project", "Allow rules everywhere", "Edit the rules...", "Block", "Block with a message"]);
     // Each part is covered on its own, in another order.
     expect(await run(s, "bash", { command: "rm -rf build; git push && npm test" }, "t3")).toBeUndefined();
@@ -205,7 +206,7 @@ describe("allowing rules from the dialog", () => {
     await run(s, "edit", { path: "src/a/b.ts", edits: [] });
     s.ctx.ui.selectAnswers.push("Allow rule for this session");
     expect(await run(s, "edit", { path: "src/a/b.ts", edits: [] }, "t2")).toBeUndefined();
-    expect(s.ctx.ui.selects[0]?.title).toMatch(/\nRule: Edit\(src\/a\/\*\*\)\nProject saves: .*tool-gate\.local\.json \(local\)$/u);
+    expect(s.ctx.ui.selects[0]?.title).toMatch(/\nRule: Edit\(src\/a\/\*\*\)\nProject saves: .*tool-gate\.json$/u);
     expect(await run(s, "edit", { path: "src/a/c/d.ts", edits: [] }, "t3")).toBeUndefined();
     expect((await run(s, "edit", { path: "src/other.ts", edits: [] }, "t4")).block).toBe(true);
     // An Edit rule covers the write tool too.
@@ -214,28 +215,29 @@ describe("allowing rules from the dialog", () => {
     await run(s, "web_fetch", { url: "https://example.com" }, "t6");
     s.ctx.ui.selectAnswers.push("Allow rule for this session");
     expect(await run(s, "web_fetch", { url: "https://example.com" }, "t7")).toBeUndefined();
-    expect(s.ctx.ui.selects.at(-1)?.title).toMatch(/\nRule: web_fetch\nProject saves: .*tool-gate\.local\.json \(local\)$/u);
+    expect(s.ctx.ui.selects.at(-1)?.title).toMatch(/\nRule: web_fetch\nProject saves: .*tool-gate\.json$/u);
     expect(await run(s, "web_fetch", { url: "https://other.example" }, "t8")).toBeUndefined();
   });
 });
 
 describe("project persistence and managed user policy", () => {
-  test.each(["local", "shared"] as const)("project approval saves to the %s policy and names its destination", async (persistence) => {
-    write(userFile(), { persistence: { project: persistence } });
+  test("project approval saves to the central project policy and names its destination", async () => {
     const s = setup(risky);
     await start(s);
     await run(s, "bash", { command: "npm publish" });
     s.ctx.ui.selectAnswers.push("Allow rule in this project");
     expect(await run(s, "bash", { command: "npm publish" }, "save")).toBeUndefined();
-    expect(s.ctx.ui.selects.at(-1)?.title).toContain(projectFile(persistence));
-    expect(JSON.parse(readFileSync(projectFile(persistence), "utf8")).permissions.allow).toEqual(["Bash(npm publish:*)"]);
+    expect(s.ctx.ui.selects.at(-1)?.title).toContain(projectFile());
+    expect(projectFile()).toContain(`${path.sep}projects${path.sep}`);
+    expect(JSON.parse(readFileSync(projectFile(), "utf8")).permissions.allow).toEqual(["Bash(npm publish:*)"]);
+    expect(existsSync(path.join(cwd, ".pi"))).toBe(false);
     await gate(s, "rules remove allow Bash(npm publish:*) --scope project");
     expect(notes(s).at(-1)).toBe("Removed from allow: Bash(npm publish:*).");
-    expect(JSON.parse(readFileSync(projectFile(persistence), "utf8")).permissions?.allow ?? []).toEqual([]);
+    expect(JSON.parse(readFileSync(projectFile(), "utf8")).permissions?.allow ?? []).toEqual([]);
   });
 
-  test.each(["local", "shared"] as const)("folder approvals save to and can be removed from the %s project policy", async (persistence) => {
-    write(userFile(), { persistence: { project: persistence }, directories: { enabled: true } });
+  test("folder approvals save to and can be removed from the central project policy", async () => {
+    write(userFile(), { directories: { enabled: true } });
     const folder = "~/Projects/tool-gate-command-outside";
     const file = `${homedir()}/Projects/tool-gate-command-outside/a.txt`;
     const s = setup(safe);
@@ -243,19 +245,19 @@ describe("project persistence and managed user policy", () => {
     expect((await run(s, "read", { path: file })).block).toBe(true);
     s.ctx.ui.selectAnswers.push("Allow folder in this project");
     expect(await run(s, "read", { path: file }, "save")).toBeUndefined();
-    expect(s.ctx.ui.selects.at(-1)?.title).toContain(projectFile(persistence));
-    expect(JSON.parse(readFileSync(projectFile(persistence), "utf8")).directories.read).toEqual([folder]);
+    expect(s.ctx.ui.selects.at(-1)?.title).toContain(projectFile());
+    expect(JSON.parse(readFileSync(projectFile(), "utf8")).directories.read).toEqual([folder]);
     expect(() => readFileSync(projectGrantsFile(), "utf8")).toThrow();
     const fresh = setup(safe);
     await start(fresh);
     expect(await run(fresh, "read", { path: file })).toBeUndefined();
     await gate(fresh, "rules list");
-    expect(notes(fresh).at(-1)).toContain(`project (${persistence}): ${projectFile(persistence)}`);
+    expect(notes(fresh).at(-1)).toContain(`project: ${projectFile()}`);
     expect(notes(fresh).at(-1)).toContain(`reads in ${folder}`);
-    fresh.ctx.ui.selectAnswers.push(`folder: reads in ${folder} (project (${persistence}))`, "Remove");
+    fresh.ctx.ui.selectAnswers.push(`folder: reads in ${folder} (project)`, "Remove");
     await gate(fresh, "rules");
     expect(notes(fresh).at(-1)).toBe(`Removed: reads in ${folder}.`);
-    expect(JSON.parse(readFileSync(projectFile(persistence), "utf8")).directories?.read ?? []).toEqual([]);
+    expect(JSON.parse(readFileSync(projectFile(), "utf8")).directories?.read ?? []).toEqual([]);
   });
 
   test("managed globals hide persistent user approvals, retain session approval and refuse user edits", async () => {
@@ -277,7 +279,7 @@ describe("project persistence and managed user policy", () => {
     expect(notes(s).at(-1)).toBe(message);
     s.ctx.ui.selectAnswers.push("Add a rule...", "allow", undefined);
     await gate(s, "rules");
-    expect(s.ctx.ui.selects.at(-1)?.options).toEqual(["This session", "This project (local)"]);
+    expect(s.ctx.ui.selects.at(-1)?.options).toEqual(["This session", "This project"]);
     expect(readFileSync(userFile(), "utf8")).toBe(before);
     await gate(s, "rules list");
     expect(notes(s).at(-1)).toContain(userFile());
@@ -326,7 +328,7 @@ describe("the dialog", () => {
     expect(await run(s, "bash", { command: "git push origin feature" }, "t2")).toBeUndefined();
     expect(s.ctx.ui.editors).toEqual([{ title: "Edit the rule", prefill: "Bash(git push:*)" }]);
     // The dialog came back with the edited rule in the question.
-    expect(s.ctx.ui.selects[1]?.title).toMatch(/\nRule: Bash\(git push origin:\*\)\nProject saves: .*tool-gate\.local\.json \(local\)$/u);
+    expect(s.ctx.ui.selects[1]?.title).toMatch(/\nRule: Bash\(git push origin:\*\)\nProject saves: .*tool-gate\.json$/u);
     expect(await run(s, "bash", { command: "git push origin other" }, "t3")).toBeUndefined();
     expect((await run(s, "bash", { command: "git push upstream other" }, "t4")).block).toBe(true);
   });
@@ -341,7 +343,7 @@ describe("the dialog", () => {
     expect(s.ctx.ui.editors.map((e: { prefill?: string }) => e.prefill)).toEqual(["Bash(git push:*)", "WebFetch(domain:example.com)", "Bash(git push:*)"]);
     expect(s.ctx.ui.selects[1]?.title).toMatch(/\nNot a rule: WebFetch\(\.\.\.\) is not supported/u);
     expect(s.ctx.ui.selects[2]?.title).not.toMatch(/Not a rule/u);
-    expect(s.ctx.ui.selects[3]?.title).toMatch(/\nRule: Bash\(git push:\*\)\nProject saves: .*tool-gate\.local\.json \(local\)$/u);
+    expect(s.ctx.ui.selects[3]?.title).toMatch(/\nRule: Bash\(git push:\*\)\nProject saves: .*tool-gate\.json$/u);
     expect(JSON.parse(readFileSync(projectFile(), "utf8")).permissions.allow).toEqual(["Bash(git push:*)"]);
   });
 
@@ -354,7 +356,7 @@ describe("the dialog", () => {
     s.ctx.ui.editorAnswers.push("Bash(npm test)\n\nBash(git push origin:*)\n");
     expect(await run(s, "bash", { command }, "t2")).toBeUndefined();
     expect(s.ctx.ui.editors[0]).toEqual({ title: "Edit the rule", prefill: "Bash(git push:*)\nBash(npm test:*)" });
-    expect(s.ctx.ui.selects[1]?.title).toMatch(/\nRule: Bash\(npm test\)\nRule: Bash\(git push origin:\*\)\nProject saves: .*tool-gate\.local\.json \(local\)$/u);
+    expect(s.ctx.ui.selects[1]?.title).toMatch(/\nRule: Bash\(npm test\)\nRule: Bash\(git push origin:\*\)\nProject saves: .*tool-gate\.json$/u);
     expect(await run(s, "bash", { command: "npm test && git push origin x" }, "t3")).toBeUndefined();
     expect((await run(s, "bash", { command: "npm test -- a && git push origin x" }, "t4")).block).toBe(true);
   });
@@ -398,11 +400,11 @@ describe("saved grants from before rules existed", () => {
     expect(readFileSync(projectGrantsFile(), "utf8")).toBe(before);
 
     await gate(s, "rules list");
-    expect(notes(s).at(-1)).toMatch(/allow\n {2}project \(this machine\): .*project-grants\.json\n {4}Bash\(npm publish:\*\)\n {4}web_fetch\n {4}Edit\(.*\/src\/\*\*\)/u);
-    expect(notes(s).at(-1)).toMatch(/folders\n {2}project \(this machine\): .*project-grants\.json\n {4}reads in .*\/shared/u);
+    expect(notes(s).at(-1)).toMatch(/allow\n {2}project \(legacy grants\): .*project-grants\.json\n {4}Bash\(npm publish:\*\)\n {4}web_fetch\n {4}Edit\(.*\/src\/\*\*\)/u);
+    expect(notes(s).at(-1)).toMatch(/folders\n {2}project \(legacy grants\): .*project-grants\.json\n {4}reads in .*\/shared/u);
 
     // Removing one rewrites the file, and keeps the rest in the old shape.
-    s.ctx.ui.selectAnswers.push("allow: web_fetch (project (this machine))", "Remove");
+    s.ctx.ui.selectAnswers.push("allow: web_fetch (project (legacy grants))", "Remove");
     await gate(s, "rules");
     const after = JSON.parse(readFileSync(projectGrantsFile(), "utf8"));
     expect(after[cwd].map((g: { key: string }) => g.key)).toEqual(["bash:npm publish", `edit:${cwd}/src`, `dir:read:${root}/shared`]);
@@ -438,10 +440,10 @@ describe("deny rules", () => {
 
   test("beat an allow rule from any scope, and apply to a part of a compound command or a substitution", async () => {
     write(userFile(), { permissions: { allow: ["Bash(rm -rf build)", "Bash(git push:*)"] } });
-    write(path.join(cwd, ".agents", "tool-gate.json"), { permissions: { deny: ["Bash(rm -rf:*)"] } });
+    write(projectFile(), { permissions: { deny: ["Bash(rm -rf:*)"] } });
     const s = setup(safe);
     await start(s);
-    expect((await run(s, "bash", { command: "rm -rf build" })).reason).toMatch(/deny rule Bash\(rm -rf:\*\) \(project \(shared\): .*\.agents\/tool-gate\.json\)/u);
+    expect((await run(s, "bash", { command: "rm -rf build" })).reason).toMatch(/deny rule Bash\(rm -rf:\*\) \(project: .*tool-gate\.json\)/u);
     expect((await run(s, "bash", { command: "git push && rm -rf build" }, "t2")).block).toBe(true);
     expect((await run(s, "bash", { command: "git push $(rm -rf x)" }, "t3")).block).toBe(true);
     expect((await run(s, "bash", { command: "bash -c 'rm -rf x'" }, "t4")).block).toBe(true);
@@ -469,7 +471,7 @@ describe("deny rules", () => {
 });
 
 describe("ask rules", () => {
-  const files = () => write(path.join(cwd, ".agents", "tool-gate.json"), { permissions: { ask: ["Bash(git push:*)", "Read(notes/**)"], allow: ["Bash(git push:*)"] } });
+  const files = () => write(projectFile(), { permissions: { ask: ["Bash(git push:*)", "Read(notes/**)"], allow: ["Bash(git push:*)"] } });
 
   test("always ask, in auto mode too: no judgment, no push-back, and Allow once, Block or a message only", async () => {
     files();
@@ -480,7 +482,7 @@ describe("ask rules", () => {
     expect(s.jev.calls).toHaveLength(0);
     expect(s.ctx.ui.selects).toHaveLength(1);
     expect(s.ctx.ui.selects[0]?.options).toEqual(["Allow once", "Block", "Block with a message"]);
-    expect(s.ctx.ui.selects[0]?.title).toMatch(/Held: matches the ask rule Bash\(git push:\*\) \(project \(shared\): .*tool-gate\.json\)/u);
+    expect(s.ctx.ui.selects[0]?.title).toMatch(/Held: matches the ask rule Bash\(git push:\*\) \(project: .*tool-gate\.json\)/u);
     // The allow rule did not make it run: it asks again, every time.
     s.ctx.ui.selectAnswers.push("Block");
     expect((await run(s, "bash", { command: "git push origin feature" }, "t2")).reason).toBe(DECLINED);
@@ -525,7 +527,7 @@ describe("ask rules", () => {
   });
 
   test("an ask rule on a call that is also always held shows both reasons and offers nothing more", async () => {
-    write(path.join(cwd, ".agents", "tool-gate.json"), { permissions: { ask: ["Bash(git push:*)"] } });
+    write(projectFile(), { permissions: { ask: ["Bash(git push:*)"] } });
     const s = setup(safe);
     await start(s);
     s.ctx.ui.selectAnswers.push("Block");
@@ -671,40 +673,39 @@ describe("modes", () => {
     await run(s, "bash", { command: "npm publish" });
     s.ctx.ui.selectAnswers.push("Block");
     await run(s, "bash", { command: "npm publish" }, "t2");
-    expect(s.ctx.ui.selects[0]?.title).toMatch(/\nRule: Bash\(npm publish:\*\)\nProject saves: .*tool-gate\.local\.json \(local\)$/u);
+    expect(s.ctx.ui.selects[0]?.title).toMatch(/\nRule: Bash\(npm publish:\*\)\nProject saves: .*tool-gate\.json$/u);
   });
 });
 
 describe("/gate rules", () => {
   test("lists every rule by list, scope and source, with the folders", async () => {
-    write(path.join(root, "xdg", "agents", "tool-gate.json"), { permissions: { deny: ["Bash(rm -rf /:*)"] } });
-    write(userFile(), { permissions: { allow: ["web_fetch"], ask: ["Bash(npm publish:*)"] } });
-    write(path.join(cwd, ".agents", "tool-gate.json"), { permissions: { allow: ["Edit(src/**)", "WebFetch(domain:x.example)"] } });
+    write(userFile(), { permissions: { deny: ["Bash(rm -rf /:*)"], allow: ["web_fetch"], ask: ["Bash(npm publish:*)"] } });
+    write(projectFile(), { permissions: { allow: ["Edit(src/**)", "WebFetch(domain:x.example)"] } });
     write(projectGrantsFile(), { [cwd]: [{ key: "bash:npm test", label: "npm test", added: "" }, { key: `dir:write:${root}/out`, label: "", added: "" }] });
     const s = setup(safe);
     await start(s);
     s.ctx.ui.selectAnswers.push(undefined);
     await gate(s, "rules");
     const listing = notes(s).at(-1) ?? "";
-    expect(listing).toMatch(/^Permission rules for .*app \(deny beats ask beats allow\):\ndeny\n {2}user \(shared\): .*xdg\/agents\/tool-gate\.json\n {4}Bash\(rm -rf \/:\*\)\nask\n {2}user: .*pi\/tool-gate\.json\n {4}Bash\(npm publish:\*\)\nallow\n/u);
-    expect(listing).toMatch(/allow\n {2}project \(this machine\): .*project-grants\.json\n {4}Bash\(npm test:\*\)\n {2}project \(shared\): .*\.agents\/tool-gate\.json\n {4}Edit\(src\/\*\*\)\n {2}user: .*pi\/tool-gate\.json\n {4}web_fetch/u);
-    expect(listing).toMatch(/folders\n {2}project \(this machine\): .*project-grants\.json\n {4}writes in .*\/out/u);
-    expect(listing).toMatch(/ignored \(not usable rules\)\n {2}allow: WebFetch\(domain:x\.example\): WebFetch\(\.\.\.\) is not supported.*\[project \(shared\): .*\.agents\/tool-gate\.json\]/u);
+    expect(listing).toMatch(/^Permission rules for .*app \(deny beats ask beats allow\):\ndeny\n {2}user: .*pi\/tool-gate\.json\n {4}Bash\(rm -rf \/:\*\)\nask\n {2}user: .*pi\/tool-gate\.json\n {4}Bash\(npm publish:\*\)\nallow\n/u);
+    expect(listing).toMatch(/allow\n {2}project \(legacy grants\): .*project-grants\.json\n {4}Bash\(npm test:\*\)\n {2}project: .*tool-gate\.json\n {4}Edit\(src\/\*\*\)\n {2}user: .*pi\/tool-gate\.json\n {4}web_fetch/u);
+    expect(listing).toMatch(/folders\n {2}project \(legacy grants\): .*project-grants\.json\n {4}writes in .*\/out/u);
+    expect(listing).toMatch(/ignored \(not usable rules\)\n {2}allow: WebFetch\(domain:x\.example\): WebFetch\(\.\.\.\) is not supported.*\[project: .*tool-gate\.json\]/u);
     // Then a picker: every rule and folder, grouped by list, and the way to add one.
     const picker = s.ctx.ui.selects[0];
     expect(picker?.title).toMatch(/^Permission rules for .*app \(enter selects\)$/u);
     expect(picker?.options).toEqual([
-      "deny: Bash(rm -rf /:*) (user (shared))",
+      "deny: Bash(rm -rf /:*) (user)",
       "ask: Bash(npm publish:*) (user)",
-      "allow: Bash(npm test:*) (project (this machine))",
-      "allow: Edit(src/**) (project (shared))",
+      "allow: Bash(npm test:*) (project (legacy grants))",
+      "allow: Edit(src/**) (project)",
       "allow: web_fetch (user)",
-      "folder: writes in " + `${root}/out`.replace(homedir(), "~") + " (project (this machine))",
+      "folder: writes in " + `${root}/out`.replace(homedir(), "~") + " (project (legacy grants))",
       "Add a rule...",
     ]);
   });
 
-  test("picking a rule offers Remove for the session, this machine's project and your user file, and removes it", async () => {
+  test("picking a rule offers Remove for the session, the legacy project grants and your user file, and removes it", async () => {
     write(userFile(), { pushBack: false, permissions: { allow: ["web_fetch", "Bash(git push:*)"] } });
     write(projectGrantsFile(), { [cwd]: [{ key: "allow:Bash(npm test)", label: "Bash(npm test)", added: "" }] });
     const s = setup(risky);
@@ -720,7 +721,7 @@ describe("/gate rules", () => {
     expect(notes(s).at(-1)).toBe("Removed from allow: Bash(npm publish:*).");
     expect((await run(s, "bash", { command: "npm publish" }, "t3")).block).toBe(true);
 
-    s.ctx.ui.selectAnswers.push("allow: Bash(npm test) (project (this machine))", "Remove");
+    s.ctx.ui.selectAnswers.push("allow: Bash(npm test) (project (legacy grants))", "Remove");
     await gate(s, "rules");
     expect(JSON.parse(readFileSync(projectGrantsFile(), "utf8"))).toEqual({});
 
@@ -732,26 +733,6 @@ describe("/gate rules", () => {
     s.ctx.ui.selectAnswers.push("allow: web_fetch (user)", "Cancel");
     await gate(s, "rules");
     expect(JSON.parse(readFileSync(userFile(), "utf8")).permissions.allow).toEqual(["web_fetch"]);
-  });
-
-  test("a rule in a project's shared file, or in ~/.config/agents, is read-only and names its file", async () => {
-    const shared = path.join(cwd, ".agents", "tool-gate.json");
-    const xdg = path.join(root, "xdg", "agents", "tool-gate.json");
-    write(shared, { permissions: { deny: ["Bash(rm:*)"] } });
-    write(xdg, { permissions: { allow: ["web_fetch"] } });
-    const s = setup(safe);
-    await start(s);
-    s.ctx.ui.selectAnswers.push("deny: Bash(rm:*) (project (shared))");
-    await gate(s, "rules");
-    expect(notes(s).at(-1)).toBe(`Bash(rm:*) is in ${shared}; /gate rules does not edit that file. Edit it to change the rule.`);
-    s.ctx.ui.selectAnswers.push("allow: web_fetch (user (shared))");
-    await gate(s, "rules");
-    expect(notes(s).at(-1)).toBe(`web_fetch is in ${xdg}, which the opencode and Claude Code ports read too; /gate rules does not edit that file. Edit it to change the rule.`);
-    expect(s.ctx.ui.selects.filter((x: { options: string[] }) => x.options.includes("Remove"))).toHaveLength(0);
-    // The files are as they were.
-    expect(JSON.parse(readFileSync(shared, "utf8"))).toEqual({ permissions: { deny: ["Bash(rm:*)"] } });
-    await gate(s, "rules remove deny Bash(rm:*)");
-    expect(notes(s).at(-1)).toMatch(/is in .*\.agents\/tool-gate\.json; \/gate rules does not edit that file/u);
   });
 
   test("add with arguments: the list, the rule with its spaces, and a scope", async () => {
@@ -769,7 +750,7 @@ describe("/gate rules", () => {
 
     await gate(s, "rules add ask Edit(docs/**) --scope user");
     expect(JSON.parse(readFileSync(userFile(), "utf8"))).toEqual({ permissions: { ask: ["Edit(docs/**)"] } });
-    expect((await run(s, "bash", { command: "rm -rf x" }, "t2")).reason).toMatch(/deny rule Bash\(rm -rf:\*\) \(project \(local\)/u);
+    expect((await run(s, "bash", { command: "rm -rf x" }, "t2")).reason).toMatch(/deny rule Bash\(rm -rf:\*\) \(project/u);
     s.ctx.ui.selectAnswers.push("Allow once");
     expect(await run(s, "edit", { path: "docs/a.md", edits: [] }, "t3")).toBeUndefined();
     expect(s.ctx.ui.selects.at(-1)?.title).toMatch(/matches the ask rule Edit\(docs\/\*\*\) \(user: /u);
@@ -803,7 +784,7 @@ describe("/gate rules", () => {
     expect(notes(s).at(-1)).toBe("Removed from allow: Bash(git push:*).");
     await gate(s, "rules list");
     expect(notes(s).at(-1)).not.toMatch(/session\n/u);
-    expect(notes(s).at(-1)).toMatch(/project \(local\)/u);
+    expect(notes(s).at(-1)).toMatch(/project/u);
     await gate(s, "rules remove allow Bash(git push:*) --scope session");
     expect(notes(s).at(-1)).toBe("No allow rule Bash(git push:*) in session.");
     await gate(s, "rules remove allow Bash(git push:*)");
@@ -822,7 +803,7 @@ describe("/gate rules", () => {
       "Add to allow: where?",
     ]);
     expect(s.ctx.ui.selects[1]?.options).toEqual(["allow", "ask", "deny"]);
-    expect(s.ctx.ui.selects[2]?.options).toEqual(["This session", "This project (local)", "Everywhere (your user settings)"]);
+    expect(s.ctx.ui.selects[2]?.options).toEqual(["This session", "This project", "Everywhere (your user settings)"]);
     expect(s.ctx.ui.inputs).toHaveLength(2);
     expect(notes(s).some((n: string) => /Write a rule as Tool or Tool\(specifier\)/u.test(n))).toBe(true);
     expect(notes(s).at(-1)).toBe("Added to allow: Bash(npm publish:*) (this session).");
@@ -845,17 +826,16 @@ describe("/gate rules", () => {
     expect(notes(s).at(-1)).toMatch(/Permission rules for .*app: 1 allow, 0 ask, 1 deny; 0 from this session; 0 folder grants/u);
   });
 
-  test.each(["local", "shared"] as const)("interactive add labels and saves the %s project scope", async (persistence) => {
-    write(userFile(), { persistence: { project: persistence } });
+  test("interactive add labels and saves the project scope", async () => {
     const s = setup();
     await start(s);
-    s.ctx.ui.selectAnswers.push("Add a rule...", "ask", `This project (${persistence})`);
+    s.ctx.ui.selectAnswers.push("Add a rule...", "ask", "This project");
     s.ctx.ui.inputAnswers.push("Bash(npm publish:*)");
     await gate(s, "rules");
-    expect(s.ctx.ui.selects.at(-1)?.options).toContain(`This project (${persistence})`);
+    expect(s.ctx.ui.selects.at(-1)?.options).toContain("This project");
     for (const option of s.ctx.ui.selects.at(-1)?.options ?? []) expect(option.length).toBeLessThan(42);
-    expect(notes(s).at(-1)).toBe(`Added to ask: Bash(npm publish:*) (this project (${persistence})).`);
-    expect(JSON.parse(readFileSync(projectFile(persistence), "utf8")).permissions.ask).toEqual(["Bash(npm publish:*)"]);
+    expect(notes(s).at(-1)).toBe("Added to ask: Bash(npm publish:*) (this project).");
+    expect(JSON.parse(readFileSync(projectFile(), "utf8")).permissions.ask).toEqual(["Bash(npm publish:*)"]);
   });
 
   test("a no-UI session lists without a picker", async () => {
@@ -890,7 +870,7 @@ function commandRule(scope: "session" | "project" | "user", writable = true): Sc
   if (!parsed.ok) throw new Error(parsed.error);
   return {
     list: "allow", text: parsed.rule.text, raw: parsed.rule.text, rule: parsed.rule,
-    origin: { scope, writable, shared: false, source: scope === "session" ? "this session" : userFile() },
+    origin: { scope, writable, source: scope === "session" ? "this session" : userFile() },
   };
 }
 
@@ -918,36 +898,36 @@ describe("RuleStore command contract", () => {
     expect(store.remove).not.toHaveBeenCalled();
   });
 
-  test.each(["local", "shared"] as const)("managed interactive scope choices name %s and omit user settings", async (projectPersistence) => {
-    const { s, store, command } = commandStore({ userWritable: false, projectPersistence });
-    s.ctx.ui.selectAnswers.push("Add a rule...", "allow", `This project (${projectPersistence})`);
+  test("managed interactive scope choices name the project and omit user settings", async () => {
+    const { s, store, command } = commandStore({ userWritable: false });
+    s.ctx.ui.selectAnswers.push("Add a rule...", "allow", "This project");
     s.ctx.ui.inputAnswers.push("web_fetch");
     await command("");
-    expect(s.ctx.ui.selects.at(-1)?.options).toEqual(["This session", `This project (${projectPersistence})`]);
+    expect(s.ctx.ui.selects.at(-1)?.options).toEqual(["This session", "This project"]);
     for (const option of s.ctx.ui.selects.at(-1)?.options ?? []) expect(option.length).toBeLessThan(42);
     expect(store.add).toHaveBeenCalledWith("project", "allow", "web_fetch");
   });
 
   test("lists empty loaded sources, diagnostics, and real folder storage paths", () => {
     const local = projectFile();
-    const shared = projectFile("shared");
+    const other = path.join(root, "other", "tool-gate.json");
     const { store } = commandStore({
-      sources: () => [userFile(), shared, userFile()],
+      sources: () => [userFile(), local, userFile()],
       diagnostics: () => ["Malformed policy: fix the source", "Legacy grants are still loaded"],
-      dirs: () => [commandDir({ source: local, writable: true }), commandDir({ source: shared, shared: true, writable: false })],
+      dirs: () => [commandDir({ source: local, writable: true }), commandDir({ source: other, writable: false })],
     });
     const listing = formatRules(store);
-    expect(listing).toContain(`project (local): ${local}`);
-    expect(listing).toContain(`project (shared): ${shared}`);
-    expect(listing).toContain(`sources\n  ${userFile()}\n  ${shared}`);
+    expect(listing).toContain(`project: ${local}`);
+    expect(listing).toContain(`project: ${other}`);
+    expect(listing).toContain(`sources\n  ${userFile()}\n  ${local}`);
     expect(listing).toContain("diagnostics\n  Malformed policy: fix the source\n  Legacy grants are still loaded");
     expect(listing).not.toContain("project-grants.json");
   });
 
   test("readonly folder removal names the actual source and never offers Remove", async () => {
-    const dir = commandDir({ source: projectFile("shared"), writable: false, shared: true });
+    const dir = commandDir({ source: path.join(root, "other", "tool-gate.json"), writable: false });
     const { s, store, command } = commandStore({ dirs: () => [dir] });
-    s.ctx.ui.selectAnswers.push(`folder: reads in ${dir.dir} (project (shared))`);
+    s.ctx.ui.selectAnswers.push(`folder: reads in ${dir.dir} (project)`);
     await command("");
     expect(notes(s).at(-1)).toContain(`${dir.source}; /gate rules does not edit that file.`);
     expect(s.ctx.ui.selects).toHaveLength(1);
@@ -957,7 +937,7 @@ describe("RuleStore command contract", () => {
   test.each([false, true])("folder removal catches errors with legacy metadata omitted: %s", async (legacy) => {
     const dir = commandDir(legacy ? {} : { source: projectFile(), writable: true });
     const { s, store, command } = commandStore({ dirs: () => [dir], removeDir: vi.fn(async () => { throw new Error("Policy file is busy; no changes were saved."); }) });
-    s.ctx.ui.selectAnswers.push(`folder: reads in ${dir.dir} (project (${legacy ? "this machine" : "local"}))`, "Remove");
+    s.ctx.ui.selectAnswers.push(`folder: reads in ${dir.dir} (${legacy ? "project (legacy grants)" : "project"})`, "Remove");
     await expect(command("")).resolves.toBeUndefined();
     expect(store.removeDir).toHaveBeenCalledWith(dir);
     expect(notes(s).at(-1)).toBe("Could not remove it: Policy file is busy; no changes were saved.");
@@ -976,7 +956,7 @@ describe("RuleStore command contract", () => {
   test("a writable project folder can be removed and its confirmation names its source", async () => {
     const dir = commandDir({ source: projectFile(), writable: true });
     const { s, store, command } = commandStore({ dirs: () => [dir] });
-    s.ctx.ui.selectAnswers.push(`folder: reads in ${dir.dir} (project (local))`, "Remove");
+    s.ctx.ui.selectAnswers.push(`folder: reads in ${dir.dir} (project)`, "Remove");
     await command("");
     expect(store.removeDir).toHaveBeenCalledWith(dir);
     expect(s.ctx.ui.selects.at(-1)?.title).toContain(projectFile());

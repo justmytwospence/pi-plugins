@@ -33,7 +33,7 @@ Issue and pull request numbers in the agent's replies get their titles. When a r
 
 ## Configure
 
-Each repository's workflow comes from GitHub: new work starts from the default branch, and lands with `gh pr merge` using the first allowed method of rebase, merge and squash. A checkout's optional `.pi/issues.json` overrides it:
+Each repository's workflow comes from GitHub: new work starts from the default branch, and lands with `gh pr merge` using the first allowed method of rebase, merge and squash. The project's optional `issues.json` in its settings directory under `~/.pi/agent/projects/` ([Project settings](https://pi-plugins.vercel.app/guides/project-config/); keyed by the main checkout, so worktrees share it) overrides it:
 
 ```json
 { "base": "dev", "land": "push", "task": "Run one e2e at a time on this machine." }

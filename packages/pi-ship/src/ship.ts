@@ -2,6 +2,7 @@
 // checks, tidy, review, the human gate, publish, then the CI watch.
 import { requestDiffReview } from "./diff-review-contract.ts";
 import { type Exec, shell, tail } from "./exec.ts";
+import { projectConfigFile } from "./project-config.ts";
 import { type Ask, dedupe, type Finding, type Lens, LENSES, lensTask, parseFindings, verify } from "./review.ts";
 import { githubRepo, parsePushOutput, type PushedRef } from "./push.ts";
 import { requestSubagents } from "./subagents-run-contract.ts";
@@ -88,7 +89,7 @@ export async function runShip(deps: ShipDeps, ctx: ShipCtx, cfg: ShipConfig, arg
       const upstream = await git(root, "rev-parse", "--abbrev-ref", "@{upstream}");
       if (upstream.code === 0) base = upstream.stdout.trim();
       else if ((await git(root, "rev-parse", "--verify", "origin/HEAD")).code === 0) base = "origin/HEAD";
-      else return ctx.ui.notify("/ship: no upstream branch or origin/HEAD; set `base` in .pi/pi-ship.json", "error");
+      else return ctx.ui.notify(`/ship: no upstream branch or origin/HEAD; set \`base\` in ${projectConfigFile(ctx.cwd, "pi-ship.json")}`, "error");
     }
     const mergeBase = await out(root, "merge-base", "HEAD", base);
     if (!mergeBase) return ctx.ui.notify(`/ship: no merge base with ${base}`, "error");

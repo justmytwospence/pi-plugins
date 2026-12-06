@@ -17,7 +17,7 @@ See the [PiFi integration contract](/architecture/pifi/).
 - **Use it for:** Track multi-step work, task status and dependencies separately from running processes.
 - **Enable:** Select `packages/pi-todo/index.ts` with [`pi config`](/guides/install/#enable-an-explicit-subset).
 - **Controls:** Model-callable `todo` tool; `/todos` shows tasks grouped by status. Ctrl+Shift+T collapses/expands the widget by default; stock Ctrl+T still toggles thinking.
-- **Settings:** Optional `~/.pi/agent/pi-todo.json` and project `.pi/pi-todo.json`; `collapseKey` defaults to `"ctrl+shift+t"` (`"off"` disables), `maxWidgetLines` to `12` with a floor of `3`, and `guidance` customizes tool prompt copy. Legacy rpiv-todo config remains a fallback.
+- **Settings:** Optional `~/.pi/agent/pi-todo.json` and the project's `pi-todo.json` ([project settings directory](/guides/project-config/)); `collapseKey` defaults to `"ctrl+shift+t"` (`"off"` disables), `maxWidgetLines` to `12` with a floor of `3`, and `guidance` customizes tool prompt copy. Legacy rpiv-todo config remains a fallback.
 - **Requirements, cost & privacy:** Task management is local, with no classifier, network, credentials or external executable required. The widget needs an interactive UI. Snapshots live in Pi session tool results; task text is visible to the model and stored with the session.
 - **Integrations & limits:** Optional pi-select-nav forwards eligible todo toggle keys in dialogs; optional `@juicesharp/rpiv-i18n` localizes UI with English fallback. No rpiv-config dependency or required sibling. `/todos` is not pi-bg's `/tasks`, and completing a todo does not stop a process.
 
@@ -70,7 +70,7 @@ Displayed completed tasks stay through the current agent run and are hidden on t
 Create either file only if you want overrides:
 
 - **Global:** `~/.pi/agent/pi-todo.json`; `PI_CODING_AGENT_DIR` relocates the agent directory.
-- **Project:** `.pi/pi-todo.json` in Pi's working directory, overriding global settings.
+- **Project:** `pi-todo.json` in the [project settings directory](/guides/project-config/), overriding global settings.
 - **Legacy fallback:** when the new global file is absent, read `$XDG_CONFIG_HOME/rpiv-todo/config.json` (absolute XDG path) or `~/.config/rpiv-todo/config.json`, then apply project overrides. A missing XDG file falls back to `~/.config`; an existing malformed file does not fall through to another file. Keep legacy files for rollback; migration does not rewrite them.
 
 Project values override the global or legacy base. Guidance fields merge individually, while `promptGuidelines` arrays replace rather than concatenate. A present global file wins over legacy configuration even if malformed. Missing or non-object JSON yields defaults; malformed JSON warns and is treated as an empty object.

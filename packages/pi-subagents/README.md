@@ -190,7 +190,7 @@ For model and thinking **independently**: explicit call argument > user/project 
 
 ## Configuration
 
-`~/.pi/agent/pi-subagents.json` (or `$PI_CODING_AGENT_DIR/pi-subagents.json`), with `<cwd>/.pi/pi-subagents.json` merged on top; objects merge, other values replace, and invalid files or mistyped values are ignored. Example (model names are placeholders for your own):
+`~/.pi/agent/pi-subagents.json` (or `$PI_CODING_AGENT_DIR/pi-subagents.json`), with this project's `pi-subagents.json` in its settings directory under `~/.pi/agent/projects/` ([Project settings](https://pi-plugins.vercel.app/guides/project-config/)) merged on top; objects merge, other values replace, and invalid files or mistyped values are ignored. Example (model names are placeholders for your own):
 
 ```json
 {

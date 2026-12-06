@@ -7,6 +7,7 @@ import { RATE_LIMIT_ERROR, isRateLimit, setPiInvocation } from "../src/child.ts"
 import subagents, { promptGuidelines, recordedRun, resumable, subagentCallReadOnly } from "../src/index.ts";
 import { fakeJev, harness } from "./harness.ts";
 import { fakeUI, plain } from "./ui-helpers.ts";
+import { projectConfigFile } from "../src/project-config.ts";
 
 const fixture = (name: string) => ({ command: process.execPath, args: [path.join(import.meta.dirname, "fixtures", name)] });
 const claude = ["claude-haiku-5", "claude-sonnet-5-5", "claude-opus-5-5"].map((id) => ({ provider: "anthropic", id }));
@@ -42,8 +43,7 @@ async function setup(options: { answer?: (questions: Record<string, any>, state:
     ...options.ctx,
   });
   if (options.concurrency !== undefined) {
-    mkdirSync(path.join(ctx.cwd, ".pi"), { recursive: true });
-    writeFileSync(path.join(ctx.cwd, ".pi", "pi-subagents.json"), JSON.stringify({ concurrency: options.concurrency }));
+    writeProjectConfig(ctx.cwd, "pi-subagents.json", { concurrency: options.concurrency });
   }
   await h.emit("session_start", { type: "session_start" }, ctx);
   const send = (channel: string, data: unknown) => { for (const fn of listeners.get(channel) ?? []) fn(data); };
@@ -217,3 +217,10 @@ test("only status and result calls read; run (the default), steer, stop and resu
   for (const action of ["status", "result"]) expect(subagentCallReadOnly({ action, id: "x" })).toBe(true);
   for (const input of [{}, { action: "run", task: "x" }, { action: "steer" }, { action: "stop" }, { action: "resume" }]) expect(subagentCallReadOnly(input)).toBe(false);
 });
+
+/** Write a plugin setting where the plugin reads it: this project's directory under ~/.pi/agent/projects. */
+function writeProjectConfig(cwd: string, name: string, value: unknown) {
+  const file = projectConfigFile(cwd, name);
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, JSON.stringify(value));
+}

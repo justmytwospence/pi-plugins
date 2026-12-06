@@ -91,9 +91,9 @@ Interactive-shell is inline-only. If Pi's private transcript layout is not recog
 
 Diagnostics make no model calls or files, and inspection does not render the editor/widget or create an acknowledgement. Inclusion in component output is not proof that you saw or accepted an offer. Typing a diagnostic command can itself hide an offer; preceding evidence remains in the trace.
 
-Files merge in order: `~/.config/agents/next-prompt.json`, `~/.pi/agent/next-prompt.json`, `<project>/.agents/next-prompt.json`, then `<project>/.pi/next-prompt.json`. Shared user settings honor `$XDG_CONFIG_HOME`. Objects merge, while arrays and scalar values replace earlier values. A value whose type does not match the default (for example a string where a number belongs, or a non-finite number) is ignored.
+Files merge in order: `~/.pi/agent/next-prompt.json`, then the project's `next-prompt.json` in its [project settings directory](/guides/project-config/). A repository's own `.pi/` and `.agents/` files are not read. Objects merge, while arrays and scalar values replace earlier values. A value whose type does not match the default (for example a string where a number belongs, or a non-finite number) is ignored.
 
-This project `.pi/next-prompt.json` keeps the default acceptance keys and length while disabling classifier validation:
+This project `next-prompt.json` keeps the default acceptance keys and length while disabling classifier validation:
 
 ```json
 {

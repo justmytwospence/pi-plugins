@@ -40,7 +40,7 @@ The steps and stops are code. The agent is woken for a red check, a red CI, or r
 
 ## Configure
 
-`~/.pi/agent/pi-ship.json`, with a repository's `.pi/pi-ship.json` on top (objects merge). Every key is optional; these are the defaults:
+`~/.pi/agent/pi-ship.json`, with this project's `pi-ship.json` under `~/.pi/agent/projects/` ([Project settings](https://pi-plugins.vercel.app/guides/project-config/)) on top (objects merge). Every key is optional; these are the defaults:
 
 ```json
 {

@@ -7,7 +7,7 @@ Per-model-call trends for a Pi session: context %, effort (thinking level), toke
 
 History is rebuilt from the current branch's session entries, so it survives resume, reload, `/tree` and compaction.
 
-Settings (optional) in `~/.pi/agent/pi-trends.json`, overridden by `.pi/pi-trends.json`:
+Settings (optional) in `~/.pi/agent/pi-trends.json`, overridden by this project's `pi-trends.json` under `~/.pi/agent/projects/` ([Project settings](https://pi-plugins.vercel.app/guides/project-config/)):
 
 ```json
 { "widget": false, "shortcut": "alt+g", "placement": "belowEditor" }

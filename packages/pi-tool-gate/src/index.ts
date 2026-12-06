@@ -2,7 +2,7 @@
 // a short list of dangerous ones is always held); Jev, through Pi's own classifier models, judges
 // the gray zone. A held call is first blocked with Jev's explanation and suggested workaround; the
 // agent works around it or makes its case and retries, and only that retry is put to you, with the
-// case. Project rules in `.agents/tool-gate-rules.md` (or `.pi/`) are checked on every judged
+// case. Project rules in this project's `tool-gate-rules.md` under `~/.pi/agent/projects/` are checked on every judged
 // call. Without Jev the gate falls back to Pi's tool hints.
 //
 // Workflow and approvals are independent (see modes.ts): Shift+Tab cycles work/chat/plan;
@@ -32,7 +32,7 @@ import {
 import { isRecord } from "./config.ts";
 import { delegatedPlanText, inScratch, planEditBlockReason, planShellBlockReason, repoWriteCandidates } from "./plan-scope.ts";
 import { loadConfig, loadConfigReport, policyIssues, policyFiles } from "./policy-config.ts";
-import { type ProjectContext, ProjectResolutionError, projectContextSync, projectFiles, projectSaveFile, resolveProject } from "./project.ts";
+import { type ProjectContext, ProjectResolutionError, projectContextSync, projectPolicyFile, resolveProject } from "./project.ts";
 import {
   DEFAULT_DIRECTORIES,
   type DirectoriesConfig,
@@ -42,6 +42,7 @@ import {
   describePolicy,
   effectiveDirectories,
   grantKey,
+  ownPolicyPaths,
   resolvePolicy,
   shown,
   under,
@@ -194,7 +195,7 @@ export interface GateConfig extends Record<string, unknown> {
   approvalShortcut: string;
   /** Which directories this project reads and writes without asking (dirs.ts). */
   directories: DirectoriesConfig;
-  persistence: { project: "local" | "shared"; userWritable: boolean };
+  persistence: { userWritable: boolean };
   /** Plan workflow shell commands: `scoped` lets those that leave the repository unchanged through (then approvals); `read-only` allows only reads. */
   planShell: "scoped" | "read-only";
 }
@@ -217,7 +218,7 @@ export const DEFAULT_CONFIG: GateConfig = {
   cycleShortcut: "shift+tab",
   approvalShortcut: "alt+a",
   directories: DEFAULT_DIRECTORIES,
-  persistence: { project: "local", userWritable: true },
+  persistence: { userWritable: true },
   planShell: "scoped",
 };
 
@@ -585,7 +586,8 @@ export default function toolGate(pi: ExtensionAPI) {
   /** The directory policy as granted: config, saved and session folder grants, and a worktree's main checkout (read). */
   const directoriesFor = async (cwd: string): Promise<DirectoriesConfig> => {
     const { root, main } = await contextFor(cwd);
-    return effectiveDirectories(config.directories, [...sessionDirs, ...localDirs.keys()], main !== root ? main : undefined);
+    const dirs = effectiveDirectories(config.directories, [...sessionDirs, ...localDirs.keys()], main !== root ? main : undefined);
+    return { ...dirs, derived: [...dirs.derived, ...ownPolicyPaths()] };
   };
   /** Files this session downloaded (downloads.ts), rebuilt from the branch on start and tree moves. */
   let downloads = new Downloads();
@@ -603,7 +605,7 @@ export default function toolGate(pi: ExtensionAPI) {
   let erroredPolicyFiles: string[] = [];
   let policyDiagnostics: string[] = [];
   let warnedPolicy = false;
-  let fileDirs: Array<DirGrant & { source: string; writable: boolean; shared: boolean }> = [];
+  let fileDirs: Array<DirGrant & { source: string; writable: boolean }> = [];
   const MANAGED = "User rules are managed. Edit their source and deploy it; this command made no changes.";
 
   const annotations = (tool: string): Annotations | undefined => {
@@ -1011,7 +1013,7 @@ export default function toolGate(pi: ExtensionAPI) {
   const projectOf = async (cwd: string) => [(await contextFor(cwd)).root];
   const policyFor = async (cwd: string): Promise<Policy> => resolvePolicy(await directoriesFor(cwd), await projectOf(cwd));
   const projectKey = async (cwd: string) => (await contextFor(cwd)).main;
-  const destination = async (cwd: string) => projectSaveFile(await contextFor(cwd), config.persistence.project);
+  const destination = async (cwd: string) => projectPolicyFile(await contextFor(cwd));
   /** Reload what is saved (this project's grants, the config files) and merge it with the session's rules. */
   const refreshRules = async (cwd: string, resolve = true) => {
     let project: ProjectContext;
@@ -1035,13 +1037,12 @@ export default function toolGate(pi: ExtensionAPI) {
     const local = localGrants(loadGrants(project.main), grantsFile());
     localRules = local.rules;
     localDirs = new Map(local.dirs.map((d) => [d.key, { key: d.key, access: d.access, dir: d.dir }]));
-    const files = loadFileRules(project, config.persistence);
+    const files = loadFileRules(project, { userWritable: config.persistence.userWritable });
     const issues = policyIssues(project);
     const legacyErrors = legacyGrantErrors();
     policyLoadErrors = [...issues.map(issue => issue.message), ...legacyErrors];
     erroredPolicyFiles = [...issues.map(issue => issue.file), ...(legacyErrors.length ? [grantsFile()] : [])];
     fileDirs = [];
-    const target = projectSaveFile(project, config.persistence.project);
     const userFile = userRulesFile();
     for (const file of policyFiles(project)) {
       try {
@@ -1052,11 +1053,10 @@ export default function toolGate(pi: ExtensionAPI) {
           if (!Array.isArray(entries)) continue;
           for (const dir of entries) if (typeof dir === "string") {
             const absolute = path.resolve(project.root, expandHome(dir));
-            const user = file === userFile || !projectFiles(project).includes(file);
+            const user = file === userFile;
             fileDirs.push({
               key: `dir:${access}:${absolute}`, access, dir, source: file,
-              writable: user ? file === userFile && config.persistence.userWritable : file === target,
-              shared: user || file !== path.join(project.main, ".pi", "tool-gate.local.json"),
+              writable: user ? config.persistence.userWritable : true,
             });
           }
         }
@@ -1183,7 +1183,7 @@ export default function toolGate(pi: ExtensionAPI) {
         const shownItems = offer ? items.map((item, i) => clip(offer.kind === "dirs" ? (offer.labels[i] ?? item) : item, 200)) : [];
         const noun = offer?.kind === "dirs" ? "Folder" : "Rule";
         // One flat line per rule or folder: an indented list under a header reads as a dialog Collie cannot read.
-        const saves = canSave ? `${shown(await destination(ctx.cwd))} (${config.persistence.project})` : oneOff ? "this session only (one-off command)" : undefined;
+        const saves = canSave ? shown(await destination(ctx.cwd)) : oneOff ? "this session only (one-off command)" : undefined;
         const grant = shownItems.length ? [...shownItems.map((s) => `${noun}: ${s}`), ...(saves ? [canSave ? `Project saves: ${saves}` : `Saves: ${saves}`] : [])] : undefined;
         const presented = describeCallPresentation(q.tool, q.input);
         const agent = q.held !== undefined || q.agentCase !== undefined
@@ -1904,7 +1904,6 @@ export default function toolGate(pi: ExtensionAPI) {
     await refreshRules(cwd);
     return {
       project: shown((await contextFor(cwd)).root),
-      projectPersistence: config.persistence.project,
       userWritable: config.persistence.userWritable,
       sources: () => policyFiles(projectContext ?? cwd).filter((file) => { try { readFileSync(file); return true; } catch { return false; } }),
       diagnostics: () => policyDiagnostics,

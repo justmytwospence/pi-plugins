@@ -69,9 +69,9 @@ Commands, shell input, steering, running-agent follow-ups and extension-generate
 | `/cache-guard fresh` | Start a linked session using the editor's text. |
 | `/cache-guard on` or `/cache-guard off` | Toggle warnings, clock and transcript notices for this session. |
 
-Configuration merges from `~/.config/agents/cache-guard.json`, `~/.pi/agent/cache-guard.json`, `<project>/.agents/cache-guard.json`, then `<project>/.pi/cache-guard.json`. Later values win and objects merge. `$XDG_CONFIG_HOME` is honored for shared settings.
+Configuration merges from `~/.config/agents/cache-guard.json`, `~/.pi/agent/cache-guard.json`, then the project's `cache-guard.json` in its [project settings directory](/guides/project-config/). Later values win and objects merge. `$XDG_CONFIG_HOME` is honored for shared settings.
 
-For warning-only operation, place this in `.pi/cache-guard.json`:
+For warning-only operation, place this in the project's `cache-guard.json`:
 
 ```json
 {

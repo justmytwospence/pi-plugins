@@ -1,11 +1,12 @@
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { bashPathAccess } from "../src/bash.ts";
-import { DEFAULT_DIRECTORIES, canRead, canWrite, canonicalPath, describePolicy, effectiveDirectories, resolvePolicy, scopeOf, under, violations } from "../src/dirs.ts";
+import { DEFAULT_DIRECTORIES, canRead, canWrite, canonicalPath, describePolicy, effectiveDirectories, ownPolicyPaths, resolvePolicy, scopeOf, under, violations } from "../src/dirs.ts";
 import { Downloads, downloadedRunReasons, trackCall, trackCommand } from "../src/downloads.ts";
 import toolGate from "../src/index.ts";
+import { projectConfigDir } from "../src/project-config.ts";
 import { assistantEntry, fakeJev, harness, userEntry } from "./harness.ts";
 
 const H = homedir();
@@ -282,11 +283,24 @@ describe("policy", () => {
   });
 });
 
+describe("tool-gate's own policy", () => {
+  test("ownPolicyPaths holds writes to tool-gate policy even under a write grant on home", () => {
+    const agent = "/home/u/.pi/agent";
+    const proj = "/home/u/Projects/x";
+    const policy = resolvePolicy({ ...DEFAULT_DIRECTORIES, write: ["/home/u"], derived: ownPolicyPaths(agent) }, [proj]);
+    const file = `${agent}/projects/home/Projects/x/tool-gate.json`;
+    const found = violations(policy, { reads: [], writes: [file] });
+    expect(found).toHaveLength(1);
+    expect(found[0]?.hint).toMatch(/tool-gate policy/u);
+    expect(violations(policy, { reads: [file], writes: [`${agent}/tool-gate.json`, `${agent}/tool-gate-rules.md`] })).toHaveLength(2);
+    expect(violations(policy, { reads: [], writes: [`${agent}/plans/p.md`] })).toEqual([]);
+  });
+});
+
 describe("the gate", () => {
   let configDir: string;
   beforeEach(() => {
     configDir = mkdtempSync(path.join(tmpdir(), "pi-tool-gate-dirs-"));
-    vi.stubEnv("XDG_CONFIG_HOME", path.join(configDir, "xdg"));
     vi.stubEnv("PI_CODING_AGENT_DIR", path.join(configDir, "pi"));
   });
   afterEach(() => {
@@ -307,8 +321,8 @@ describe("the gate", () => {
   function setup(directories?: Record<string, unknown>, cwd = path.join(configDir, "app")) {
     mkdirSync(cwd, { recursive: true });
     if (directories) {
-      mkdirSync(path.join(configDir, "xdg", "agents"), { recursive: true });
-      writeFileSync(path.join(configDir, "xdg", "agents", "tool-gate.json"), JSON.stringify({ directories }));
+      mkdirSync(path.join(configDir, "pi"), { recursive: true });
+      writeFileSync(path.join(configDir, "pi", "tool-gate.json"), JSON.stringify({ directories }));
     }
     const h = harness({ nonGitCwd: cwd });
     toolGate(h.pi);
@@ -372,7 +386,8 @@ describe("the gate", () => {
     expect((await h.emit("tool_call", call("read", { path: "~/Projects/axb/a.ts" }, "different-retry"), ctx) as any)?.block).toBe(true);
     expect(ctx.ui.selects).toHaveLength(3);
     expect(ctx.ui.selects[2]?.options).toContain("Allow folder in this project");
-    expect(() => readFileSync(path.join(ctx.cwd, ".pi", "tool-gate.local.json"))).toThrow();
+    expect(() => readFileSync(path.join(projectConfigDir(ctx.cwd), "tool-gate.json"))).toThrow();
+    expect(existsSync(path.join(ctx.cwd, ".pi"))).toBe(false);
   });
 
   test("a project grant outlives the session and can be revoked with /gate grants", async () => {
@@ -384,7 +399,7 @@ describe("the gate", () => {
     first.ctx.ui.selectAnswers.push("Allow folder in this project");
     expect(await first.h.emit("tool_call", call("read", { path: "~/Downloads/shot.png" }, "t2"), first.ctx)).toBeUndefined();
     expect(first.ctx.ui.selects[0]?.options.slice(1, 3)).toEqual(["Allow folder for this session", "Allow folder in this project"]);
-    const saved = path.join(first.ctx.cwd, ".pi", "tool-gate.local.json");
+    const saved = path.join(projectConfigDir(first.ctx.cwd), "tool-gate.json");
     const stored = JSON.parse(readFileSync(saved, "utf8"));
     expect(stored.directories.read).toEqual(["~/Downloads"]);
 
@@ -395,7 +410,7 @@ describe("the gate", () => {
     expect(await second.h.emit("tool_call", call("read", { path: "~/Downloads/other.pdf" }), second.ctx)).toBeUndefined();
     expect(second.ctx.ui.selects).toHaveLength(0);
 
-    second.ctx.ui.selectAnswers.push("folder: reads in ~/Downloads (project (local))", "Remove");
+    second.ctx.ui.selectAnswers.push("folder: reads in ~/Downloads (project)", "Remove");
     await second.h.commands.get("gate").handler("grants", second.ctx);
     expect(JSON.parse(readFileSync(saved, "utf8"))).toEqual({});
     const again: any = await second.h.emit("tool_call", call("read", { path: "~/Downloads/other.pdf" }, "t3"), second.ctx);

@@ -5,6 +5,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { AgentSession } from "@earendil-works/pi-coding-agent";
 import { downloadsOf } from "../src/downloads.ts";
+import { projectConfigDir } from "../src/project-config.ts";
 import toolGate, { blockedBy, declinedMessage, CLASSIFIER_UNAVAILABLE, DECLINED, DECLINED_WITH_MESSAGE, DECLINED_WITH_MESSAGE_END, DEFAULT_CONFIG, judgeStateOf, scriptOfCall } from "../src/index.ts";
 import { APPROVAL_ENTRY, WORKFLOW_ENTRY, WORKFLOW_SET, WORKFLOW_CYCLE, MODE_CYCLE, MODE_CHANGED, MODE_SET, PLAN_PROVIDER } from "../src/modes.ts";
 import { settingsCycles } from "../src/settings-cycle.ts";
@@ -19,7 +20,6 @@ import * as views from "../src/view.ts";
 let configDir: string;
 beforeEach(() => {
   configDir = mkdtempSync(path.join(tmpdir(), "pi-tool-gate-config-"));
-  vi.stubEnv("XDG_CONFIG_HOME", path.join(configDir, "xdg"));
   vi.stubEnv("PI_CODING_AGENT_DIR", path.join(configDir, "pi"));
 });
 afterEach(() => {
@@ -579,8 +579,8 @@ describe("pending decisions are invalidated by mode and branch changes", () => {
 describe("resolved project policy integration", () => {
   const git = (dir: string, ...args: string[]) => execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" });
   const writePolicy = (dir: string, value: unknown) => {
-    mkdirSync(path.join(dir, ".pi"), { recursive: true });
-    writeFileSync(path.join(dir, ".pi", "tool-gate.json"), JSON.stringify(value));
+    mkdirSync(projectConfigDir(dir), { recursive: true });
+    writeFileSync(path.join(projectConfigDir(dir), "tool-gate.json"), JSON.stringify(value));
   };
   function actualGit(cwd: string) {
     const h = harness({ exec: (cmd, args) => {
@@ -597,7 +597,7 @@ describe("resolved project policy integration", () => {
     const nested = path.join(root, "components");
     mkdirSync(nested);
     writePolicy(root, { pushBack: false, permissions: { allow: ["Edit(src/**)"], deny: ["Bash(npm publish:*)"] } });
-    writeFileSync(path.join(root, ".pi", "tool-gate-rules.md"), "- Never deploy production.\n");
+    writeFileSync(path.join(projectConfigDir(root), "tool-gate-rules.md"), "- Never deploy production.\n");
     for (const cwd of [root, nested]) {
       const s = actualGit(cwd);
       await s.h.emit("session_start", {}, s.ctx);
@@ -607,22 +607,28 @@ describe("resolved project policy integration", () => {
       expect(s.jev.calls[0]?.questions["rule::0"].instructions).toContain("Never deploy production.");
     }
   });
-  test("a worktree uses only active shared policy, inherits main local saves, and saves locally to main", async () => {
+  test("a worktree shares its main checkout's central policy, ignores repository files, and saves there", async () => {
     const root = realpathSync(configDir);
     git(root, "init", "-q");
     git(root, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-qm", "test: initialize fixture");
     const worktree = path.join(root, "worktree");
     git(root, "worktree", "add", "-qb", "fixture", worktree);
-    writePolicy(root, { permissions: { deny: ["Bash(npm test:*)"] } });
-    writePolicy(worktree, { defaultMode: "manual", permissions: { allow: ["Bash(npm test:*)"] } });
-    writeFileSync(path.join(root, ".pi", "tool-gate.local.json"), JSON.stringify({ permissions: { allow: ["web_fetch"] }, unrelated: 7 }));
+    writePolicy(root, { defaultMode: "manual", permissions: { allow: ["Bash(npm test:*)", "web_fetch"] }, unrelated: 7 });
+    // Repository files, in the worktree or the main checkout, are not policy.
+    for (const dir of [root, worktree]) {
+      mkdirSync(path.join(dir, ".pi"), { recursive: true });
+      writeFileSync(path.join(dir, ".pi", "tool-gate.json"), JSON.stringify({ permissions: { deny: ["Bash(npm test:*)"] } }));
+    }
     const s = actualGit(worktree);
     await s.h.emit("session_start", {}, s.ctx);
     expect(await s.h.emit("tool_call", call("bash", { command: "npm test" }), s.ctx)).toBeUndefined();
     expect(await s.h.emit("tool_call", call("web_fetch", {}), s.ctx)).toBeUndefined();
     s.ctx.ui.selectAnswers.push("Allow rule in this project");
     expect(await s.h.emit("tool_call", call("bash", { command: "npm publish" }), s.ctx)).toBeUndefined();
-    expect(JSON.parse(readFileSync(path.join(root, ".pi", "tool-gate.local.json"), "utf8"))).toEqual({ unrelated: 7, permissions: { allow: ["web_fetch", "Bash(npm publish:*)"] } });
+    expect(JSON.parse(readFileSync(path.join(projectConfigDir(root), "tool-gate.json"), "utf8"))).toEqual({
+      defaultMode: "manual", unrelated: 7, permissions: { allow: ["Bash(npm test:*)", "web_fetch", "Bash(npm publish:*)"] },
+    });
+    expect(existsSync(path.join(worktree, ".pi", "tool-gate.local.json"))).toBe(false);
     expect(s.jev.calls).toHaveLength(0);
   });
 });
@@ -657,9 +663,8 @@ test.each([
   }
   expect(ctx.ui.selects).toHaveLength(0);
   expect(jev.calls).toHaveLength(0);
-  for (const file of ["tool-gate.json", "tool-gate.local.json"]) {
-    expect(() => readFileSync(path.join(root, ".pi", file))).toThrow();
-  }
+  expect(() => readFileSync(path.join(projectConfigDir(root), "tool-gate.json"))).toThrow();
+  expect(existsSync(path.join(root, ".pi"))).toBe(false);
 });
 
 test("invalid Git main-checkout metadata blocks calls without writing local state", async () => {
@@ -675,7 +680,8 @@ test("invalid Git main-checkout metadata blocks calls without writing local stat
   }
   expect(ctx.ui.selects).toHaveLength(0);
   expect(jev.calls).toHaveLength(0);
-  expect(() => readFileSync(path.join(root, ".pi/tool-gate.local.json"))).toThrow();
+  expect(() => readFileSync(path.join(projectConfigDir(root), "tool-gate.json"))).toThrow();
+  expect(existsSync(path.join(root, ".pi"))).toBe(false);
 });
 
 /** A real Git checkout whose lookups can be made to time out or fail on demand. */
@@ -1113,8 +1119,8 @@ test("when Jev sees no workaround, the agent is told it is the user's decision",
 test("project rules are judged and quoted back", async () => {
   const dir = path.join(configDir, "rules-project");
   const { h, jev, ctx } = setup({ ...safe, "rule::0": { type: "bool", probability: 0.95 } }, { cwd: dir });
-  mkdirSync(`${dir}/.pi`);
-  writeFileSync(`${dir}/.pi/tool-gate-rules.md`, "- Never edit files under dist/.\n");
+  mkdirSync(projectConfigDir(dir), { recursive: true });
+  writeFileSync(path.join(projectConfigDir(dir), "tool-gate-rules.md"), "- Never edit files under dist/.\n");
   ctx.cwd = dir;
   await h.emit("before_agent_start", { prompt: "x" }, ctx);
   const result: any = await h.emit("tool_call", call("edit", { path: "dist/index.js", edits: [] }), ctx);
@@ -1361,7 +1367,7 @@ test("codemode outer allowance does not authorize a nested failed call", async (
 });
 
 test("explicit asks bypass classification and explicit allows survive its absence", async () => {
-  const dir = path.join(configDir, "xdg", "agents");
+  const dir = path.join(configDir, "pi");
   mkdirSync(dir, { recursive: true });
   writeFileSync(path.join(dir, "tool-gate.json"), JSON.stringify({ permissions: { ask: ["Bash(npm publish)"], allow: ["Bash(npm test)"] } }));
   const { h, ctx, jev } = setup({});

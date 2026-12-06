@@ -9,6 +9,15 @@ import { SYSTEM1_CHANGED, type System1Backend, askSystem1 } from "../src/system1
 import { FAMILY_CHANNEL } from "../src/family-contract.ts";
 import { harness, usage } from "./harness.ts";
 import { fakeUI } from "./ui-helpers.ts";
+import { projectConfigFile } from "../src/project-config.ts";
+
+/** Write a plugin setting where the plugin reads it: this project's directory under ~/.pi/agent/projects. */
+function writeProjectConfig(cwd: string, name: string, value: unknown) {
+  const file = projectConfigFile(cwd, name);
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, JSON.stringify(value));
+}
+
 
 beforeAll(() => initTheme("dark"));
 const cleanup: Array<() => unknown | Promise<unknown>> = [];
@@ -29,8 +38,7 @@ async function setup(backend: System1Backend | System1Backend[], classify?: (mod
   vi.stubEnv("PI_CODING_AGENT_DIR", dir);
   const select = (selected: System1Backend | System1Backend[]) => writeFileSync(path.join(dir, "system1.json"), JSON.stringify(Array.isArray(selected) ? { waterfall: selected, backend: selected[0] } : { backend: selected }));
   select(backend);
-  mkdirSync(path.join(dir, ".pi"));
-  writeFileSync(path.join(dir, ".pi/pi-subagents.json"), JSON.stringify({ providerTiers: { worker: { fast: "worker/small", balanced: "worker/mid", strong: "worker/big" } } }));
+  writeProjectConfig(dir, "pi-subagents.json", { providerTiers: { worker: { fast: "worker/small", balanced: "worker/mid", strong: "worker/big" } } });
   setPiInvocation({ command: process.execPath, args: [path.join(import.meta.dirname, "fixtures/fake-pi-loop.mjs")] });
   const calls: Array<{ model: any; options: any }> = [];
   const registry = {
@@ -155,7 +163,7 @@ test("whole-chain exhaustion keeps explicit pins and deterministic defaults", as
 
 test("a disabled adaptive classifier remains disabled in Decisions mode", async () => {
   const env = await setup("openai-decisions");
-  writeFileSync(path.join(env.ctx.cwd, ".pi/pi-subagents.json"), JSON.stringify({ jev: { enabled: false }, providerTiers: { worker: { balanced: "worker/mid" } } }));
+  writeProjectConfig(env.ctx.cwd, "pi-subagents.json", { jev: { enabled: false }, providerTiers: { worker: { balanced: "worker/mid" } } });
   await env.h.emit("session_start", {}, env.ctx);
   const run = (await env.run({ agent: "worker" })).details.runs[0];
   expect(env.calls).toHaveLength(0);

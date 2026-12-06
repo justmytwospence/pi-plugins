@@ -13,7 +13,7 @@ The session switches only if you have not changed model or sent a turn while quo
 
 ## Configuration
 
-Set `order` in `~/.pi/agent/model-waterfall.json` or `<cwd>/.pi/model-waterfall.json`. For example, to opt Muse in after the default three:
+Set `order` in `~/.pi/agent/model-waterfall.json` or this project's `model-waterfall.json` under `~/.pi/agent/projects/` ([Project settings](https://pi-plugins.vercel.app/guides/project-config/)). For example, to opt Muse in after the default three:
 
 ```json
 { "order": ["anthropic", "openai", "google", "muse-code"] }

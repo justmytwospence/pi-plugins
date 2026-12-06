@@ -13,6 +13,7 @@ import { harness } from "./harness.ts";
 import { fakeUI } from "./ui-helpers.ts";
 import { FAMILY_CHANNEL, type PreparedAgent } from "../src/family-contract.ts";
 import { type System1Notice, encodeSystem1Notice, notifySystem1Notice, parseSystem1Notice, resetSystem1Runtime } from "../src/system1.ts";
+import { projectConfigFile } from "../src/project-config.ts";
 
 const explicit = { agent: "general", model: "p/m", thinking: "low" };
 const tick = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
@@ -240,8 +241,7 @@ test("a foreground call running at a reload returns, and its result arrives as a
 test("a parallel call keeps its unread members together across a reload and notes what never started", async () => {
   const s = session();
   const first = await s.runtime();
-  mkdirSync(path.join(s.cwd, ".pi"), { recursive: true });
-  writeFileSync(path.join(s.cwd, ".pi", "pi-subagents.json"), JSON.stringify({ concurrency: 1 }));
+  writeProjectConfig(s.cwd, "pi-subagents.json", { concurrency: 1 });
   await first.run({ tasks: ["first member", "second member", "third member"].map((task) => ({ ...explicit, task })), async: true });
   expect(s.children).toHaveLength(1);
   (s.children[0] as any).finish("done");
@@ -369,3 +369,10 @@ test("a parked run nobody adopts within 30 seconds is stopped, and then reads as
   await tick();
   expect(first.stale).toEqual([]);
 });
+
+/** Write a plugin setting where the plugin reads it: this project's directory under ~/.pi/agent/projects. */
+function writeProjectConfig(cwd: string, name: string, value: unknown) {
+  const file = projectConfigFile(cwd, name);
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, JSON.stringify(value));
+}

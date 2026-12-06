@@ -170,8 +170,7 @@ Read in this order, each merged on top of the last (objects merge, other values 
 
 1. `~/.config/agents/cache-guard.json` (`$XDG_CONFIG_HOME/agents/` if set), shared with the other ports
 2. `~/.pi/agent/cache-guard.json` (`$PI_CODING_AGENT_DIR/` if set), Pi-only; `/cache-guard jev` writes here
-3. `<project>/.agents/cache-guard.json`
-4. `<project>/.pi/cache-guard.json`
+3. this project's `cache-guard.json` in its settings directory under `~/.pi/agent/projects/` ([Project settings](https://pi-plugins.vercel.app/guides/project-config/)); a repository's own `.pi/` and `.agents/` files are not read
 
 Pi reads `warm.enabled`, `warm.minSavings`, `warm.idleMinutes` and `warm.returnHazard`; it ignores `warm.continuationProbability`, `warm.prompt` and `warn.confirmSeconds`, which are for ports that have no replay or can only block a prompt. Defaults for the rest:
 

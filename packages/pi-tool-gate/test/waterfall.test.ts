@@ -15,7 +15,6 @@ let stop: (() => Promise<unknown>) | undefined;
 beforeEach(() => {
   dir = mkdtempSync(path.join(tmpdir(), "pi-tool-gate-waterfall-"));
   vi.stubEnv("PI_CODING_AGENT_DIR", path.join(dir, "pi"));
-  vi.stubEnv("XDG_CONFIG_HOME", path.join(dir, "xdg"));
   vi.stubGlobal("fetch", vi.fn(() => { throw new Error("Unexpected live request in offline gate test"); }));
 });
 afterEach(async () => {

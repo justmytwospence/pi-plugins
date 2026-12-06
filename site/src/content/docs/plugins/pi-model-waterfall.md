@@ -9,7 +9,7 @@ plugin: pi-model-waterfall
 - **Use it for:** Starting a new interactive session on the first eligible subscription model instead of always on Pi's default.
 - **Enable:** Select `packages/pi-model-waterfall/src/index.ts` with [`pi config`](/guides/install/#enable-an-explicit-subset). The [status footer](/plugins/pi-status-footer/) is optional.
 - **Controls:** `/waterfall` shows the startup choice and each active rung's state without a quota read or model request. `/model` remains independent.
-- **Settings:** Configure the active order in `~/.pi/agent/model-waterfall.json` or `<cwd>/.pi/model-waterfall.json`. A window at **95% used or above** disqualifies its rung.
+- **Settings:** Configure the active order in `~/.pi/agent/model-waterfall.json` or the project's `model-waterfall.json` ([project settings directory](/guides/project-config/)). A window at **95% used or above** disqualifies its rung.
 - **Requirements, cost & privacy:** Account-bound, read-only quota checks. Missing, invalid, stale or reset-due data disqualifies a rung. No credentials cross the presentation event.
 - **Integrations & limits:** Optional footer and startup-splash snapshot. It acts only on `startup` and `new` interactive sessions without `--model`, `-m` or `--provider`; it never switches mid-session.
 
@@ -31,7 +31,7 @@ The optional credential-free snapshot exposes the configured order and states (`
 
 ## Configure the order
 
-For example, to opt Muse in after the default three, put this JSON in `~/.pi/agent/model-waterfall.json` or `<cwd>/.pi/model-waterfall.json`:
+For example, to opt Muse in after the default three, put this JSON in `~/.pi/agent/model-waterfall.json` or the project's `model-waterfall.json`:
 
 ```json
 { "order": ["anthropic", "openai", "google", "muse-code"] }

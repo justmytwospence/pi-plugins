@@ -1,9 +1,9 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 
-import { agentDir, sharedConfigDir, isRecord } from "./config.ts";
+import { agentDir, isRecord } from "./config.ts";
 import { parseLegacyCombinedMode } from "./modes.ts";
-import { projectFiles, type ProjectContext } from "./project.ts";
+import { projectPolicyFile, type ProjectContext } from "./project.ts";
 
 function context(project: ProjectContext | string): ProjectContext {
   return typeof project === "string"
@@ -12,11 +12,7 @@ function context(project: ProjectContext | string): ProjectContext {
 }
 
 function configFiles(name: string, project: ProjectContext | string): string[] {
-  return [
-    path.join(sharedConfigDir(), `${name}.json`),
-    path.join(agentDir(), `${name}.json`),
-    ...projectFiles(context(project)).map(file => path.join(path.dirname(file), path.basename(file).replace("tool-gate", name))),
-  ];
+  return [path.join(agentDir(), `${name}.json`), projectPolicyFile(context(project), `${name}.json`)];
 }
 
 /** All user and project JSON sources, in low-to-high precedence order. */
@@ -85,9 +81,9 @@ function tightenOnly(file: string, value: Record<string, unknown>, ignored: Igno
 }
 
 /**
- * Merge user, active shared project and main local project config. Invalid files never throw;
+ * Merge your user file and this project's file (in `~/.pi/agent/projects`, keyed by the main checkout). Invalid files never throw;
  * policyErrors exposes diagnostics separately. Wrong-typed fields retain the earlier value.
- * Project files (the last three) may only tighten: loosening settings are dropped and reported in
+ * The project file (the last) may only tighten: loosening settings are dropped and reported in
  * `ignored`. A string retains the legacy launch-directory lookup; callers resolve Git roots asynchronously.
  */
 export function loadConfigReport<T extends Record<string, unknown>>(name: string, defaults: T, project: ProjectContext | string): { config: T; ignored: IgnoredSetting[] } {
@@ -96,12 +92,12 @@ export function loadConfigReport<T extends Record<string, unknown>>(name: string
   for (const [index, file] of configFiles(name, project).entries()) {
     const { value } = readPolicy(file);
     if (!value) continue;
-    const fromProject = index >= 2;
+    const fromProject = index >= 1;
     const settings = fromProject ? tightenOnly(file, value, ignored) : { ...value };
     const { persistence: rawPersistence, ...rest } = settings;
     if (isRecord(rawPersistence)) {
       const persistence = { ...rawPersistence };
-      if (persistence.project !== "local" && persistence.project !== "shared") delete persistence.project;
+      delete persistence.project;
       if (typeof persistence.userWritable !== "boolean") delete persistence.userWritable;
       merged = merge(merged, { ...rest, persistence }, [], fromProject);
     } else {

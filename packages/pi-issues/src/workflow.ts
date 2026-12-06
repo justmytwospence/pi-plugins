@@ -3,6 +3,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type Exec, run } from "./exec.ts";
+import { projectConfigDir } from "./project-config.ts";
 
 export type MergeMethod = "rebase" | "merge" | "squash";
 export type Land = { kind: "push" } | { kind: "merge"; method: MergeMethod };
@@ -26,7 +27,8 @@ export interface Config {
   task?: string;
 }
 
-export const CONFIG_PATH = ".pi/issues.json";
+/** The settings file, in this project's directory under `~/.pi/agent/projects` (project-config.ts). */
+export const CONFIG_FILE = "issues.json";
 
 export function parseConfig(text: string, path: string): Config {
   let raw: unknown;
@@ -59,12 +61,11 @@ interface RepoView {
 }
 
 export async function resolveWorkflow(exec: Exec, cwd: string, read: (path: string) => string | undefined = readIfExists): Promise<Workflow> {
-  const toplevel = (await run(exec, "git", ["rev-parse", "--show-toplevel"], cwd)).trim();
-  const path = join(toplevel, CONFIG_PATH);
-  const text = read(path);
-  const config = text === undefined ? {} : parseConfig(text, path);
   const common = (await run(exec, "git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], cwd)).trim();
   const root = common.replace(/\/\.git\/?$/u, "");
+  const path = join(projectConfigDir(root), CONFIG_FILE);
+  const text = read(path);
+  const config = text === undefined ? {} : parseConfig(text, path);
   const view = JSON.parse(
     await run(exec, "gh", ["repo", "view", "--json", "nameWithOwner,defaultBranchRef,rebaseMergeAllowed,mergeCommitAllowed,squashMergeAllowed"], root),
   ) as RepoView;
@@ -75,7 +76,7 @@ export async function resolveWorkflow(exec: Exec, cwd: string, read: (path: stri
   if (config.land === "push") land = { kind: "push" };
   else {
     const method = view.rebaseMergeAllowed ? "rebase" : view.mergeCommitAllowed ? "merge" : view.squashMergeAllowed ? "squash" : undefined;
-    if (!method) throw new Error(`${repo} allows no merge method; set land in ${CONFIG_PATH}`);
+    if (!method) throw new Error(`${repo} allows no merge method; set land in ${path}`);
     land = { kind: "merge", method };
   }
   return { repo, root, defaultBranch, base: config.base ?? defaultBranch, land, ...(config.task ? { task: config.task } : {}) };

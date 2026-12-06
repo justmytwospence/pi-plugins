@@ -39,7 +39,7 @@ It shows on its own when thresholds are hit, and you can override it either way:
 - `/pressure auto` hands it back to the thresholds.
 - `/pressure details` reports the current readings, levels, thresholds, where memory comes from, and the top five processes by CPU and by memory.
 
-Settings (optional) in `~/.pi/agent/pi-pressure.json`, overridden by `.pi/pi-pressure.json`. Defaults:
+Settings (optional) in `~/.pi/agent/pi-pressure.json`, overridden by this project's `pi-pressure.json` under `~/.pi/agent/projects/` ([Project settings](https://pi-plugins.vercel.app/guides/project-config/)). Defaults:
 
 ```json
 {

@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { projectConfigFile } from "./project-config.ts";
 import { expandTilde, type GuidanceFields, loadJsonConfig, loadLegacyConfig, validateGuidanceFields } from "./config-helpers.ts";
 
 interface TodoConfig {
@@ -37,7 +38,7 @@ export function loadConfig(cwd = process.cwd()): TodoConfig {
 		: join(homedir(), ".pi", "agent");
 	const userPath = join(agentDir, "pi-todo.json");
 	const user = existsSync(userPath) ? loadJsonConfig<TodoConfig>(userPath) : loadLegacyConfig<TodoConfig>();
-	const project = loadJsonConfig<TodoConfig>(join(cwd, ".pi", "pi-todo.json"));
+	const project = loadJsonConfig<TodoConfig>(projectConfigFile(cwd, "pi-todo.json", agentDir));
 	const merged = { ...user, ...project };
 	if (isObject(user.guidance) && isObject(project.guidance)) {
 		merged.guidance = { ...user.guidance, ...project.guidance };

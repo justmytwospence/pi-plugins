@@ -226,8 +226,8 @@ describe("settings", () => {
   test("env wins over the file, the file over the default", () => {
     const home = mkdtempSync(path.join(tmpdir(), "prose-width-"));
     expect(configuredMeasure({}, home)).toBe(80);
-    mkdirSync(path.join(home, ".config/agents"), { recursive: true });
-    writeFileSync(path.join(home, ".config/agents/prose-width.json"), '{ "width": 66 }');
+    mkdirSync(path.join(home, ".pi/agent"), { recursive: true });
+    writeFileSync(path.join(home, ".pi/agent/prose-width.json"), '{ "width": 66 }');
     expect(configuredMeasure({}, home)).toBe(66);
     expect(configuredMeasure({ PROSE_WIDTH: "off" }, home)).toBe(0);
   });

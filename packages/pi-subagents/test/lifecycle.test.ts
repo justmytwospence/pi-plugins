@@ -9,6 +9,15 @@ import { FAMILY_CHANNEL, type FamilyService, type PreparedAgent } from "../src/f
 import { SUBAGENT_ENV_CHANNEL } from "../src/child.ts";
 import { harness } from "./harness.ts";
 import { fakeUI, normalFocus } from "./ui-helpers.ts";
+import { projectConfigFile } from "../src/project-config.ts";
+
+/** Write a plugin setting where the plugin reads it: this project's directory under ~/.pi/agent/projects. */
+function writeProjectConfig(cwd: string, name: string, value: unknown) {
+  const file = projectConfigFile(cwd, name);
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, JSON.stringify(value));
+}
+
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -27,8 +36,7 @@ afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
 async function setup(concurrency = 1, exec?: (cmd: string, args: string[]) => any, withBg = false, hasUI = true) {
   vi.stubEnv("PI_CODING_AGENT_DIR", mkdtempSync(path.join(tmpdir(), "subagents-owner-")));
   const cwd = mkdtempSync(path.join(tmpdir(), "subagents-queue-"));
-  mkdirSync(path.join(cwd, ".pi"));
-  writeFileSync(path.join(cwd, ".pi/pi-subagents.json"), JSON.stringify({ concurrency }));
+  writeProjectConfig(cwd, "pi-subagents.json", { concurrency });
   const children: Child[] = [];
   const spawned = deferred<void>();
   vi.spyOn(Child.prototype, "start").mockImplementation(function (this: Child) {

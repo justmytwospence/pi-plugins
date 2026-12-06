@@ -1,12 +1,13 @@
 /** Real editor/stash composition. Only the extension API transport is the shared fake. */
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { CustomEditor, SessionManager } from "@earendil-works/pi-coding-agent";
 import { CURSOR_MARKER, TuiMainScreen, type Component, type ProgramStatus, type Terminal } from "@earendil-works/pi-tui";
 import { afterEach, expect, test, vi } from "vitest";
 import nextPrompt from "../src/index.ts";
 import { fakeJev, harness } from "./harness.ts";
+import { projectConfigFile } from "../src/project-config.ts";
 
 // Test-only sibling imports keep next-prompt independently installable.
 const { MainEditor } = await import(new URL("../../pi-vim/src/main-editor.ts", import.meta.url).href);
@@ -59,10 +60,10 @@ type Options = { vim?: boolean; nextFirst?: boolean; fallback?: boolean; stash?:
 async function fixture(options: Options = {}) {
   vi.useFakeTimers();
   const cwd = mkdtempSync(join(tmpdir(), "next-editor-"));
-  mkdirSync(join(cwd, ".pi"));
-  writeFileSync(join(cwd, ".pi", "next-prompt.json"), JSON.stringify({ jev: { enabled: false } }));
   vi.stubEnv("PI_CODING_AGENT_DIR", cwd);
-  vi.stubEnv("XDG_CONFIG_HOME", cwd);
+  const configFile = projectConfigFile(cwd, "next-prompt.json");
+  mkdirSync(dirname(configFile), { recursive: true });
+  writeFileSync(configFile, JSON.stringify({ jev: { enabled: false } }));
   const priorStash = globals[STASH_KEY], priorLease = globals[LEASE];
   delete globals[STASH_KEY]; delete globals[LEASE];
   const h = harness();

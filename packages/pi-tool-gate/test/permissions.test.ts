@@ -29,6 +29,7 @@ import {
   suggest,
   userRulesFile,
 } from "../src/permissions.ts";
+import { projectPolicyFile } from "../src/project.ts";
 
 const ROOT = "/Users/me/Projects/app";
 const call = (tool: string, input: Record<string, unknown>): Call => ({ tool, input, cwd: ROOT, root: ROOT });
@@ -478,7 +479,7 @@ describe("paths", () => {
     const parsed = parseRule("Read(/notes/**)", { sourceDir: "/home/u/.pi/agent" });
     expect(parsed.ok).toBe(true);
     if (!parsed.ok) return;
-    const user = [{ list: "allow" as const, text: parsed.rule.text, raw: "Read(/notes/**)", rule: parsed.rule, origin: { scope: "user" as const, shared: false, source: "/home/u/.pi/agent/tool-gate.json", writable: false } }];
+    const user = [{ list: "allow" as const, text: parsed.rule.text, raw: "Read(/notes/**)", rule: parsed.rule, origin: { scope: "user" as const, source: "/home/u/.pi/agent/tool-gate.json", writable: false } }];
     expect(allowsPath(user, "read", "/home/u/.pi/agent/notes/a", ROOT)).toBe(true);
     expect(allowsPath(user, "read", "/notes/a", ROOT)).toBe(false);
     // An old file (no marker): the single slash was an absolute path.
@@ -728,7 +729,7 @@ describe("saved grants from before rules", () => {
       ["allow", "Bash(git push:*)", "bash:git push"],
       ["allow", "Bash(npm test)", "allow:Bash(npm test)"],
     ]);
-    expect(local.rules[0]?.origin).toEqual({ scope: "project", shared: false, source: "/agent/tool-gate/project-grants.json", writable: true });
+    expect(local.rules[0]?.origin).toEqual({ scope: "project", source: "/agent/tool-gate/project-grants.json", writable: true });
     expect(local.dirs).toEqual([{ kind: "dir", key: "dir:read:/x", access: "read", dir: "/x" }]);
     expect(local.ignored.map((r) => r.raw)).toEqual(["WebFetch(domain:x)"]);
   });
@@ -741,7 +742,6 @@ describe("rule files", () => {
     root = mkdtempSync(path.join(tmpdir(), "pi-tool-gate-perm-"));
     cwd = path.join(root, "project");
     mkdirSync(cwd);
-    vi.stubEnv("XDG_CONFIG_HOME", path.join(root, "xdg"));
     vi.stubEnv("PI_CODING_AGENT_DIR", path.join(root, "pi"));
   });
   afterEach(() => {
@@ -752,45 +752,45 @@ describe("rule files", () => {
     mkdirSync(path.dirname(file), { recursive: true });
     writeFileSync(file, typeof value === "string" ? value : JSON.stringify(value));
   };
+  /** This test project's central policy file (the directory is its own main checkout). */
+  const projectFile = () => projectPolicyFile({ cwd, root: cwd, main: cwd, isGit: false });
 
-  test("the lists of every file are added together, with where each came from", () => {
-    write(path.join(root, "xdg", "agents", "tool-gate.json"), { permissions: { deny: ["Bash(rm -rf:*)"], allow: ["web_fetch"] } });
-    write(path.join(root, "pi", "tool-gate.json"), { pushBack: false, permissions: { allow: ["Bash(git push:*)"], ask: ["Bash(git push --force:*)"] } });
-    write(path.join(cwd, ".agents", "tool-gate.json"), { directories: { read: ["*"] }, permissions: { allow: ["Edit(src/**)"], deny: ["Read(.env)"] } });
-    write(path.join(cwd, ".pi", "tool-gate.json"), { permissions: { allow: ["Bash(npm test)"] } });
+  test("the lists of both files are added together, with where each came from; repository files are not read", () => {
+    write(path.join(root, "pi", "tool-gate.json"), { pushBack: false, permissions: { deny: ["Bash(rm -rf:*)"], allow: ["Bash(git push:*)"], ask: ["Bash(git push --force:*)"] } });
+    write(projectFile(), { directories: { read: ["*"] }, permissions: { allow: ["Edit(src/**)", "Bash(npm test)"], deny: ["Read(.env)"] } });
+    write(path.join(cwd, ".agents", "tool-gate.json"), { permissions: { allow: ["agents_tool"] } });
+    write(path.join(cwd, ".pi", "tool-gate.json"), { permissions: { allow: ["pi_tool"] } });
+    write(path.join(cwd, ".pi", "tool-gate.local.json"), { permissions: { allow: ["local_tool"] } });
     const { rules: found, ignored } = loadFileRules(cwd);
     expect(found.map((r) => `${r.list} ${r.text} [${scopeLabel(r.origin)}]`)).toEqual([
-      "deny Bash(rm -rf:*) [user (shared)]",
-      "allow web_fetch [user (shared)]",
+      "deny Bash(rm -rf:*) [user]",
       "ask Bash(git push --force:*) [user]",
       "allow Bash(git push:*) [user]",
-      "deny Read(.env) [project (shared)]",
-      "allow Edit(src/**) [project (shared)]",
-      "allow Bash(npm test) [project (shared)]",
+      "deny Read(.env) [project]",
+      "allow Edit(src/**) [project]",
+      "allow Bash(npm test) [project]",
     ]);
     expect(ignored).toEqual([]);
     const byText = (t: string) => found.find((r) => r.text === t)!;
-    expect(byText("Bash(git push:*)").origin).toMatchObject({ scope: "user", shared: false, writable: true, source: path.join(root, "pi", "tool-gate.json") });
-    expect(byText("web_fetch").origin).toMatchObject({ scope: "user", shared: true, writable: false });
-    expect(byText("Edit(src/**)").origin).toMatchObject({ scope: "project", shared: true, writable: false, source: path.join(cwd, ".agents", "tool-gate.json") });
-    expect(byText("Bash(npm test)").origin).toMatchObject({ scope: "project", writable: false });
-    expect(describeOrigin(byText("Bash(npm test)").origin, (f) => path.relative(cwd, f))).toBe("project (shared): .pi/tool-gate.json");
+    expect(byText("Bash(git push:*)").origin).toMatchObject({ scope: "user", writable: true, source: path.join(root, "pi", "tool-gate.json") });
+    expect(byText("Edit(src/**)").origin).toMatchObject({ scope: "project", writable: true, source: projectFile() });
+    expect(describeOrigin(byText("Bash(npm test)").origin, (f) => path.relative(root, f))).toBe(`project: ${path.relative(root, projectFile())}`);
     expect(describeOrigin(rule("allow", "web_fetch").origin)).toBe("session");
   });
 
   test("invalid rules remain visible and malformed files produce load errors", () => {
-    write(path.join(cwd, ".agents", "tool-gate.json"), {
+    write(projectFile(), {
       permissions: { allow: ["WebFetch(domain:x)", "Bash(git status)", 7, "Bash()"], ask: "not a list", deny: ["Bash(rm:*)"] },
     });
-    write(path.join(cwd, ".pi", "tool-gate.json"), "{ not json");
+    write(path.join(root, "pi", "tool-gate.json"), "{ not json");
     const { rules: found, ignored, errors } = loadFileRules(cwd);
     expect(found.map((r) => r.text)).toEqual(["Bash(rm:*)", "Bash(git status)"]);
     expect(ignored.map((r) => r.raw)).toEqual(["WebFetch(domain:x)", "Bash()"]);
-    expect(errors).toEqual([{ source: path.join(cwd, ".pi", "tool-gate.json"), error: expect.stringContaining("not valid JSON") }]);
+    expect(errors).toEqual([{ source: path.join(root, "pi", "tool-gate.json"), error: expect.stringContaining("not valid JSON") }]);
   });
 
   test("path syntax: an unmarked file with a single-slash path rule keeps the absolute meaning and is reported; a marked file does not", () => {
-    const file = path.join(cwd, ".pi", "tool-gate.json");
+    const file = projectFile();
     write(file, { permissions: { allow: ["Edit(/etc/app/**)", "Edit(src/**)"] } });
     let loaded = loadFileRules(cwd);
     expect(loaded.legacyFiles).toEqual([file]);
@@ -826,7 +826,7 @@ describe("rule files", () => {
   });
 
   test("saving a rule with the new meaning of a single slash marks the file so it is not read as old", async () => {
-    const file = path.join(cwd, ".pi", "tool-gate.local.json");
+    const file = projectFile();
     await editRulesFile(file, "add", "allow", "Edit(/docs/**)");
     expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ pathSyntax: "claude-code", permissions: { allow: ["Edit(/docs/**)"] } });
     const [rule] = loadFileRules(cwd).rules;
@@ -834,13 +834,13 @@ describe("rule files", () => {
   });
 
   test("files without path rules are not marked", async () => {
-    const file = path.join(cwd, ".pi", "tool-gate.local.json");
+    const file = projectFile();
     await editRulesFile(file, "add", "allow", "Bash(git push:*)");
     expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ permissions: { allow: ["Bash(git push:*)"] } });
   });
 
   test("Write(path) is read as Edit(path) and warns", () => {
-    write(path.join(cwd, ".pi", "tool-gate.json"), { permissions: { allow: ["Write(src/**)"] } });
+    write(projectFile(), { permissions: { allow: ["Write(src/**)"] } });
     const [rule] = loadFileRules(cwd).rules;
     expect(rule?.text).toBe("Edit(src/**)");
     expect(rule?.raw).toBe("Write(src/**)");
@@ -848,7 +848,7 @@ describe("rule files", () => {
   });
 
   test("ambiguous persisted rules stay visible and produce warnings", () => {
-    const file = path.join(cwd, ".pi", "tool-gate.json");
+    const file = projectFile();
     const raw = ["Bash(rm tmp?)", "Bash(rm 'open)", "Bash(python3 'a*.py':*)"];
     write(file, { permissions: { deny: raw } });
     const loaded = loadFileRules(cwd);
@@ -859,7 +859,7 @@ describe("rule files", () => {
   });
 
   test("changes to a file are picked up", () => {
-    const file = path.join(cwd, ".agents", "tool-gate.json");
+    const file = projectFile();
     write(file, { permissions: { allow: ["a_tool"] } });
     expect(loadFileRules(cwd).rules.map((r) => r.text)).toEqual(["a_tool"]);
     write(file, { permissions: { allow: ["a_tool", "b_tool"], extra: 1 } });
@@ -869,33 +869,30 @@ describe("rule files", () => {
     expect(loadFileRules(cwd).rules.map((r) => r.text)).toEqual(["a_tool", "b_tool"]);
   });
 
-  test("active shared and main local policy are merged; only the configured destination is writable", () => {
+  test("user and project policy are merged; the project file is keyed by the main checkout and both are writable", () => {
     const main = path.join(root, "main");
+    mkdirSync(main);
     const project = { cwd: path.join(cwd, "nested"), root: cwd, main, isGit: true };
-    const agents = path.join(cwd, ".agents", "tool-gate.json");
-    const shared = path.join(cwd, ".pi", "tool-gate.json");
-    const local = path.join(main, ".pi", "tool-gate.local.json");
-    write(agents, { permissions: { allow: ["agents_tool"] } });
-    write(shared, { permissions: { allow: ["shared_tool"] } });
-    write(local, { permissions: { allow: ["local_tool"] } });
+    const central = projectPolicyFile(project);
+    write(central, { permissions: { allow: ["project_tool"] } });
+    write(path.join(cwd, ".pi", "tool-gate.json"), { permissions: { deny: ["root_tool"] } });
     write(path.join(main, ".pi", "tool-gate.json"), { permissions: { deny: ["main_tool"] } });
     write(path.join(project.cwd, ".pi", "tool-gate.json"), { permissions: { deny: ["nested_tool"] } });
     write(userRulesFile(), { permissions: { allow: ["user_tool"] } });
     const loaded = loadFileRules(project);
     expect(loaded.errors).toEqual([]);
-    expect(loaded.rules.map((r) => r.text)).toEqual(["user_tool", "agents_tool", "shared_tool", "local_tool"]);
-    expect(loaded.rules.map((r) => r.origin.writable)).toEqual([true, false, false, true]);
-    expect(loaded.rules.map((r) => r.origin.shared)).toEqual([false, true, true, false]);
+    expect(loaded.rules.map((r) => r.text)).toEqual(["user_tool", "project_tool"]);
+    expect(loaded.rules.map((r) => r.origin.writable)).toEqual([true, true]);
     // No origin cache may retain writability after persistence changes, even without a file edit.
-    const managed = loadFileRules(project, { project: "shared", userWritable: false });
-    expect(managed.rules.map((r) => r.origin.writable)).toEqual([false, false, true, false]);
-    expect(managed.rules.map((r) => r.origin.source)).toEqual([userRulesFile(), agents, shared, local]);
-    expect(loadFileRules(project).rules.map((r) => r.origin.writable)).toEqual([true, false, false, true]);
+    const managed = loadFileRules(project, { userWritable: false });
+    expect(managed.rules.map((r) => r.origin.writable)).toEqual([false, true]);
+    expect(managed.rules.map((r) => r.origin.source)).toEqual([userRulesFile(), central]);
+    expect(loadFileRules(project).rules.map((r) => r.origin.writable)).toEqual([true, true]);
   });
 
   test("nonobject policies are errors, missing files are normal, and replacements need no mtime change", () => {
     expect(loadFileRules(cwd)).toEqual({ rules: [], ignored: [], errors: [], legacyFiles: [] });
-    const file = path.join(cwd, ".pi", "tool-gate.json");
+    const file = projectFile();
     for (const value of ["null", "[]", "true", "7", '"text"']) {
       write(file, value);
       expect(loadFileRules(cwd).errors).toEqual([{ source: file, error: `${file} is not a JSON object` }]);
@@ -910,7 +907,7 @@ describe("rule files", () => {
   });
 
   test("concurrent rules and directory saves preserve every update and unrelated fields", async () => {
-    const file = path.join(cwd, ".pi", "tool-gate.json");
+    const file = projectFile();
     write(file, { unrelated: { keep: true }, directories: { enabled: true } });
     await Promise.all(Array.from({ length: 20 }, (_, i) => Promise.all([
       editRulesFile(file, "add", "allow", `tool_${i}`),
@@ -925,7 +922,7 @@ describe("rule files", () => {
   });
 
   test("separate processes coordinate through the same lock", async () => {
-    const file = path.join(cwd, ".pi", "tool-gate.json");
+    const file = projectFile();
     const module = new URL("../src/permissions.ts", import.meta.url).href;
     const child = (id: number) => new Promise<void>((resolve, reject) => {
       const script = `import { editRulesFile, editDirectoryGrant } from ${JSON.stringify(module)};
@@ -1058,7 +1055,7 @@ describe("rules saved for every project", () => {
     const parsed = parseRule(text);
     expect(parsed.ok).toBe(true);
     if (!parsed.ok) return;
-    const rules = [{ list: "allow" as const, text, raw: text, rule: parsed.rule, origin: { scope: "user" as const, shared: false, source: "u", writable: false } }];
+    const rules = [{ list: "allow" as const, text, raw: text, rule: parsed.rule, origin: { scope: "user" as const, source: "u", writable: false } }];
     expect(allowsPath(rules, "edit", `${ROOT}/src/a/b.ts`, "/elsewhere")).toBe(true);
     expect(allowsPath(rules, "edit", "/elsewhere/src/a/b.ts", "/elsewhere")).toBe(false);
   });

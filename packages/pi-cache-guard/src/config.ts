@@ -4,14 +4,16 @@ import path from "node:path";
 
 import { DEFAULT_SETTINGS, NAME, type Settings, mergeSettings } from "./core.ts";
 import { effortUpdatesConfig } from "./effort-updates.ts";
+import { mainCheckout, projectConfigDir } from "./project-config.ts";
 
 /**
- * Shared `~/.config/agents/cache-guard.json`, then `~/.pi/agent/cache-guard.json`, then the
- * project's `.agents/cache-guard.json` and `.pi/cache-guard.json`, each on top of the last (objects
- * merge, other values replace). Unreadable or invalid files are ignored.
+ * Shared `~/.config/agents/cache-guard.json` (codex-cache-guard reads it too), then
+ * `~/.pi/agent/cache-guard.json`, then this project's `cache-guard.json` in its settings directory
+ * (`~/.pi/agent/projects/...`), each on top of the last (objects merge, other values replace).
+ * Unreadable or invalid files are ignored.
  */
 export function loadSettings(cwd: string): Settings {
-  const scopes = [sharedConfigDir(), agentDir(), path.join(cwd, ".agents"), path.join(cwd, ".pi")];
+  const scopes = [sharedConfigDir(), agentDir(), projectConfigDir(mainCheckout(cwd))];
   const texts: Array<string | undefined> = [];
   for (const scope of scopes) {
     try {

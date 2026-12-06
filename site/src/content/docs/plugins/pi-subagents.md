@@ -107,7 +107,7 @@ Each field resolves independently: explicit call argument > fixed user/project a
 
 At a turn limit, the child is asked to finish without further tools. If it continues calling tools, it is stopped with potentially partial output. A role description calling an agent read-only is not an operating-system sandbox.
 
-Global settings are `~/.pi/agent/pi-subagents.json`, overlaid by `.pi/pi-subagents.json` in the working directory. This example disables classifier selection and reduces concurrency:
+Global settings are `~/.pi/agent/pi-subagents.json`, overlaid by the project's `pi-subagents.json` in its [project settings directory](/guides/project-config/). This example disables classifier selection and reduces concurrency:
 
 ```json
 {

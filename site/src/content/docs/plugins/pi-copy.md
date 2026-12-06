@@ -56,7 +56,7 @@ Clipboard writes use Pi's `copyToClipboard` helper, not a plugin-specific execut
 
 ## Settings and ranking
 
-Settings load from `~/.pi/agent/copy.json`, then `<project>/.pi/copy.json`. `PI_CODING_AGENT_DIR` changes the global directory. Nested objects merge; other values replace earlier values. Unreadable or invalid JSON files are ignored. The complete defaults include a request-budget field omitted from the README's shorter example:
+Settings load from `~/.pi/agent/copy.json`, then the project's `copy.json` in its [project settings directory](/guides/project-config/). `PI_CODING_AGENT_DIR` changes the global directory. Nested objects merge; other values replace earlier values. Unreadable or invalid JSON files are ignored. The complete defaults include a request-budget field omitted from the README's shorter example:
 
 ```json
 {

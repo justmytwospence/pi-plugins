@@ -127,7 +127,7 @@ Plain file queries rank fuzzy project and home matches normally. `~/`, `/`, `./`
 
 Stock Pi keeps Ctrl+T for thinking blocks. pi-todo defaults to Ctrl+Shift+T without requiring a personal profile or native remap. Its collapsed widget puts `Todos (done/total)` and the configured expand hint on one content row, followed by a blank spacer. `collapseKey: "off"` disables the shortcut; other valid keys are configurable. If you choose Ctrl+T—or your own native binding occupies Ctrl+Shift+T—move or disable the native action explicitly; **the suite does not override it automatically**. `/reload` rebinds the shortcut.
 
-Global settings live in `~/.pi/agent/pi-todo.json` (`PI_CODING_AGENT_DIR` honored); project `.pi/pi-todo.json` overrides them, with legacy rpiv-todo fallback. `maxWidgetLines` defaults to `12` with a floor of `3`; optional guidance settings remain available. See the [plugin reference](/plugins/pi-todo/#configuration).
+Global settings live in `~/.pi/agent/pi-todo.json` (`PI_CODING_AGENT_DIR` honored); the project's `pi-todo.json` ([project settings](/guides/project-config/)) overrides them, with legacy rpiv-todo fallback. `maxWidgetLines` defaults to `12` with a floor of `3`; optional guidance settings remain available. See the [plugin reference](/plugins/pi-todo/#configuration).
 
 ## Plan, inspect tasks and review changes
 
@@ -240,7 +240,7 @@ Merge, `/reload`, then inspect `/hotkeys` and startup diagnostics. An array repl
 
 ### Approvals key
 
-tool-gate reads its keys from `~/.config/agents/tool-gate.json` (or project `.pi/tool-gate.json`). Pair the profile with:
+tool-gate reads its keys from `~/.pi/agent/tool-gate.json` (or the project's `tool-gate.json` under `~/.pi/agent/projects/`). Pair the profile with:
 
 ```json
 {

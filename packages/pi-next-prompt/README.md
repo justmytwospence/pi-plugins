@@ -103,14 +103,12 @@ Diagnostics make no model calls or files, and inspection does not render the edi
 
 ## Configuration
 
-Four files, read in this order, each merged on top of the last (objects merge key by key; other values replace only when the type matches; unreadable or invalid files are ignored):
+Two files, read in this order, each merged on top of the last (objects merge key by key; other values replace only when the type matches; unreadable or invalid files are ignored):
 
-1. `~/.config/agents/next-prompt.json` (`$XDG_CONFIG_HOME/agents/` if set)
-2. `~/.pi/agent/next-prompt.json` (`$PI_CODING_AGENT_DIR/` if set)
-3. `<project>/.agents/next-prompt.json`
-4. `<project>/.pi/next-prompt.json`
+1. `~/.pi/agent/next-prompt.json` (`$PI_CODING_AGENT_DIR/` if set)
+2. this project's `next-prompt.json` in its settings directory under `~/.pi/agent/projects/` ([Project settings](https://pi-plugins.vercel.app/guides/project-config/))
 
-The `agents` locations are meant to be shared with the opencode and Claude Code ports of this tool; the `.pi` locations are Pi-only. Settings are reread at session start and before each run. Defaults:
+A repository's own `.pi/` and `.agents/` files are not read. Settings are reread at session start and before each run. Defaults:
 
 ```json
 {

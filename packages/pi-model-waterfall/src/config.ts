@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { mainCheckout, projectConfigDir } from "./project-config.ts";
 import { DEFAULT_WATERFALL_ORDER, SUPPORTED_WATERFALL_MODELS, type WaterfallProvider } from "./decision.ts";
 
 /** Only supported subscription-verified providers, with no implicit additions. */
@@ -18,7 +19,7 @@ export function parseWaterfallOrder(value: unknown): WaterfallProvider[] {
 /** Project order replaces global order. Invalid policy fails closed, without exposing contents. */
 export function loadWaterfallConfig(cwd: string, agentDir: string): { order: WaterfallProvider[]; error?: string } {
   let result: { order: WaterfallProvider[]; error?: string } = { order: [...DEFAULT_WATERFALL_ORDER] };
-  for (const path of [join(agentDir, "model-waterfall.json"), join(cwd, ".pi", "model-waterfall.json")]) {
+  for (const path of [join(agentDir, "model-waterfall.json"), join(projectConfigDir(mainCheckout(cwd), agentDir), "model-waterfall.json")]) {
     let contents: string;
     try { contents = readFileSync(path, "utf8"); }
     catch (error) {

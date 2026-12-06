@@ -9,6 +9,7 @@ import { join } from "node:path";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import { Key, matchesKey, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { formatCost, formatDuration, formatTokens, METRICS, type Metric, normalize, plot, slots, sparkline, window } from "./chart.ts";
+import { projectConfigFile } from "./project-config.ts";
 import { collectTurns, type TurnStat } from "./turns.ts";
 import { appendReport, registerReportRenderer } from "./transcript-style.ts";
 import { onWebCommand, section, table as webTable, text as webText } from "./pifi-web.ts";
@@ -36,7 +37,7 @@ export function loadConfig(cwd = process.cwd()): TrendsConfig {
       return {};
     }
   };
-  return { ...read(join(agentDir, "pi-trends.json")), ...read(join(cwd, ".pi", "pi-trends.json")) };
+  return { ...read(join(agentDir, "pi-trends.json")), ...read(projectConfigFile(cwd, "pi-trends.json", agentDir)) };
 }
 
 export function turnsFor(ctx: ExtensionContext, currentEffort?: string): TurnStat[] {

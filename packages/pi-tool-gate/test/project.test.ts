@@ -6,7 +6,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { afterEach, expect, test, vi } from "vitest";
-import { ProjectResolutionError, projectContextSync, projectFiles, projectSaveFile, resolveProject } from "../src/project.ts";
+import { ProjectResolutionError, projectContextSync, projectPolicyFile, resolveProject } from "../src/project.ts";
 
 vi.mock("node:fs", async importOriginal => {
   const original = await importOriginal<typeof import("node:fs")>();
@@ -58,14 +58,14 @@ test("root and subdirectory launches use the same real Git checkout root", async
   mkdirSync(cwd, { recursive: true });
   expect(await resolveProject(root, exec)).toEqual({ cwd: root, root, main: root, isGit: true });
   expect(await resolveProject(cwd, exec)).toEqual({ cwd, root, main: root, isGit: true });
-  expect(projectFiles(await resolveProject(cwd, exec))).toEqual(projectFiles(await resolveProject(root, exec)));
+  expect(projectPolicyFile(await resolveProject(cwd, exec))).toEqual(projectPolicyFile(await resolveProject(root, exec)));
   // Git 2.30 returns a relative common-dir such as ../.. for nested launches.
   const common = await git(cwd, "rev-parse", "--git-common-dir");
   expect(common.stdout.trim()).not.toMatch(/^\//);
   expect(realpathSync(path.resolve(cwd, common.stdout.slice(0, -1)))).toBe(path.join(root, ".git"));
 });
 
-test("linked worktrees use active shared policy and main local policy, including nested launches", async () => {
+test("a linked worktree and its main checkout share one central policy file, including nested launches", async () => {
   const dir = setup();
   const main = path.join(dir, "main");
   const root = path.join(dir, "linked");
@@ -77,14 +77,11 @@ test("linked worktrees use active shared policy and main local policy, including
   mkdirSync(cwd);
   const project = await resolveProject(cwd, exec);
   expect(project).toEqual({ cwd, root, main, isGit: true });
-  expect(projectFiles(project)).toEqual([
-    path.join(root, ".agents/tool-gate.json"),
-    path.join(root, ".pi/tool-gate.json"),
-    path.join(main, ".pi/tool-gate.local.json"),
-  ]);
-  expect(projectSaveFile(project)).toBe(path.join(main, ".pi/tool-gate.local.json"));
-  expect(projectSaveFile(project, "local")).toBe(projectSaveFile(project));
-  expect(projectSaveFile(project, "shared")).toBe(path.join(root, ".pi/tool-gate.json"));
+  const mainProject = await resolveProject(main, exec);
+  expect(projectPolicyFile(project)).toBe(projectPolicyFile(mainProject));
+  expect(projectPolicyFile(project)).toContain(`${path.sep}projects${path.sep}`);
+  expect(projectPolicyFile(project)).not.toContain(root);
+  expect(projectPolicyFile(project, "tool-gate-rules.md")).toBe(path.join(path.dirname(projectPolicyFile(project)), "tool-gate-rules.md"));
 });
 
 test("nested repositories are isolated from their parent repository", async () => {

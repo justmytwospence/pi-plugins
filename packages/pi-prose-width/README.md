@@ -79,7 +79,7 @@ The command does not write any file; the configured value applies again on the n
 The measure is taken from, in order:
 
 1. the `PROSE_WIDTH` environment variable;
-2. `width` in `~/.config/agents/prose-width.json`, a file shared with the opencode and Claude Code prose-width ports;
+2. `width` in `~/.pi/agent/prose-width.json` (`$PI_CODING_AGENT_DIR` honored);
 3. the default, 80.
 
 `0` or `off` turns it off. A value that is not a non-negative number is ignored and the next source is used; an unreadable or invalid file falls back to 80.
@@ -90,7 +90,7 @@ The measure is taken from, in order:
 
 ## Requirements and costs
 
-Nothing external. It reads `~/.config/agents/prose-width.json` at load and writes nothing.
+Nothing external. It reads `~/.pi/agent/prose-width.json` at load and writes nothing.
 
 ## Limitations
 

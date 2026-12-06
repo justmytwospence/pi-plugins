@@ -12,6 +12,7 @@
 import { realpathSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
+import { agentDir } from "./config.ts";
 
 export interface DirectoriesConfig extends Record<string, unknown> {
   /** Check paths at all. */
@@ -34,6 +35,12 @@ export interface Derived {
   path: string;
   /** Where to make the change instead; shown to the agent verbatim. */
   hint?: string;
+}
+
+/** tool-gate's own policy: writes are held like derived paths, so no folder grant lets the agent loosen the gate. */
+export function ownPolicyPaths(agent = agentDir()): Derived[] {
+  const hint = "This is tool-gate policy. Ask the user to change it with /gate rules or to edit it themselves.";
+  return ["tool-gate.json", "tool-gate-rules.md", "projects"].map((p) => ({ path: path.join(agent, p), hint }));
 }
 
 export const DEFAULT_DIRECTORIES: DirectoriesConfig = {

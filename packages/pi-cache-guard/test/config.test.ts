@@ -4,6 +4,7 @@ import path from "node:path";
 import { expect, test } from "vitest";
 import { loadSettings, piCacheWarming } from "../src/config.ts";
 import { DEFAULT_SETTINGS } from "../src/core.ts";
+import { projectConfigDir } from "../src/project-config.ts";
 
 test("legacy and cache-guard settings overlay in scope order, sanitizing effort fields", () => {
   const root = mkdtempSync(path.join(tmpdir(), "cache-migration-"));
@@ -12,7 +13,7 @@ test("legacy and cache-guard settings overlay in scope order, sanitizing effort 
   process.env.PI_CODING_AGENT_DIR = path.join(root, "agent");
   process.env.XDG_CONFIG_HOME = path.join(root, "config");
   const cwd = path.join(root, "project");
-  const scopes = [path.join(root, "config", "agents"), path.join(root, "agent"), path.join(cwd, ".agents"), path.join(cwd, ".pi")];
+  const scopes = [path.join(root, "config", "agents"), path.join(root, "agent"), projectConfigDir(cwd)];
   const put = (scope: number, file: string, data: unknown) => {
     mkdirSync(scopes[scope], { recursive: true });
     writeFileSync(path.join(scopes[scope], file), JSON.stringify(data));
@@ -22,10 +23,8 @@ test("legacy and cache-guard settings overlay in scope order, sanitizing effort 
     put(0, "cache-guard.json", { effortUpdates: { enabled: true } });
     put(1, "auto-effort.json", { effortUpdates: { models: ["b/*", 1] } });
     put(1, "cache-guard.json", { effortUpdates: { enabled: "bad", models: null }, warn: { minCost: 2 } });
-    put(2, "auto-effort.json", { effortUpdates: { enabled: false } });
+    put(2, "auto-effort.json", { effortUpdates: { enabled: false, models: "bad" } });
     put(2, "cache-guard.json", { effortUpdates: { models: [] } });
-    put(3, "auto-effort.json", { effortUpdates: { models: "bad" } });
-    put(3, "cache-guard.json", { effortUpdates: { enabled: null } });
     const settings = loadSettings(cwd);
     expect(settings.effortUpdates).toEqual({ enabled: false, models: [] });
     expect(settings.enabled).toBe(DEFAULT_SETTINGS.enabled);

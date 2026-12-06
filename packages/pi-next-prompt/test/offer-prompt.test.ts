@@ -1,10 +1,11 @@
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import nextPrompt, { statusLines, traceLines } from "../src/index.ts";
 import { fakeJev, harness } from "./harness.ts";
+import { projectConfigFile } from "../src/project-config.ts";
 
 const PROMPT = "/marimo new examples/viewer-demo.py";
 
@@ -254,10 +255,10 @@ async function setup(options: {
   vi.useFakeTimers();
   const cwd = mkdtempSync(join(tmpdir(), "offer-prompt-"));
   roots.push(cwd);
-  vi.stubEnv("XDG_CONFIG_HOME", join(cwd, "xdg"));
   vi.stubEnv("PI_CODING_AGENT_DIR", join(cwd, "agent"));
-  mkdirSync(join(cwd, ".pi"));
-  writeFileSync(join(cwd, ".pi", "next-prompt.json"), JSON.stringify({
+  const configFile = projectConfigFile(cwd, "next-prompt.json");
+  mkdirSync(dirname(configFile), { recursive: true });
+  writeFileSync(configFile, JSON.stringify({
     ...(options.maxChars === undefined ? {} : { maxChars: options.maxChars }),
     ...(options.enabled === undefined ? {} : { enabled: options.enabled }),
     ...(options.jevEnabled === undefined ? {} : { jev: { enabled: options.jevEnabled } }),

@@ -3,6 +3,7 @@ import { dirname, join } from "node:path";
 import { createMockPi } from "./test/fixtures.js";
 import { describe, expect, it } from "vitest";
 import { DEFAULT_PROMPT_GUIDELINES, DEFAULT_PROMPT_SNIPPET, registerTodoTool, TOOL_NAME } from "./todo.js";
+import { projectConfigFile } from "./project-config.ts";
 
 const CONFIG_PATH = join(process.env.HOME!, ".pi", "agent", "pi-todo.json");
 const DEFAULT_GUIDELINES_LENGTH = DEFAULT_PROMPT_GUIDELINES.length;
@@ -41,7 +42,7 @@ describe("registerTodoTool — guidance overrides", () => {
 
 	it("merges project guidance by field while replacing guideline arrays", () => {
 		writeConfig({ guidance: { promptSnippet: "User", promptGuidelines: ["Old"] } });
-		const projectPath = join(process.cwd(), ".pi", "pi-todo.json");
+		const projectPath = projectConfigFile(process.cwd(), "pi-todo.json");
 		mkdirSync(dirname(projectPath), { recursive: true });
 		writeFileSync(projectPath, JSON.stringify({ guidance: { promptGuidelines: ["Project"] } }));
 		const { pi, captured } = createMockPi();

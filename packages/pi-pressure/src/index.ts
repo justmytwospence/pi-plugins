@@ -18,6 +18,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { createMonitor, darwinMemoryText, DEFAULTS, formatBytes, formatRate, formatStatus, type Level, type Mode, type Paint, type PressureConfig, SIGNALS, topBy, type View } from "./pressure.ts";
 import { ensureHelper, startHelper } from "./darwin.ts";
 import { createSampler, processLabel, type ProcessRow, type Sampler } from "./sample.ts";
+import { projectConfigFile } from "./project-config.ts";
 
 export const STATUS_KEY = "pressure";
 const TOP_REFRESH_MS = 10_000;
@@ -55,7 +56,7 @@ export function loadConfig(cwd = process.cwd()): PressureConfig {
       return {};
     }
   };
-  return mergeConfig(read(join(agentDir, "pi-pressure.json")), read(join(cwd, ".pi", "pi-pressure.json")));
+  return mergeConfig(read(join(agentDir, "pi-pressure.json")), read(projectConfigFile(cwd, "pi-pressure.json", agentDir)));
 }
 
 export interface PressureState {
