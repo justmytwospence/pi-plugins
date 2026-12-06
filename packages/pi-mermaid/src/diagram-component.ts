@@ -25,8 +25,9 @@ export interface DiagramEntry {
 
 /** The chart text's columns from the component's left edge. */
 const LEFT = 2;
-const MAX_COLS = 100;
-const MAX_ROWS = 24;
+/** At least this many rows; otherwise as tall as the screen allows, leaving room for the editor and footer. */
+const MIN_ROWS = 24;
+const RESERVED_ROWS = 10;
 const KEY_PAN = 4;
 
 /** Every diagram in the transcript, newest last: for `/mermaid inspect`, and to free their images. */
@@ -93,8 +94,10 @@ export class DiagramComponent implements Component {
     if (diagrams.length > 8) diagrams.shift()?.dispose();
   }
 
-  private live(): boolean {
-    return getCapabilities().images === "kitty" && Painter.for(this.tui()) !== undefined;
+  /** The tallest the diagram may be: most of the terminal's height. */
+  private maxRows(): number {
+    const rows = (this.tui() as { terminal?: { rows?: number } } | undefined)?.terminal?.rows ?? process.stdout.rows ?? 0;
+    return Math.max(MIN_ROWS, rows - RESERVED_ROWS);
   }
 
   private start(): void {
@@ -135,7 +138,7 @@ export class DiagramComponent implements Component {
     if (!images) return [...lines, th.fg("dim", `${pad}[diagram: this terminal does not show images]`)];
     const painter = images === "kitty" ? Painter.for(this.tui()) : undefined;
     if (painter) {
-      const geometry = liveGeometry(Math.min(MAX_COLS, width - LEFT - 1), MAX_ROWS, phase.diagram.height / phase.diagram.width);
+      const geometry = liveGeometry(width - LEFT - 1, this.maxRows(), phase.diagram.height / phase.diagram.width);
       const changed =
         !this.geometry || this.geometry.cols !== geometry.cols || this.geometry.rows !== geometry.rows || this.geometry.cellW !== geometry.cellW || this.geometry.cellH !== geometry.cellH;
       if (this.slot === undefined || changed) {
@@ -165,7 +168,7 @@ export class DiagramComponent implements Component {
         .then((p) => {
           if (generation !== this.generation) return;
           const png = p.png.toString("base64");
-          this.still = { png, image: new Image(png, "image/png", { fallbackColor: (t) => th.fg("dim", t) }, { maxWidthCells: MAX_COLS, maxHeightCells: MAX_ROWS }) };
+          this.still = { png, image: new Image(png, "image/png", { fallbackColor: (t) => th.fg("dim", t) }, { maxWidthCells: Math.max(10, width - LEFT - 1), maxHeightCells: this.maxRows() }) };
           this.requestRender();
         })
         .catch((error: unknown) => {
