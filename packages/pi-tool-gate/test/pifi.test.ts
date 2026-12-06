@@ -318,11 +318,12 @@ describe("contract v2", () => {
         items: [
           { label: "Workflow", value: "work" },
           { label: "Approvals", value: "auto" },
-          { label: "Permission prompts", value: "on" },
-          { label: "Gate", value: "3 auto · 0 pushed back · 1 asked" },
+          { label: "When a call needs approval", value: "ask me" },
+          { label: "Gate this session", value: "3 auto · 0 pushed back · 1 asked" },
         ],
       },
-      mobileFallback: "Workflow: work\nApprovals: auto\nPermission prompts: on\nGate: 3 auto · 0 pushed back · 1 asked",
+      mobileFallback:
+        "Workflow: work\nApprovals: auto\nWhen a call needs approval: ask me\nGate this session: 3 auto · 0 pushed back · 1 asked",
       tracker: { count: "work · auto" },
       order: -10,
     });
@@ -355,6 +356,7 @@ describe("contract v2", () => {
       children: [
         { t: "actions", label: "Workflow", layout: "segmented" },
         { t: "actions", label: "Approvals", layout: "segmented" },
+        { t: "text", tone: "muted", text: expect.stringContaining("unchecked") },
       ],
     });
     adapter.onAction("workflow:plan", undefined, interactiveCtx);
@@ -369,13 +371,13 @@ describe("contract v2", () => {
     const interactiveCtx = { ...ctx, runCommand: (cmd: string) => commands.push(cmd) };
     adapter.onStatus("workflow-mode", workflowStatus("work", undefined), interactiveCtx);
     adapter.onStatus("permission-prompting", "permission prompts: on", interactiveCtx);
-    const group = (contributions.get("mode") as any).node.children.find((c: any) => c.label === "Permission prompts");
+    const group = (contributions.get("mode") as any).node.children.find((c: any) => c.label === "When a call needs approval");
     expect(group).toMatchObject({
       t: "actions",
       layout: "segmented",
       actions: [
-        { id: "prompts:on", label: "On", active: true },
-        { id: "prompts:off", label: "Off", active: false },
+        { id: "prompts:on", label: "Ask me", active: true },
+        { id: "prompts:off", label: "Refuse", active: false },
       ],
     });
     adapter.onAction("prompts:off", undefined, interactiveCtx);

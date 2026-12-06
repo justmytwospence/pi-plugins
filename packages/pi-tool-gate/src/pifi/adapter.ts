@@ -325,6 +325,18 @@ function renderShortcuts(ctx: AdapterContext, plugin: GateState | null): void {
   define("cycle-approvals", "Toggle approvals", "approvals:toggle", shortcutKeys(plugin?.keys.approval));
 }
 
+/** Permission prompting, named for what it decides: whether a held call asks you or is refused. */
+const PROMPTS_LABEL = "When a call needs approval";
+const GATE_LABEL = "Gate this session";
+const APPROVAL_HINTS: Record<string, string> = {
+  auto: "Clear calls run; the gate checks the rest and holds risky ones.",
+  yolo: "Everything the workflow allows runs unchecked, except critical holds.",
+};
+const PROMPT_HINTS: Record<string, string> = {
+  on: "A held call opens a dialog for you to allow or deny.",
+  off: "A held call is refused, and the agent finds another way.",
+};
+
 /** Contract v2: the Mode tracker (with interactive controls on `adapter.commands.v1`). */
 export function renderModes(ctx: AdapterContext): void {
   if (!ctx.setContribution || !supports(ctx, "adapter.trackers.v1")) return;
@@ -337,10 +349,11 @@ export function renderModes(ctx: AdapterContext): void {
   const facts = [
     ...(m.workflow ? [{ label: "Workflow", value: m.workflow }] : []),
     ...(m.approvals ? [{ label: "Approvals", value: m.approvals }] : []),
-    ...(m.prompts ? [{ label: "Permission prompts", value: m.prompts }] : []),
-    ...(m.gate ? [{ label: "Gate", value: m.gate }] : []),
+    ...(m.prompts ? [{ label: PROMPTS_LABEL, value: m.prompts === "on" ? "ask me" : "refuse" }] : []),
+    ...(m.gate ? [{ label: GATE_LABEL, value: m.gate }] : []),
   ];
-  const extraFacts = m.gate ? [{ label: "Gate", value: m.gate }] : [];
+  const extraFacts = m.gate ? [{ label: GATE_LABEL, value: m.gate }] : [];
+  const hint = (text: string | undefined) => (text ? [{ t: "text" as const, text, tone: "muted" as const }] : []);
   const interactive = supports(ctx, "adapter.commands.v1") && typeof ctx.runCommand === "function";
   const node: UINode = interactive
     ? {
@@ -367,17 +380,19 @@ export function renderModes(ctx: AdapterContext): void {
               active: m.approvals === a,
             })),
           },
+          ...hint(m.approvals ? APPROVAL_HINTS[m.approvals] : undefined),
           ...(m.prompts
             ? [
                 {
                   t: "actions" as const,
-                  label: "Permission prompts",
+                  label: PROMPTS_LABEL,
                   layout: "segmented" as const,
                   actions: [
-                    { id: "prompts:on", label: "On", active: m.prompts === "on" },
-                    { id: "prompts:off", label: "Off", active: m.prompts === "off" },
+                    { id: "prompts:on", label: "Ask me", active: m.prompts === "on" },
+                    { id: "prompts:off", label: "Refuse", active: m.prompts === "off" },
                   ],
                 },
+                ...hint(PROMPT_HINTS[m.prompts]),
               ]
             : []),
           ...(extraFacts.length > 0 ? [{ t: "facts" as const, items: extraFacts }] : []),
