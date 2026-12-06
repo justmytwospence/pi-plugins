@@ -12,6 +12,7 @@ export const groups = [
     { name: "pi-sidebar", label: "Sidebar", description: "A live, read-only side chat beside the main session, served from its prompt cache." },
     { name: "pi-reload-all", label: "Reload all", description: "Reload every Pi session on every Herdr machine, each when its turn ends and its editor is empty." },
     { name: "pi-mcp-device-login", label: "MCP device sign-in", description: "Sign in to OAuth MCP servers with a code when the browser is on another machine." },
+    { name: "pi-mcp-json", label: "Project .mcp.json", description: "Load a repository's .mcp.json servers, Claude Code's format, in trusted projects." },
   ] },
   { title: "Think & review", eyebrow: "02 / Decisions", description: "Make the decision explicit, compare plans, and review the actual changes.", plugins: [
     { name: "pi-plan-mode", label: "Plan mode", description: "Claude Code-style plan mode in your chat, or two read-only planners side by side." },
