@@ -14,5 +14,10 @@
       "~/Projects/pi-marimo",
       "~/Projects/pifi"
     ]
+  },
+  "permissions": {
+    "allow": [
+      "Bash(npm run:*)"
+    ]
   }
 }
