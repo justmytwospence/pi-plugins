@@ -144,17 +144,20 @@ describe("askJevBool", () => {
     expect(reg.calls).toBe(2);
   });
 
-  it("forwards a terminal safety refusal without trying the next configured provider", async () => {
+  it("fails over to the next configured provider after a safety refusal", async () => {
     waterfall(["openai-decisions", "jev"]);
     const reg = registry([
       { answers: {}, stopReason: "error", errorMessage: "OpenAI Decisions refused to answer q", usage },
       { answers: { q: { type: "bool", probability: 0 } }, stopReason: "stop" },
     ]);
     expect(await askJevBool(reg, {}, question)).toMatchObject({
-      ok: false, code: "refused", latencyMs: expect.any(Number), usage,
-      attempts: [expect.objectContaining({ backend: "openai-decisions", code: "refused", status: "failed", usage })],
+      ok: true, probability: 0, backend: "jev", fallback: true,
+      attempts: [
+        expect.objectContaining({ backend: "openai-decisions", code: "refused", status: "failed", usage }),
+        expect.objectContaining({ backend: "jev", status: "succeeded" }),
+      ],
     });
-    expect(reg.calls).toBe(1);
+    expect(reg.calls).toBe(2);
   });
 
   it.each([0, 0.5, 0.99])("does not shop providers after a valid probability of %s", async (probability) => {

@@ -488,7 +488,7 @@ export function formatSystem1Notice(notice: System1Notice): string {
     return `System 1: ${notice.failures.map((f) => `${LABELS[f.backend]} unavailable (${REASONS[f.code]})`).join("; ")}; no configured providers remain.`;
   }
   if (notice.code === "refused")
-    return `System 1: ${LABELS[notice.backend]} refused this judgment; safety refusals do not fail over.`;
+    return `System 1: ${LABELS[notice.backend]} refused this judgment; ${notice.next ? `trying ${LABELS[notice.next]}` : "no configured providers remain"}.`;
   return `System 1: ${LABELS[notice.backend]} unavailable (${REASONS[notice.code]}); ${notice.next ? `trying ${LABELS[notice.next]}` : "no configured providers remain"}.`;
 }
 const NOTICE_PREFIX = "pi-system1.notice.v1:";
@@ -868,7 +868,7 @@ async function callClassifier(
   }
 }
 
-/** One logical judgment: operational failures advance, valid judgments and safety refusals do not. */
+/** One logical judgment: operational failures and safety refusals advance; valid judgments do not. */
 export async function askSystem1(
   registry: unknown,
   config: ClassifierConfig,
@@ -1021,6 +1021,12 @@ export async function askSystem1(
       attempt.reason = REASONS[code];
       if (["cancelled", "selection_changed", "invalid_input", "disabled"].includes(code)) return fail(code);
       if (code === "refused") {
+        // A refusal is about this judgment, not the provider's health: no cooldown, but
+        // the next available rung gets the whole question set.
+        const next = targets.slice(index + 1).find((t) => {
+          const c = active.circuits.get(system1TargetKey(t));
+          return !c?.probing && (!c?.cooldownUntil || c.cooldownUntil <= Date.now());
+        });
         emit({
           version: 1,
           at: Date.now(),
@@ -1028,7 +1034,9 @@ export async function askSystem1(
           waterfall: route.waterfall,
           backend: target.backend,
           code,
+          ...(next ? { next: next.backend } : {}),
         });
+        if (next) continue;
         return fail(code);
       }
       const cooldown = cooldownMs(code);

@@ -191,15 +191,15 @@ describe("runCli", () => {
     expect(result.stderr).not.toContain("private-provider-body");
     expect(reg.classify).toHaveBeenCalledTimes(2);
   });
-  it("does not fail over after a native safety refusal", async () => {
+  it("fails over after a native safety refusal", async () => {
     select(["openai-decisions", "jev"]);
     const reg = registry();
     reg.classify.mockResolvedValueOnce({ model: "gpt-6-luna", answers: {}, stopReason: "error",
       errorMessage: "OpenAI Decisions refused to answer approved" } as never);
     const result = await runCli(request, reg);
-    expect(result).toMatchObject({ exitCode: 1, stdout: "" });
-    expect(result.stderr).toContain("safety refusals do not fail over");
-    expect(reg.classify).toHaveBeenCalledOnce();
+    expect(result).toMatchObject({ exitCode: 0 });
+    expect(result.stderr).toContain("refused this judgment; trying Jev");
+    expect(reg.classify).toHaveBeenCalledTimes(2);
   });
   it.each([
     undefined, null, "string", [], {}, { questions: request.questions }, { state: "x" },

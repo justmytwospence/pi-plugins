@@ -34,7 +34,7 @@ The documentation does **not** assert a Windows compatibility matrix for the who
 
 ## Classifier features are optional, not free
 
-System 1 configures an ordered route for the suite's classifier features. The global default is [Jev](https://docs.typesafe.ai) only; `/system1` can select either native classifier alone or an ordered Jev and OpenAI Decisions chain. On an operational failure it can notify you and try the next configured provider; it does not shop outside that chain or bypass a safety refusal. Each attempted provider can receive the data needed for the judgment and can bill for requests.
+System 1 configures an ordered route for the suite's classifier features. The global default is [Jev](https://docs.typesafe.ai) only; `/system1` can select either native classifier alone or an ordered Jev and OpenAI Decisions chain. On an operational failure it can notify you and try the next configured provider; it does the same after a safety refusal, but never shops outside that chain. Each attempted provider can receive the data needed for the judgment and can bill for requests.
 
 | Plugin | What the classifier sees | Without it |
 | --- | --- | --- |

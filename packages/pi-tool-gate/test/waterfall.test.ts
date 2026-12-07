@@ -162,10 +162,26 @@ describe("tool gate System 1 waterfall", () => {
     expect(ctx.ui.selects).toEqual([]);
   });
 
-  test("a native safety refusal is terminal, never fails over or becomes an exhausted retry hold", async () => {
+  test("a native safety refusal fails over without putting the refusing provider in cooldown", async () => {
     const { h, ctx, classify } = setup(backend => backend === "openai-decisions"
       ? failed("OpenAI Decisions refused to answer requested", 4) : success());
     select(["openai-decisions", "jev"]);
+    await h.emit("session_start", {}, ctx);
+    expect(await h.emit("tool_call", call(), ctx)).toBeUndefined();
+    expect(await h.emit("tool_call", call("npm test", "t2"), ctx)).toBeUndefined();
+    expect(backends(classify)).toEqual(["system1-openai", "typesafe", "system1-openai", "typesafe"]);
+    expect(ctx.ui.selects).toEqual([]);
+    for (const decision of entries(h, "tool-gate:decision")) {
+      expect(decision).toMatchObject({
+        action: "allow",
+        classifier: { backend: "jev", fallback: true, attempts: [{ backend: "openai-decisions", code: "refused" }, { backend: "jev", status: "succeeded" }] },
+      });
+    }
+  });
+
+  test("a native safety refusal on the last rung is terminal, never an exhausted retry hold", async () => {
+    const { h, ctx, classify } = setup(() => failed("OpenAI Decisions refused to answer requested", 4));
+    select(["openai-decisions"]);
     await h.emit("session_start", {}, ctx);
     for (let i = 0; i < 2; i++) {
       expect(await h.emit("tool_call", call(), ctx)).toMatchObject({ block: true, reason: expect.stringContaining("ClassifierRefusedError") });

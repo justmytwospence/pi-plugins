@@ -854,18 +854,19 @@ describe("harmless observers and privacy-preserving audit", () => {
     expect(sink.pi.sendUserMessage).not.toHaveBeenCalled();
   });
 
-  it("emits the terminal refusal template and never traverses to another provider", async () => {
+  it("emits the refusal template and fails over to the next provider", async () => {
     select(["openai-decisions", "jev"]);
+    let n = 0;
     const fake = fakeRegistry(async () =>
-      failure("Classifier provider error: OpenAI Decisions refused to answer PRIVATE_QUESTION"),
+      ++n === 1 ? failure("Classifier provider error: OpenAI Decisions refused to answer PRIVATE_QUESTION") : success(),
     );
     const ctx = context(fake.registry);
     const sink = host();
     await sink.emit("session_start", ctx);
-    expect(await askSystem1(fake.registry, config, {}, questions)).toMatchObject({ ok: false, code: "refused" });
-    expect(fake.classify).toHaveBeenCalledTimes(1);
+    expect(await askSystem1(fake.registry, config, {}, questions)).toMatchObject({ ok: true, backend: "jev" });
+    expect(fake.classify).toHaveBeenCalledTimes(2);
     expect(ctx.ui.notify).toHaveBeenCalledExactlyOnceWith(
-      "System 1: OpenAI Decisions refused this judgment; safety refusals do not fail over.",
+      "System 1: OpenAI Decisions refused this judgment; trying Jev.",
       "warning",
     );
     expect(JSON.stringify(sink.pi.appendEntry.mock.calls)).not.toContain("PRIVATE_QUESTION");
@@ -1000,8 +1001,11 @@ describe("fixed human templates", () => {
     );
   });
   it("formats refusal, both recovery roles, exhaustion and all-probing without arbitrary provider text", () => {
-    expect(formatSystem1Notice(notice({ code: "refused" }))).toBe(
-      "System 1: Jev refused this judgment; safety refusals do not fail over.",
+    expect(formatSystem1Notice(notice({ code: "refused", next: undefined }))).toBe(
+      "System 1: Jev refused this judgment; no configured providers remain.",
+    );
+    expect(formatSystem1Notice(notice({ code: "refused", next: "openai-decisions" }))).toBe(
+      "System 1: Jev refused this judgment; trying OpenAI Decisions.",
     );
     expect(
       formatSystem1Notice({

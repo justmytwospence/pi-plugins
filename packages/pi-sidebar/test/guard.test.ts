@@ -137,11 +137,18 @@ describe("judgeCall", () => {
     expect(h.asked).toHaveLength(2);
   });
 
-  it.each([{ probability: 0.99 }, { failure: "OpenAI Decisions refused to answer q" }])("never bypasses a valid unsafe judgment or refusal: %j", async (options) => {
+  it("never bypasses a valid unsafe judgment", async () => {
     writeFileSync(join(agentDir, "system1.json"), JSON.stringify({ waterfall: ["openai-decisions", "jev"] }));
-    const h = host(options);
+    const h = host({ probability: 0.99 });
     expect((await judgeCall("mcp__unknown__call", {}, h.host)).allowed).toBe(false);
     expect(h.asked).toHaveLength(1);
+  });
+
+  it("asks the next provider after a refusal and stays closed when every provider refuses", async () => {
+    writeFileSync(join(agentDir, "system1.json"), JSON.stringify({ waterfall: ["openai-decisions", "jev"] }));
+    const h = host({ failure: "OpenAI Decisions refused to answer q" });
+    expect((await judgeCall("mcp__unknown__call", {}, h.host)).allowed).toBe(false);
+    expect(h.asked).toHaveLength(2);
   });
 
   it("refuses a pending call after the backend changes", async () => {

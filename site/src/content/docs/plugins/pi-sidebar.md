@@ -31,7 +31,7 @@ Tool cards use renderer definitions from Sidebar's own live session, then Pi's b
 
 The family roster and transcript tools have their own cards: roster rows show the enrolled label, kind, phase and coverage rather than treating an agent ID as a name. Transcript calls resolve the label from the current family snapshot, with honest `Unnamed agent` or `Agent unavailable` fallbacks. Transcript results show the quoted evidence literally, with compact previews and expanded text. Their intentional JSON/structured results and pagination handles remain unchanged; only these known tools decode their own JSON for display. Generic tool output is never automatically JSON-parsed.
 
-The global [System 1](/plugins/pi-system1/) configuration (`/system1`) sets an ordered chain of Jev and native OpenAI Decisions for Sidebar's read-only guard (Jev only by default). Decisions requires pi-system1 and its isolated API credential; it uses API billing, not subscription OAuth. Pi does not verify credit funding. Operational failures can advance to the next configured backend with a notification; valid judgments and safety refusals do not trigger failover. An unconfirmed call is refused after the chain is exhausted.
+The global [System 1](/plugins/pi-system1/) configuration (`/system1`) sets an ordered chain of Jev and native OpenAI Decisions for Sidebar's read-only guard (Jev only by default). Decisions requires pi-system1 and its isolated API credential; it uses API billing, not subscription OAuth. Pi does not verify credit funding. Operational failures and safety refusals can advance to the next configured backend with a notification; valid judgments do not trigger failover. An unconfirmed call is refused after the chain is exhausted.
 
 ## Enable and requirements
 

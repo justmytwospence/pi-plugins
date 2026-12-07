@@ -405,7 +405,7 @@ export default async function system1Extension(pi: ExtensionAPI): Promise<void> 
     name: "system1_judge",
     label: "System 1 judgment",
     description:
-      "Judge supplied evidence using the configured native System 1 waterfall. Operational failures may advance to the next configured backend; valid judgments and safety refusals do not. Accepts native bool, choice, and score questions and returns actual winner, fallback, attempts and reported usage. Does not execute suggested actions.",
+      "Judge supplied evidence using the configured native System 1 waterfall. Operational failures and safety refusals may advance to the next configured backend; valid judgments do not. Accepts native bool, choice, and score questions and returns actual winner, fallback, attempts and reported usage. Does not execute suggested actions.",
     parameters: Type.Object({ state: record(), questions: Type.Record(Type.String(), question) }),
     outputSchema,
     annotations: { readOnlyHint: true, destructiveHint: false },

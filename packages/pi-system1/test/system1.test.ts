@@ -509,9 +509,26 @@ describe("waterfall execution", () => {
   it.each([
     "OpenAI Decisions refused to answer q",
     "OpenAI Decisions error (400): OpenAI Decisions refused to answer q",
-  ])("treats the SDK refusal form as terminal: %s", async (message) => {
+  ])("fails over after the SDK refusal form: %s", async (message) => {
     order(["openai-decisions", "jev"]);
-    const { registry, finds, calls } = fake(async () => failed(message));
+    let n = 0;
+    const { registry, calls } = fake(async () => (++n === 1 ? failed(message) : result()));
+    const answer = await askSystem1(registry, config, {}, questions);
+    expect(answer).toMatchObject({
+      ok: true,
+      backend: "jev",
+      fallback: true,
+      attempts: [
+        { backend: "openai-decisions", status: "failed", code: "refused", sdkCalls: 1 },
+        { backend: "jev", status: "succeeded" },
+      ],
+    });
+    expect(calls).toHaveLength(2);
+  });
+  it("returns a refusal when no later rung remains", async () => {
+    const message = "OpenAI Decisions refused to answer q";
+    order(["openai-decisions"]);
+    const { registry, calls } = fake(async () => failed(message));
     const answer = await askSystem1(registry, config, {}, questions);
     expect(answer).toMatchObject({
       ok: false,
@@ -520,8 +537,17 @@ describe("waterfall execution", () => {
       usage,
     });
     expect(answer).not.toHaveProperty("answers");
-    expect(finds).toHaveLength(1);
     expect(calls).toHaveLength(1);
+  });
+  it("does not cool down a provider after a refusal", async () => {
+    order(["openai-decisions", "jev"]);
+    let n = 0;
+    const { registry, calls } = fake(async () =>
+      ++n === 1 ? failed("OpenAI Decisions refused to answer q") : result(),
+    );
+    await askSystem1(registry, config, {}, questions);
+    expect(await askSystem1(registry, config, {}, questions)).toMatchObject({ ok: true, backend: "openai-decisions" });
+    expect(calledProviders(calls)).toEqual(["system1-openai", "typesafe", "system1-openai"]);
   });
   it.each([
     "OpenAI Decisions did not return an answer for refused",
