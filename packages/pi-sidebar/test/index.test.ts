@@ -243,6 +243,36 @@ describe("the composer", () => {
     };
     expect(column(1)).toBe(column() + 1);
   });
+
+  it("scrolls with pi-vim's Ctrl+U/D in Insert mode, as main does", () => {
+    const { pi, controller, ctx } = setup();
+    let state: "insert" | "normal" | "ex" = "insert";
+    const typed: string[] = [];
+    pi.events.on("pi-plugins.editor-factory.v1", (request: any) => {
+      request.factory = () => ({
+        focused: false,
+        render: () => [""],
+        invalidate() {},
+        getText: () => "",
+        setText() {},
+        handleInput: (data: string) => typed.push(data),
+        dispose() {},
+        [Symbol.for("pi-plugins.editor-mode.v1")]: () => ({ state, mode: state === "ex" ? "normal" : state, pending: "", ex: null, autocomplete: false }),
+      });
+    });
+    controller.open(ctx as never);
+    const panel = panelOf(controller);
+    expect(panel.input.vim).toBe(true);
+    const scrolled: number[] = [];
+    panel.scroll = (amount: number) => scrolled.push(amount);
+    panel.input.handleInput("\x15"); // Ctrl+U
+    panel.input.handleInput("\x04"); // Ctrl+D
+    expect(scrolled).toEqual([-0.5, 0.5]);
+    expect(typed).toEqual([]);
+    state = "ex";
+    panel.input.handleInput("\x15");
+    expect(typed).toEqual(["\x15"]);
+  });
 });
 
 describe("opening and focus", () => {

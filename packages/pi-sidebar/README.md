@@ -71,7 +71,7 @@ Your questions keep the time you asked them: with pi-cc-render's timestamps on, 
 While Sidebar has focus, your keys do what they do in main. They are resolved through Pi's keybindings, so changes in `~/.pi/agent/keybindings.json` apply in both halves:
 - **Scrolling and search.** While Sidebar has focus, its transcript is Pi's primary scroll view, so everything Pi aims at the transcript acts on Sidebar:
   - Pi's scroll actions (`tui.altScreen.*`, for example `tui.altScreen.bottom` on Ctrl+G or Ctrl+End);
-  - pi-vim's Ctrl+U/D in idle Normal mode (in Insert mode they edit);
+  - pi-vim's Ctrl+U/D in Insert and idle Normal mode, as in main (half a page);
   - transcript search (`tui.altScreen.search`, Ctrl+Shift+F);
   - the scroll-to-end indicator and pi-copy's copy mode.
 

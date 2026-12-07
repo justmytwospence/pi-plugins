@@ -6,6 +6,7 @@ import { getSelectListTheme, keyText, type Theme } from "@earendil-works/pi-codi
 import {
   Editor,
   getKeybindings,
+  isKeyRelease,
   Loader,
   matchesKey,
   ScrollView,
@@ -216,7 +217,7 @@ class Composer implements Component, Focusable {
   private readonly suite: boolean;
   private _focused = false;
 
-  /** Whether the composer is pi-vim's editor (its Normal mode scrolls with Ctrl+U/D). */
+  /** Whether the composer is pi-vim's editor (Ctrl+U/D scroll in Insert and idle Normal mode). */
   get vim(): boolean {
     return this.suite;
   }
@@ -336,6 +337,12 @@ class Composer implements Component, Focusable {
     if (this.host.cycleModel && keys.matches(data, "app.model.cycleForward")) return this.host.cycleModel(1);
     if (this.host.cycleModel && keys.matches(data, "app.model.cycleBackward")) return this.host.cycleModel(-1);
     if (this.host.pickModel && keys.matches(data, "app.model.select")) return this.host.pickModel();
+    // As in main's pi-vim prompt, Ctrl+U/D scroll in Insert mode too; the embedded editor only scrolls
+    // from idle Normal mode and leaves EX, Visual and pending input to the editor.
+    if (this.suite && this[EDITOR_MODE]().state === "insert") {
+      const direction = matchesKey(data, "ctrl+u") ? -1 : matchesKey(data, "ctrl+d") ? 1 : 0;
+      if (direction !== 0) return isKeyRelease(data) ? undefined : this.panel.scroll(direction * 0.5);
+    }
     if (!this.suite) {
       if (keys.matches(data, "app.interrupt") && this.panel.hasNotice()) return this.panel.clearNotice();
       if (keys.matches(data, "app.clear")) return this.editor.setText("");
