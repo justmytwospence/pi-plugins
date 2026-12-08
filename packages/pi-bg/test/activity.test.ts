@@ -437,6 +437,25 @@ it("the local pill leaves typed navigation letters to the native editor", () => 
   } finally { pill.dispose(); }
 });
 
+it("the pill leaves a press on a link in a row to Pi, and a press elsewhere on the row opens it", () => {
+  const editor = nativeEditor();
+  const c = fakeCtx("/w", editor);
+  const openRow = vi.fn();
+  const link = (text: string) => `\x1b]8;;http://localhost:2718/?file=a.py\x07${text}\x1b]8;;\x07`;
+  const row = { key: "a", label: "a.py", detail: "", status: "done" as const, stats: "", startedAt: 0, line: () => `${link("a.py")}:2718 · idle` };
+  const pill = new PillView({ pill: () => ({ label: "", rows: [row] }), open: vi.fn(), openRow }, "pi-bg-pill");
+  pill.setUI(c.ctx.ui as any); pill.update();
+  const widget = c.widgets.get("pi-bg-pill")({ ...tui, getFocusedComponent: () => editor }, theme);
+  widget.render(100);
+  try {
+    const at = (type: string, x: number) => widget.handleMouse({ type, button: "left", x, y: 0 });
+    expect(at("press", 4)).toBeUndefined();
+    expect(at("press", 9)).toEqual({ handled: true, render: false });
+    expect(at("click", 9)).toEqual({ handled: true });
+    expect(openRow).toHaveBeenCalledExactlyOnceWith("a");
+  } finally { pill.dispose(); }
+});
+
 it("a real pi-vim main editor yields only idle navigation; pending/visual/EX/embedded focus stays owned", async () => {
   const { MainEditor } = await import(new URL("../../pi-vim/src/index.ts", import.meta.url).href);
   const editor = new MainEditor(tui, { ...theme, borderColor: (s: string) => s }, { matches: () => false });

@@ -4,11 +4,12 @@
 // prompt (or `j` in pi-vim's normal mode) selects the first row, even with a draft in the prompt;
 // `↓`/`↑`, `j`/`k` or Tab move through the rows and the label; Enter, `l` or a click opens the
 // selected one (a row's own view, or the source's dialog); `x` twice stops a running row that can
-// be stopped; Esc, `h`, or `↑` past the first goes back to the prompt.
+// be stopped; Esc, `h`, or `↑` past the first goes back to the prompt. A press on an OSC 8 link in a
+// row (pi-marimo's notebook names) is left to Pi, which opens the link in the browser on the click.
 // It is drawn only while no host shows the source's pill (activity.ts): pi-subagents' list under the
 // prompt, or pi-bg's pill for pi-marimo.
 // pi-marimo (its own repository, justmytwospence/pi-marimo) keeps an identical copy as src/pill.ts; change it in both.
-import { type TUI, type TuiMouseEvent, type TuiMouseEventResult, isKeyRelease, matchesKey, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { type TUI, type TuiMouseEvent, type TuiMouseEventResult, getOsc8LinkAtColumn, isKeyRelease, matchesKey, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { type ActivityEntry, type ActivityPill, captureMainEditor, focusedComponent, leavesPromptDown, mainEditorFocused, readEditorMode } from "./activity.ts";
 
 export interface Theme {
@@ -117,6 +118,8 @@ export class PillView {
   private armed: string | undefined;
   private unsubscribe: (() => void) | undefined;
   private generation = 0;
+  /** The lines last drawn, to find a link under a press. */
+  private lines: string[] = [];
 
   private readonly source: PillSource;
   /** Widget key, e.g. `pi-bg-pill`. */
@@ -174,10 +177,12 @@ export class PillView {
             if (generation !== this.generation) return [];
             const pill = this.source.pill(Date.now());
             this.clamp(pill);
-            return renderPill(pill, this.selected ? { index: this.index, armed: this.armed } : false, width, ui.theme ?? factoryTheme, (row) => this.source.canStopRow?.(row) === true);
+            return this.lines = renderPill(pill, this.selected ? { index: this.index, armed: this.armed } : false, width, ui.theme ?? factoryTheme, (row) => this.source.canStopRow?.(row) === true);
           },
           handleMouse: (e: TuiMouseEvent): TuiMouseEventResult | undefined => {
             if (generation !== this.generation || e.button !== "left") return undefined;
+            // A link is Pi's to open: it does so on a click no component took the press of.
+            if (getOsc8LinkAtColumn(this.lines[e.y] ?? "", e.x)) return undefined;
             // pi turns a press and release into a click only for the component that took the press.
             if (e.type === "press") return { handled: true, render: false };
             if (e.type !== "click") return undefined;
