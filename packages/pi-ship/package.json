@@ -1,6 +1,6 @@
 {
   "name": "@justmytwospence/pi-ship",
-  "version": "0.1.145",
+  "version": "0.1.146",
   "description": "Watch CI after pushes and run /ship: checks, review, human gate, publish.",
   "type": "module",
   "license": "MIT",

@@ -1,6 +1,6 @@
 {
   "name": "@justmytwospence/pi-mermaid",
-  "version": "0.1.145",
+  "version": "0.1.146",
   "description": "Show real Mermaid diagrams in chat: rendered pictures, live and zoomable on Kitty-graphics terminals, with no browser.",
   "type": "module",
   "license": "MIT",
