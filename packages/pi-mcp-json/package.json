@@ -1,6 +1,6 @@
 {
   "name": "@justmytwospence/pi-mcp-json",
-  "version": "0.1.146",
+  "version": "0.1.147",
   "description": "Load a repository's .mcp.json servers (Claude Code's format) into Pi in trusted projects.",
   "type": "module",
   "license": "MIT",
