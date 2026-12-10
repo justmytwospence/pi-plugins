@@ -87,7 +87,7 @@ The footer hint shows the keys currently bound to the `tui.select.*` actions. Af
 | `*` `#` | search the word under the cursor |
 | `gu` `gf` `gh` `ge` | preset searches: URLs, file paths (with `:line`), git hashes, error lines; then `n N` |
 | `f` | label every URL, path, hash and quoted string on screen: the label copies it, Shift+label inserts it into the prompt |
-| `v` `V`, `o`, then `y` | select and copy; `yy`/`Y` copy lines |
+| `v` `V`, `o`, then `y` | select and copy; `yy`/`Y` copy lines. Lines Pi wrapped to fit the screen copy as the one line the message wrote; tables and other drawn layouts copy as shown |
 | `I`, `>` | insert the selection (or line) into the prompt, or insert it as a `>` quote, and close |
 | `[[ ]]`, `[t ]t`, `[e ]e`, `[m ]m` | previous or next prompt you sent, tool call or shell command, error, reply |
 | Enter | close and scroll Pi's transcript to the cursor's line |

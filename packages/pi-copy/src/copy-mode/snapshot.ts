@@ -11,6 +11,7 @@ import { messageText } from "../transcript.ts";
 import { EMPTY_TRANSCRIPT_CONTEXT, type BlockKind, type TranscriptCheckpoint, type TranscriptContext } from "../transcript-contract.ts";
 import { indexTranscript } from "../transcript-index.ts";
 import { captureTranscript, primaryTranscriptView } from "../transcript-viewport.ts";
+import { type Join, type Joins, transcriptJoins } from "./wraps.ts";
 
 export type { BlockKind } from "../transcript-contract.ts";
 
@@ -28,6 +29,8 @@ export interface Snapshot {
   lines: string[];
   /** The same lines without styling: what is searched and copied. */
   plain: string[];
+  /** What joins a line to the next when a soft wrap split them; copies join them back. */
+  joins?: Joins;
   blocks: Block[];
   /** First transcript line on screen when copy mode opened. */
   scrollTop: number;
@@ -57,6 +60,7 @@ export function snapshotTranscript(tui: unknown, _width: number, context: Transc
   return {
     lines: capture.lines,
     plain: capture.lines.map(strip),
+    joins: transcriptJoins(capture.document, Math.floor(capture.width), capture.lines.length),
     blocks: capture.blocks,
     scrollTop: Math.max(0, Math.min(capture.scrollTop, capture.lines.length - 1)),
     viewportHeight: capture.viewportHeight,
@@ -74,12 +78,26 @@ interface EntryLike {
 export function snapshotSession(entries: readonly unknown[], width: number): Snapshot {
   const lines: string[] = [];
   const blocks: Block[] = [];
+  const soft = new Map<number, Join>();
   const wrap = (text: string) => text.split("\n").flatMap((l) => {
     if (l.length <= width) return [l];
     const out: string[] = [];
     for (let i = 0; i < l.length; i += width) out.push(l.slice(i, i + width));
     return out;
   });
+  const push = (text: string) => {
+    for (const line of text.split("\n")) {
+      const rows = wrap(line);
+      for (let i = 0; i < rows.length; i++) {
+        // Rows are cut at a column, so the whitespace either side of the cut is what joins them.
+        if (i > 0) {
+          const lead = /^\s*/u.exec(rows[i]!)![0];
+          soft.set(lines.length - 1, { gap: /\s*$/u.exec(rows[i - 1]!)![0] + lead, skip: lead.length });
+        }
+        lines.push(rows[i]!);
+      }
+    }
+  };
   for (const raw of entries) {
     const e = raw as EntryLike;
     if (e?.type !== "message" || !e.message) continue;
@@ -93,8 +111,9 @@ export function snapshotSession(entries: readonly unknown[], width: number): Sna
     else if (m.role === "bashExecution") { kind = "bash"; error = typeof m.exitCode === "number" && m.exitCode !== 0; text = `$ ${m.command ?? ""}\n${m.output ?? ""}`; }
     if (!text.trim()) continue;
     const start = lines.length;
-    lines.push(...wrap(kind === "user" ? `> ${text}` : text), "");
+    push(kind === "user" ? `> ${text}` : text);
+    lines.push("");
     blocks.push({ start, end: lines.length, kind, error });
   }
-  return { lines, plain: lines.map(strip), blocks, scrollTop: Math.max(0, lines.length - 1), viewportHeight: 0, fallback: true };
+  return { lines, plain: lines.map(strip), joins: (row) => soft.get(row), blocks, scrollTop: Math.max(0, lines.length - 1), viewportHeight: 0, fallback: true };
 }

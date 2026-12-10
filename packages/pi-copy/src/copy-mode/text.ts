@@ -192,20 +192,31 @@ export function quote(text: string): string {
   return `${text.split("\n").map((l) => (l ? `> ${l}` : ">")).join("\n")}\n\n`;
 }
 
-/** Text between two positions (inclusive), line-wise or character-wise, with trailing spaces trimmed per line. */
-export function extract(lines: readonly string[], a: Pos, b: Pos, linewise: boolean): string {
+/**
+ * Text between two positions (inclusive), line-wise or character-wise, with trailing spaces trimmed
+ * per line. Rows a soft wrap split (`joins`) come back as the one line the message wrote: the
+ * continuation's indent is dropped and the whitespace the wrap dropped put back.
+ */
+export function extract(lines: readonly string[], a: Pos, b: Pos, linewise: boolean,
+  joins: (row: number) => { gap: string; skip: number } | undefined = () => undefined): string {
   const [s, e] = before(b, a) ? [b, a] : [a, b];
   const out: string[] = [];
+  const soft: ({ gap: string; skip: number } | undefined)[] = [];
   for (let row = s.row; row <= e.row; row++) {
     const line = lines[row] ?? "";
     if (linewise) out.push(line);
     else out.push(line.slice(row === s.row ? s.col : 0, row === e.row ? e.col + 1 : undefined));
+    soft.push(row > s.row ? joins(row - 1) : undefined);
   }
-  const trimmed = out.map((l) => l.replace(/\s+$/u, ""));
+  // A continuation's slice starts at column 0, where its wrap indent is.
+  const trimmed = out.map((l, i) => l.slice(soft[i]?.skip ?? 0).replace(/\s+$/u, ""));
   // Whole lines lose the indentation they share (Pi pads the transcript by a column).
   if (linewise) {
-    const indent = Math.min(...trimmed.filter((l) => l).map((l) => l.length - l.trimStart().length));
-    if (Number.isFinite(indent) && indent > 0) for (let i = 0; i < trimmed.length; i++) trimmed[i] = trimmed[i]!.slice(indent);
+    const starts = trimmed.filter((l, i) => l && soft[i] === undefined);
+    const indent = Math.min(...starts.map((l) => l.length - l.trimStart().length));
+    if (Number.isFinite(indent) && indent > 0) for (let i = 0; i < trimmed.length; i++) if (soft[i] === undefined) trimmed[i] = trimmed[i]!.slice(indent);
   }
-  return trimmed.join("\n").replace(/^\n+|\n+$/g, "");
+  let text = trimmed[0] ?? "";
+  for (let i = 1; i < trimmed.length; i++) text += (soft[i]?.gap ?? "\n") + trimmed[i];
+  return text.replace(/^\n+|\n+$/g, "");
 }

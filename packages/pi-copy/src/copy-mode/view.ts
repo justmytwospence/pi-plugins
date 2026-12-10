@@ -256,7 +256,7 @@ export class CopyModeView {
   }
 
   private selection(): string {
-    return extract(this.plain, this.anchor, this.cursor, this.mode === "vline");
+    return extract(this.plain, this.anchor, this.cursor, this.mode === "vline", this.snap.joins);
   }
 
   // --- input --------------------------------------------------------------------------------
@@ -294,7 +294,7 @@ export class CopyModeView {
       return;
     }
     if (pending === "y") {
-      if (ch === "y") this.yank(extract(this.plain, this.cursor, { row: this.cursor.row + n - 1, col: 0 }, true));
+      if (ch === "y") this.yank(extract(this.plain, this.cursor, { row: this.cursor.row + n - 1, col: 0 }, true, this.snap.joins));
       return;
     }
 
@@ -357,9 +357,9 @@ export class CopyModeView {
       const a = this.anchor; this.anchor = { ...this.cursor }; this.moveTo(a);
     } else if (ch === "y" && visual) { const text = this.selection(); this.mode = "normal"; this.yank(text); }
     else if (ch === "y") { this.pending = "y"; this.count = hadCount ? String(n) : ""; }
-    else if (ch === "Y") this.yank(visual ? this.selection() : extract(this.plain, this.cursor, { row: row + n - 1, col: 0 }, true));
+    else if (ch === "Y") this.yank(visual ? this.selection() : extract(this.plain, this.cursor, { row: row + n - 1, col: 0 }, true, this.snap.joins));
     else if (ch === "I" || ch === ">") {
-      const text = visual ? this.selection() : extract(this.plain, this.cursor, this.cursor, true);
+      const text = visual ? this.selection() : extract(this.plain, this.cursor, this.cursor, true, this.snap.joins);
       if (!text) { this.message = "Nothing selected"; return; }
       this.actions.insert(ch === ">" ? quote(text) : text);
       this.actions.done();
