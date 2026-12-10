@@ -256,7 +256,11 @@ Holds pair `{ active: true }` with `{ active: false }`; a release without `id` e
 | `PI_HERDR_SUMMARY_MODEL` | `provider/id` for turn summaries and fork naming; default the first of `anthropic/claude-haiku-5-5`, `anthropic/claude-haiku-4-5` with credentials |
 | `HERDR_ENV`, `HERDR_SOCKET_PATH`, `HERDR_PANE_ID` | set by Herdr; pi-herdr is active only when `HERDR_ENV=1` and both others are set |
 
-There is no settings file.
+One setting lives in `pi-herdr.json`: `~/.pi/agent/pi-herdr.json`, then the project's `pi-herdr.json` in its [project settings directory](https://justmytwospence.github.io/pi-plugins/guides/project-config/) on top. It is read when Pi starts; `/reload` applies a change.
+
+| key | |
+|---|---|
+| `orchestration` | `false` turns off starting and messaging sessions: the `herdr` tool offers only `list`, `read`, `wait` and `crew`, and its prompt guidance about children, replies and broadcasts goes, so a session whose other tools do that work (PiFi's `pifi_start_session`, for example) has one way to do it. Crew, the sidebar, `/tree-fork` and incoming messages keep working; a crew member is told to message its coordinator with its own messaging tool. Default `true` |
 
 ## Requirements and costs
 

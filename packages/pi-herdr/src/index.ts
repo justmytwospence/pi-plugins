@@ -64,6 +64,7 @@ import { withIntents } from "./intent.ts";
 import { SelfLocation, type LocationDependencies } from "./location.ts";
 import { PI_CHILD } from "./session.ts";
 import { registerTreeFork } from "./tree-fork.ts";
+import { loadConfig } from "./config.ts";
 import { sessionDirFor } from "./session-dir.ts";
 import { blockedSummary, type SummaryRegistry, turnSummary } from "./summary.ts";
 
@@ -144,8 +145,33 @@ const Params = Type.Object({
   cwd_prefix: Type.Optional(Type.String({ description: "send: broadcast to every agent working in this directory or below it (~ allowed on this machine); instead of `name`" })),
 });
 
+/**
+ * The tool's parameters with orchestration off (`pi-herdr.json`): no spawn, send, interrupt or
+ * close, so a session whose other tools start and message sessions has one way to do it.
+ */
+const TerminalParams = Type.Object({
+  action: Type.Union([Type.Literal("list"), Type.Literal("read"), Type.Literal("wait"), Type.Literal("crew")], {
+    description: "list agents; read an agent's last reply or screen; wait for its turn to end, then read it; crew: this repository's worktree sessions, coordinated from this session (op)",
+  }),
+  op: Params.properties.op,
+  takeover: Params.properties.takeover,
+  name: Type.Optional(Type.String({ description: "read/wait: the agent's herdr name or pane id" })),
+  machine: Params.properties.machine,
+  lines: Params.properties.lines,
+  timeout_ms: Params.properties.timeout_ms,
+});
+
+const ORCHESTRATION_ACTIONS = new Set(["spawn", "send", "interrupt", "close"]);
+
+/** `pi-herdr.json` (global, then the project's settings directory on top), read when Pi starts. */
+export function herdrSettings(cwd: string): { orchestration: boolean } {
+  return loadConfig("pi-herdr", { orchestration: true }, cwd);
+}
+
 /** Test seams: the herdr call and process runner (pi passes nothing). */
 export interface HerdrDependencies {
+  /** Tests: the `orchestration` setting instead of reading `pi-herdr.json`. */
+  orchestration?: boolean;
   call?: Call;
   /** Tests: the coordinator's herdr event subscription. */
   subscribe?: CrewWatchDeps["subscribe"];
@@ -166,6 +192,7 @@ function configuredThinking(cwd: string, provider: string, modelId: string): str
 }
 
 export default function piHerdr(pi: ExtensionAPI, dependencies: HerdrDependencies = {}) {
+  const orchestration = dependencies.orchestration ?? herdrSettings(process.cwd()).orchestration;
   const target = herdrTarget();
   if (!target) return;
   const rawCall = dependencies.call ?? socketCall(target.socketPath);
@@ -586,7 +613,7 @@ export default function piHerdr(pi: ExtensionAPI, dependencies: HerdrDependencie
     return { pane: location.paneId, ...(name ? { name } : title ? { title } : {}), host: hostname().split(".")[0], cwd };
   };
   const agents = new Agents({ call, exec: run, get selfPane() { return location.paneId; }, cwd: () => cwd, self });
-  const crew = new Crew({ call, exec: run, get selfPane() { return location.paneId; } });
+  const crew = new Crew({ call, exec: run, get selfPane() { return location.paneId; }, ...(orchestration ? {} : { noSend: true }) });
   /** Whether this session's first run has checked that a coordinator it was keeps the role. */
   let crewReclaimed = false;
   /** This session as a crew sees it; `named` also asks herdr for this pane's agent name. */
@@ -1151,10 +1178,13 @@ export default function piHerdr(pi: ExtensionAPI, dependencies: HerdrDependencie
   pi.registerTool({
     name: TOOL,
     label: "Herdr",
-    description:
-      "Herdr: talk to any agent in herdr (on this machine, or on a saved herdr machine with `machine`) and start persistent, human-led pi sessions (children) for an explicit interactive-session request or a clear handoff to the user. Children are not for delegated work whose purpose is to report back to this session: use a headless subagent instead, even for long or multi-step tasks. action=list shows the agents. send (name, message; delivery when the agent is working) messages any agent; a pi with pi-herdr gets it through its inbox, which never touches the draft in its editor, and the result says whether it started a turn, was steered, queued, held (a dialog is open, or its user is typing) or deferred (it has had many messages from you without its user answering). With await_reply, any agent's answer to that message arrives as a message when its turn ends, like a child's; `bg_wait herdr:<name>` waits for it, alone or with others. send with `names` or `cwd_prefix` instead of `name` broadcasts to several agents at once, with one result line each. read (name) returns its last reply or its screen; wait (name) blocks until its turn ends, then reads it (prefer await_reply). spawn takes `task` (plus optional name, where, branch, model, thinking, focus): a tab shares this checkout in the existing space; a split is for side-by-side interaction; a worktree gets its own space and requires a user-requested independent branch/checkout (new branches start from origin's default branch); fork=true carries this conversation there instead of a fresh task. A child's replies arrive as messages, so do not poll or wait on it. interrupt and close act on children only. crew (op status|claim|sync) coordinates this repository's worktree sessions from this session: status shows each one's state, PR and last turn; sync opens every worktree's space, resumes its pi and makes it your child; standing rules for all of them go in the directives file it names.",
-    promptSnippet: "Message, read and wait on any herdr agent; start persistent human-led pi sessions in herdr for interactive requests or user handoffs, not report-back subagents",
-    promptGuidelines: [
+    description: orchestration
+      ? "Herdr: talk to any agent in herdr (on this machine, or on a saved herdr machine with `machine`) and start persistent, human-led pi sessions (children) for an explicit interactive-session request or a clear handoff to the user. Children are not for delegated work whose purpose is to report back to this session: use a headless subagent instead, even for long or multi-step tasks. action=list shows the agents. send (name, message; delivery when the agent is working) messages any agent; a pi with pi-herdr gets it through its inbox, which never touches the draft in its editor, and the result says whether it started a turn, was steered, queued, held (a dialog is open, or its user is typing) or deferred (it has had many messages from you without its user answering). With await_reply, any agent's answer to that message arrives as a message when its turn ends, like a child's; `bg_wait herdr:<name>` waits for it, alone or with others. send with `names` or `cwd_prefix` instead of `name` broadcasts to several agents at once, with one result line each. read (name) returns its last reply or its screen; wait (name) blocks until its turn ends, then reads it (prefer await_reply). spawn takes `task` (plus optional name, where, branch, model, thinking, focus): a tab shares this checkout in the existing space; a split is for side-by-side interaction; a worktree gets its own space and requires a user-requested independent branch/checkout (new branches start from origin's default branch); fork=true carries this conversation there instead of a fresh task. A child's replies arrive as messages, so do not poll or wait on it. interrupt and close act on children only. crew (op status|claim|sync) coordinates this repository's worktree sessions from this session: status shows each one's state, PR and last turn; sync opens every worktree's space, resumes its pi and makes it your child; standing rules for all of them go in the directives file it names."
+      : "Herdr: see the agents in herdr (on this machine, or on a saved herdr machine with `machine`) and coordinate this repository's worktree sessions. action=list shows the agents. read (name) returns an agent's last reply or its screen; wait (name) blocks until its turn ends, then reads it. crew (op status|claim|sync) coordinates this repository's worktree sessions from this session: status shows each one's state, PR and last turn; sync opens every worktree's space, resumes its pi and makes it your child; standing rules for all of them go in the directives file it names. Starting and messaging sessions is turned off here (pi-herdr.json orchestration=false): use the session tools this session has for that.",
+    promptSnippet: orchestration
+      ? "Message, read and wait on any herdr agent; start persistent human-led pi sessions in herdr for interactive requests or user handoffs, not report-back subagents"
+      : "See and read herdr agents, and coordinate this repository's worktree sessions (crew)",
+    promptGuidelines: orchestration ? [
       "To continue this conversation in a worktree (a user-requested feature or PR checkout), use herdr action=spawn where=worktree fork=true with the branch, and the next step as task: the child carries this conversation, its replies come back here, and this session stays in the main checkout. herdr's worktree-reaper removes the checkout and its space once the branch lands; do not remove worktrees yourself. When the user asks to clean up or remove a landed worktree, run `herdr plugin action invoke worktree-reaper.remove-landed`, which removes the checkout, branch and space together; never `git worktree remove`, which leaves an orphaned space behind. Moving a Herdr pane by hand does not change Pi's working directory or checkout.",
       "Start a herdr child (herdr action=spawn) only for an explicit interactive-session request or a clear persistent, human-led handoff that the user will continue independently. Duration, complexity, the user possibly wanting to watch, and a child's ability to report back are not reasons to use one instead of a headless subagent.",
       "For an interactive handoff sharing the current checkout and branch, use where=tab in the existing Herdr space. Tabs and splits share files; do not treat them as isolated parallel editors. Use where=split only for deliberate side-by-side interaction or when requested, and preserve focus unless asked to switch.",
@@ -1166,9 +1196,16 @@ export default function piHerdr(pi: ExtensionAPI, dependencies: HerdrDependencie
       "Do not start a back-and-forth with another agent: a message you were sent says whether your reply goes back on its own, and when it does not, answer only if it asked you to. An agent that has had many messages from you without its user answering gets the next ones deferred (the result says so): stop and tell the user instead of resending. When the result says a message is held because the user is typing or a dialog is open, do not resend it; it is delivered on its own.",
       "Use herdr action=crew only when the user wants this session to coordinate the repository's worktree sessions, or it already does: op=sync sets up or restores every worktree's space and session, op=status shows them all.",
       `Broadcast sparingly: send with \`names\` or \`cwd_prefix\` reaches up to ${MAX_BROADCAST} agents with the same message, only for something every one of them needs; a working agent in the set needs \`delivery\`, or nothing is sent.`,
+    ] : [
+      "herdr's worktree-reaper removes a worktree's checkout and its space once the branch lands; do not remove worktrees yourself. When the user asks to clean up or remove a landed worktree, run `herdr plugin action invoke worktree-reaper.remove-landed`, which removes the checkout, branch and space together; never `git worktree remove`, which leaves an orphaned space behind. Moving a Herdr pane by hand does not change Pi's working directory or checkout.",
+      "Use herdr action=read for a look at another agent's screen or last reply, and action=wait to block until its turn ends.",
+      "Use herdr action=crew only when the user wants this session to coordinate the repository's worktree sessions, or it already does: op=sync sets up or restores every worktree's space and session, op=status shows them all.",
     ],
-    parameters: Params,
+    parameters: orchestration ? Params : (TerminalParams as unknown as typeof Params),
     async execute(_id, params, signal, _onUpdate, ctx) {
+      if (!orchestration && ORCHESTRATION_ACTIONS.has(params.action)) {
+        throw new Error(`action=${params.action} is turned off in this project (pi-herdr.json orchestration=false); use the session tools this session has to start or message sessions.`);
+      }
       if (!branchCurrent()) throw new Error("The herdr tool needs a current interactive pi session inside herdr.");
       if (!branchAnchor) anchorBranch();
       const epoch = generation;

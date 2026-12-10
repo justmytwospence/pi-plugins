@@ -54,3 +54,29 @@ test("Herdr guidance separates report-back delegation from persistent handoffs a
   expect(schema).toContain("do not create a worktree without the user's request");
   expect(schema).toContain('"fork"');
 });
+
+test("with orchestration off the tool offers no spawn, send, interrupt or close, and refuses them", async () => {
+  vi.stubEnv("HERDR_ENV", "1");
+  vi.stubEnv("HERDR_SOCKET_PATH", "/unused/herdr.sock");
+  vi.stubEnv("HERDR_PANE_ID", "w1:p1");
+  let registered: Parameters<ExtensionAPI["registerTool"]>[0] | undefined;
+  piHerdr({
+    events: { on() {} },
+    on() {},
+    registerTool(tool: Parameters<ExtensionAPI["registerTool"]>[0]) { registered = tool; },
+  } as unknown as ExtensionAPI, { orchestration: false });
+  expect(registered?.name).toBe("herdr");
+  const schema = JSON.stringify(registered?.parameters);
+  for (const action of ["list", "read", "wait", "crew"]) expect(schema).toContain(`"${action}"`);
+  for (const action of ["spawn", "send", "interrupt", "close"]) expect(schema).not.toContain(`"const":"${action}"`);
+  for (const key of ["await_reply", "names", "cwd_prefix", "task", "fork", "message", "delivery"]) expect(schema).not.toContain(`"${key}"`);
+  expect(registered?.description).toContain("orchestration=false");
+  expect(registered?.description).not.toContain("spawn takes");
+  const guidelines = registered?.promptGuidelines?.join("\n") ?? "";
+  expect(guidelines).toContain("worktree-reaper");
+  expect(guidelines).toContain("action=crew");
+  for (const gone of ["action=spawn", "action=send", "await_reply", "Broadcast"]) expect(guidelines).not.toContain(gone);
+  for (const action of ["spawn", "send", "interrupt", "close"]) {
+    await expect(registered!.execute("id", { action } as never, undefined, undefined, {} as never)).rejects.toThrow("orchestration=false");
+  }
+});

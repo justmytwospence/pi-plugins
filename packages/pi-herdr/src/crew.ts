@@ -246,6 +246,8 @@ export function sectionText(opts: {
   directivesPath: string;
   role: "coordinator" | "member" | "none";
   coordinator?: { name?: string; paneId: string };
+  /** pi-herdr's send is turned off (pi-herdr.json): name no herdr action for messaging. */
+  noSend?: boolean;
 }): string | undefined {
   const parts: string[] = [];
   if (opts.role === "coordinator") {
@@ -258,7 +260,7 @@ export function sectionText(opts: {
     const who = opts.coordinator.name ? `"${opts.coordinator.name}" (herdr pane ${opts.coordinator.paneId})` : `in herdr pane ${opts.coordinator.paneId}`;
     parts.push(
       `This checkout belongs to a repository whose worktree sessions are coordinated by the pi session ${who}. It sees your state, last-turn summary and pull request on its own, so do not report routine progress to it.`,
-      `Message it (herdr action=send, name ${opts.coordinator.name ?? opts.coordinator.paneId}) only when you need a decision outside this branch's scope, when you found something that changes other branches' work (a shared contract, schema, interface or rule), or when another branch blocks you. Messages from it relay the user's decisions.`,
+      `Message it (${opts.noSend ? "with the session messaging tool this session has" : `herdr action=send, name ${opts.coordinator.name ?? opts.coordinator.paneId}`}) only when you need a decision outside this branch's scope, when you found something that changes other branches' work (a shared contract, schema, interface or rule), or when another branch blocks you. Messages from it relay the user's decisions.`,
     );
   }
   const directives = opts.directives?.trim();
@@ -271,6 +273,8 @@ export interface CrewDeps {
   exec: Exec;
   selfPane: string;
   now?: () => number;
+  /** pi-herdr's send is turned off (pi-herdr.json orchestration=false). */
+  noSend?: boolean;
 }
 
 export interface Me {
@@ -410,6 +414,7 @@ export class Crew {
       directives: this.directives(repo),
       directivesPath: this.directivesPath(repo),
       role,
+      ...(this.deps.noSend ? { noSend: true } : {}),
       ...(role === "member" && c ? { coordinator: { ...(c.name ? { name: c.name } : {}), paneId: c.paneId } } : {}),
     });
   }

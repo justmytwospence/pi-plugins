@@ -25,7 +25,7 @@ The suite therefore keeps each project's plugin settings in one directory on you
 | File | Read by |
 | --- | --- |
 | `tool-gate.json`, `tool-gate-rules.md` | [pi-tool-gate](/plugins/pi-tool-gate/): the project's permission rules, folder grants and classifier rules. It may only tighten the gate. |
-| `<name>.json` for `copy`, `pi-subagents`, `pi-ship`, `next-prompt`, `cache-guard`, `model-waterfall`, `pi-pressure`, `pi-trends`, `pi-todo`, `mcp-json` | The plugin of that name, merged on top of its `~/.pi/agent/<name>.json`. |
+| `<name>.json` for `copy`, `pi-subagents`, `pi-ship`, `next-prompt`, `cache-guard`, `model-waterfall`, `pi-pressure`, `pi-trends`, `pi-todo`, `mcp-json`, `pi-herdr` | The plugin of that name, merged on top of its `~/.pi/agent/<name>.json`. |
 | `issues.json` | [pi-issues](/plugins/pi-issues/): `base`, `land`, `task`. |
 
 A repository's own `.pi/<name>.json`, `.pi/tool-gate.local.json` and `.agents/<name>.json` files are not read. pi-tool-gate also holds the agent's own writes to `~/.pi/agent/tool-gate.json`, `tool-gate-rules.md` and `projects/`, even under a folder grant on `~`, so a session cannot loosen its gate.

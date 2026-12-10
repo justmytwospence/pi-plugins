@@ -86,6 +86,10 @@ describe("board and digest", () => {
 
   it("writes the section for the coordinator, a member and a repository without a crew", () => {
     expect(sectionText({ directivesPath: "/d.md", role: "none" })).toBeUndefined();
+    const noSendMember = { directivesPath: "/d.md", role: "member" as const, coordinator: { name: "lead", paneId: "w1:p1" } };
+    expect(sectionText(noSendMember)).toContain("herdr action=send, name lead");
+    expect(sectionText({ ...noSendMember, noSend: true })).toContain("with the session messaging tool this session has");
+    expect(sectionText({ ...noSendMember, noSend: true })).not.toContain("action=send");
     expect(sectionText({ directives: "- Draft PRs only", directivesPath: "/d.md", role: "none" })).toContain("Directives for every session in this repository (/d.md");
     const member = sectionText({ directivesPath: "/d.md", role: "member", coordinator: { name: "r-coord", paneId: "w1:p1" } })!;
     expect(member).toContain('coordinated by the pi session "r-coord" (herdr pane w1:p1)');
