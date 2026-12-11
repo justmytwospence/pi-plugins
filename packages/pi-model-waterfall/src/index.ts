@@ -100,7 +100,10 @@ export default function modelWaterfall(pi: ExtensionAPI): void {
     try { model = ctx.modelRegistry.find(provider, id); }
     catch { return fail("Physical subscription model is unavailable."); }
     if (!model || model.api === "pi-virtual") return fail("Physical subscription model is unavailable.");
-    const endpoint = provider === "anthropic" ? "https://api.anthropic.com" : provider === "google" ? "https://cloudcode-pa.googleapis.com" : undefined;
+    const endpoint = provider === "anthropic" ? "https://api.anthropic.com"
+      : provider === "google" ? "https://cloudcode-pa.googleapis.com"
+      : provider === "google-ai-ultra" ? "https://generativelanguage.googleapis.com/v1beta"
+      : undefined;
     if (endpoint && model.baseUrl !== endpoint) return fail("The physical model has an unverified subscription endpoint.");
     try {
       if (provider !== "muse-code" && !ctx.modelRegistry.isUsingOAuth(model)) return fail("A local subscription OAuth login is required; API keys are not eligible.");
@@ -133,6 +136,12 @@ export default function modelWaterfall(pi: ExtensionAPI): void {
           return { provider, model: id, verified: true, thinkingLevel: physicalLevel, noUsage: true,
             reading: { ...reading, state: "ready", observedAt: Date.now(), windows: [] } };
         }
+      } else if (provider === "google-ai-ultra") {
+        // Google AI Ultra does not expose a quota-polling API; never read or send
+        // its OAuth token to another provider's endpoint or borrow Antigravity quota.
+        const source: UsageSource = { provider, sourceId: id, model: id, baseUrl: model.baseUrl, auth: { kind: "local-oauth" } };
+        reading = await interruptible(collector.refresh(source), signal);
+        if (reading.state !== "ready") return fail(reading.reason ?? "Google AI Ultra subscription allowance is unavailable.");
       } else {
         credential = await interruptible(ctx.modelRegistry.getApiKeyForProvider("google"), signal);
         if (!credential) return fail("A local Antigravity OAuth credential is unavailable.");

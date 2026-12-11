@@ -2775,6 +2775,47 @@ test("provider snapshots distinguish local and remote sources and bound all-mode
   }
 });
 
+test("Google AI Ultra shows its own unavailable subscription row without borrowing Antigravity or reading tokens", async () => {
+  const realFetch = globalThis.fetch;
+  let fetches = 0;
+  let tokenReads = 0;
+  globalThis.fetch = async () => { fetches++; throw new Error("unexpected network fetch"); };
+  const h = host();
+  const ultra = { provider: "google-ai-ultra", id: "gemini-4-neon", baseUrl: "https://generativelanguage.googleapis.com/v1beta", contextWindow: 1048576 };
+  h.ctx.model = ultra;
+  h.ctx.modelRegistry.getAvailable = () => [ultra];
+  h.ctx.modelRegistry.getProvider = (id) => ({ getModels: () => id === "google-ai-ultra" ? [ultra] : [] });
+  h.ctx.modelRegistry.find = (provider, id) => provider === "google-ai-ultra" && id === ultra.id ? ultra : undefined;
+  h.ctx.modelRegistry.isUsingOAuth = (model) => model?.provider === "google-ai-ultra";
+  h.ctx.modelRegistry.getApiKeyForProvider = async () => { tokenReads++; return "ya29.should-not-be-read"; };
+  try {
+    await h.handlers.get("session_start")({}, h.ctx);
+    await vi.waitFor(() => assert.match(plain(h.footer.render(180).join("\n")), /Google AI Ultra · limits unavailable/));
+    for (const width of [46, 120, 180]) {
+      const lines = h.footer.render(width).map(plain);
+      assert.ok(lines.some((line) => /Google AI Ultra · limits unavailable/.test(line)), `expected Google AI Ultra row at width ${width}`);
+      assert.ok(lines.every((line) => visibleWidth(line) <= width));
+    }
+    await h.commands.get("status").handler("details", h.ctx);
+    assert.match(h.notices.at(-1), /google-ai-ultra \(Google AI Ultra plan\): limits unavailable: Google AI Ultra monthly allowance is not exposed via an API; Google reports limits when reached\.; https:\/\/ai\.dev\/connect/);
+    assert.equal(fetches, 0);
+    assert.equal(tokenReads, 0);
+    const status = mod.formatUsageStatus({
+      provider: "google-ai-ultra",
+      providerUsage: [{ provider: "google-ai-ultra", source: "Google AI Ultra plan", state: "unavailable", windows: [], reason: "Google AI Ultra monthly allowance is not exposed via an API; Google reports limits when reached.", detailsUrl: "https://ai.dev/connect" }],
+      now: Date.now(),
+    });
+    assert.match(status, /^Google AI Ultra · Google AI Ultra monthly allowance is not exposed/);
+    assert.equal(mod.usageState({
+      provider: "google-ai-ultra",
+      providerUsage: [{ provider: "google-ai-ultra", source: "Google AI Ultra plan", state: "unavailable", windows: [], reason: "unavailable" }],
+    }), undefined);
+  } finally {
+    await h.handlers.get("session_shutdown")({}, h.ctx);
+    globalThis.fetch = realFetch;
+  }
+});
+
 // Modern inference stays separate from the legacy account-only source. Every
 // fixture has its own cache home and synthetic registry/transport; no host login.
 async function withOpenAIAccount(run) {

@@ -304,6 +304,22 @@ describe("session-start waterfall", () => {
     assert.deepEqual(queryWaterfall(f.pi.events).order.map(r => r.provider), ["muse-code"]);
     assert.equal(f.pi.setModel.mock.calls.length, 0);
   });
+  it("keeps google-ai-ultra unknown without reading tokens or borrowing Antigravity quota", async () => {
+    policy = { order: ["google-ai-ultra"] };
+    const ultra = { provider: "google-ai-ultra", id: "gemini-4-neon", api: "google-interactions", baseUrl: "https://generativelanguage.googleapis.com/v1beta", reasoning: true };
+    const f = fixture({
+      find: (provider, id) => provider === "google-ai-ultra" && id === "gemini-4-neon" ? ultra : undefined,
+      isUsingOAuth: (model) => model?.provider === "google-ai-ultra",
+    });
+    f.start("resume");
+    await vi.waitFor(() => assert.ok(queryWaterfall(f.pi.events).rungs));
+    const rung = queryWaterfall(f.pi.events).rungs[0];
+    assert.equal(rung.provider, "google-ai-ultra");
+    assert.equal(rung.model, "gemini-4-neon");
+    assert.equal(rung.state, "unknown");
+    assert.equal(f.ctx.modelRegistry.getApiKeyForProvider.mock.calls.length, 0);
+    assert.equal(f.pi.setModel.mock.calls.length, 0);
+  });
   it("recreates the quota collector after a session replacement", () => {
     const f = fixture();
     assert.equal(collectors, 1);

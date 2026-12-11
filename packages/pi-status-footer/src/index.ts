@@ -309,6 +309,7 @@ function shortReset(resetMs: number | undefined, now: number): string | undefine
 function providerUsageLabel(provider: string): string {
   if (provider === "anthropic") return "Claude";
   if (provider === "openai-codex") return "Codex";
+  if (provider === "google-ai-ultra") return "Google AI Ultra";
   if (provider === "google") return "Google";
   if (provider === "muse") return "Muse";
   return provider.slice(0, 1).toUpperCase() + provider.slice(1);
@@ -1226,7 +1227,7 @@ export function layoutFooter(snapshot: Snapshot, width: number, theme: Paint): F
     for (const [index, usage] of s.providerUsage.entries()) {
       const antigravity = usage.provider === "google" && usage.source === "Google Antigravity subscription";
       const account = antigravity ? "Antigravity" : usage.source === "Claude Code account" ? "Claude Code" : ({
-        anthropic: "Claude", "openai-codex": "Codex", openai: "OpenAI", google: "Google", "muse-sdk": "Muse", "muse-code": "Muse",
+        anthropic: "Claude", "openai-codex": "Codex", openai: "OpenAI", "google-ai-ultra": "Google AI Ultra", google: "Google", "muse-sdk": "Muse", "muse-code": "Muse",
       } as Record<string, string>)[usage.provider] ?? (usage.state === "not-applicable" ? "Local" : clean(usage.provider));
       const more = index === 1 && s.providerUsageMore ? `+${s.providerUsageMore} more` : "";
       if (usage.state !== "ready") {
@@ -1760,7 +1761,7 @@ export default function statusFooter(pi: ExtensionAPI): void {
     for (const id of providerReadings.keys()) if (!found.has(id)) { providerReadings.delete(id); providerIdentities.delete(id); providerVariants.delete(id); }
   };
   const usageOrder = (id: string): number => {
-    const order = ["anthropic", "openai-codex", "google", "muse-sdk", "muse-code"];
+    const order = ["anthropic", "openai-codex", "google-ai-ultra", "google", "muse-sdk", "muse-code"];
     const index = order.indexOf(id);
     return index < 0 ? order.length : index;
   };
@@ -1781,7 +1782,7 @@ export default function statusFooter(pi: ExtensionAPI): void {
     if (provider === "waterfall") return { provider, source: "Waterfall", state: "unavailable", windows: [], reason: "No physical subscription route has been verified." };
     const model = providerModels.get(provider);
     return dispatchProviderUsage({ provider, sourceId: provider, model: modelId ?? model?.id,
-      baseUrl: model?.baseUrl, auth: provider === "google" ? { kind: "vault" } : { kind: "api-key" } }, Date.now()) ??
+      baseUrl: model?.baseUrl, auth: provider === "google" ? { kind: "vault" } : provider === "google-ai-ultra" ? { kind: "local-oauth" } : { kind: "api-key" } }, Date.now()) ??
       { provider, source: provider, state: "unavailable", windows: [], reason: "Subscription usage has not been observed." };
   };
   const selectedUsage = (provider: string, modelId?: string, thinking?: string) => {
@@ -1833,6 +1834,15 @@ export default function statusFooter(pi: ExtensionAPI): void {
         let key: string | undefined;
         try { key = await context.modelRegistry.getApiKeyForProvider(id); } catch { /* Not the bridge's marker. */ }
         if (key === "muse-code-local") auth = { kind: "local-oauth", token: key };
+      }
+      if (id === "google-ai-ultra") {
+        let selected = routed?.provider === id ? context.modelRegistry.find(id, routed.id) : context.model?.provider === id ? context.model : undefined;
+        let localOAuth = false;
+        try {
+          selected = context.modelRegistry.find?.(id, model.id) ?? selected;
+          localOAuth = !!selected && context.modelRegistry.isUsingOAuth(selected);
+        } catch { /* Treat uncertain auth as API key/unavailable; never send a token. */ }
+        auth = localOAuth ? { kind: "local-oauth" } : { kind: "api-key" };
       }
       if (id === "google") {
         let selected = routed?.provider === id ? context.modelRegistry.find(id, routed.id) : context.model?.provider === id ? context.model : undefined;
@@ -2289,7 +2299,7 @@ export default function statusFooter(pi: ExtensionAPI): void {
           "OAuth identifies the authentication method, not guaranteed subscription billing. Git diff covers all uncommitted tracked changes, not just this agent.",
           "Claude acct comes from Anthropic's usage endpoint (as Claude Code /status) using Pi's own Claude login, refreshed every 5m and by each response's limit headers; without a Pi subscription login, from Claude Code's account (which can differ). Values are percent used; stale means >10m old or reset due.",
           "Codex account comes from ChatGPT's usage endpoint using Pi's separate openai-codex login; shared account readings refresh every 5m. OpenAI sessions use this account row without changing the selected inference provider.",
-          "Provider limits: subscription allowance is distinct from API throttles, balances and cost. Google local OAuth reads separate shared Gemini 5h/weekly, model-scoped weekly and exact reasoning-variant quotas; all bind Neon, the only automatic Google waterfall candidate. Vault custody has no quota capability. Muse CLI usage --json supplies signed-in subscription windows when the validated allowance schema is present.",
+          "Provider limits: subscription allowance is distinct from API throttles, balances and cost. Google AI Ultra uses a separate monthly allowance shared by its Gemini models with no quota API (https://ai.dev/connect); Google reports limits when reached, and it never borrows Antigravity's quota. Google local OAuth reads separate shared Gemini 5h/weekly, model-scoped weekly and exact reasoning-variant quotas; all bind Neon, the only automatic Google waterfall candidate. Vault custody has no quota capability. Muse CLI usage --json supplies signed-in subscription windows when the validated allowance schema is present.",
           ...accountDetails,
           `Working row: ${showWorking ? "on" : "off"} (streamed output tokens, estimated as chars/4 until the provider reports a count, and elapsed time after ${SHOW_TIMER_AFTER_MS / 1000}s). MCP chip: ${showMcp ? "on" : "off"} (built-in MCP servers with non-hidden tools over servers enabled in mcp.json; approximate, and absent when another extension publishes an mcp status).`,
           `Controls: ${JSON.stringify({ ...interactions.describe(), ...footerControls?.describe(), settingsCycle: cycles.snapshot() ? { phase: cycles.snapshot()!.phase, keys: cycles.snapshot()!.settings.map(setting => setting.key), input: cycles.inputStatus() } : undefined })}. This in-memory diagnostic records only the last pointer event, not text or account data.`,

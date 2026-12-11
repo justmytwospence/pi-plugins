@@ -25,6 +25,8 @@ export type UsageSource = {
 /** The Muse CLI answers this before the first use in a window; it is not an outage. */
 export const MUSE_NO_USAGE_REASON = "Muse reported no usage yet in this window.";
 const GOOGLE_SOURCE = "Google Antigravity subscription";
+const GOOGLE_AI_ULTRA_SOURCE = "Google AI Ultra plan";
+export const GOOGLE_AI_ULTRA_DETAILS_URL = "https://ai.dev/connect";
 const MUSE_SOURCE = "Muse subscription";
 const FIVE_MINUTES = 300_000;
 const TEN_MINUTES = 600_000;
@@ -184,6 +186,18 @@ function localEndpoint(value: string | undefined): boolean {
 /** Return a state when no supported collector should be invoked. */
 export function dispatchProviderUsage(source: UsageSource, _observedAt: number): ProviderUsage | undefined {
   const { provider, model, auth, baseUrl } = source;
+  if (provider === "google-ai-ultra") {
+    if (baseUrl && baseUrl !== "https://generativelanguage.googleapis.com/v1beta") {
+      return unavailable(provider, GOOGLE_AI_ULTRA_SOURCE, "Custom Google AI Ultra endpoints are not supported.");
+    }
+    if (auth?.kind === "api-key") {
+      return unavailable(provider, GOOGLE_AI_ULTRA_SOURCE, "Subscription allowance is not exposed for API key authentication.");
+    }
+    return {
+      ...unavailable(provider, GOOGLE_AI_ULTRA_SOURCE, "Google AI Ultra monthly allowance is not exposed via an API; Google reports limits when reached."),
+      detailsUrl: GOOGLE_AI_ULTRA_DETAILS_URL,
+    };
+  }
   if (provider === "google" && (model?.startsWith("antigravity-gemini-") || model?.startsWith("antigravity-claude-"))) {
     if (baseUrl && baseUrl !== "https://cloudcode-pa.googleapis.com") return unavailable(provider, GOOGLE_SOURCE, "Custom Google endpoints are not supported.");
     if (auth?.kind === "vault") return unavailable(provider, GOOGLE_SOURCE, "Vault custody does not expose quota access.");

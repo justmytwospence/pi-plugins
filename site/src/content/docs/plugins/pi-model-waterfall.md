@@ -23,6 +23,8 @@ The default order is:
 2. `openai/gpt-6.1-sol`, gated on the signed-in Codex account's windows (Pi's separate `openai-codex` login). A blocked account is skipped even below 95%. That token is used only to read quota, never for inference.
 3. `google/antigravity-gemini-4-neon` with the local Antigravity OAuth subscription. The shared Gemini 5h and weekly windows and exact low/medium/high/xhigh variant for the physical model's thinking level must all be known and below the threshold. Neon is the only automatic Google candidate: healthy shared quota cannot rescue missing or exhausted Neon variant quota, and another Google model or lower reasoning level is not substituted.
 
+`google-ai-ultra/gemini-4-neon` (Pi's native Google AI Ultra plan login) is also a recognized provider ID, but Google does not expose a quota-polling API for its separate monthly allowance. Until one exists, configuring `"google-ai-ultra"` keeps that rung `unknown` and ineligible for automatic selection rather than borrowing Antigravity's quota.
+
 `muse-code/muse-wonder-1.0` from pi-muse-bridge remains supported for manual selection, favorites and explicit opt-in. When enabled as a rung it uses the signed-in Muse CLI's usage; a window with no usage yet counts as available. The bridge is accepted despite its lossy history handoff; a separately billed Meta API key is not a substitute.
 
 A valid account-bound observation must cover every applicable window, with known utilization below 95%, a future reset and a recent observation time. **95% is a waterfall safety threshold**, not a claim that the provider has rejected inference or that the allowance is actually 100% used. There is no wraparound to an API-key model, and no quota read proves billing or guaranteed entitlement.

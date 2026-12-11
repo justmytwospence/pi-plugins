@@ -187,6 +187,13 @@ describe("dispatch", () => {
     assert.match(dispatchProviderUsage({ ...google, model: "gemini-pro", auth: { kind: "api-key" } }, now).reason, /API key/);
     const openai = dispatchProviderUsage({ provider: "openai", sourceId: "x" }, now);
     assert.equal(openai.detailsUrl, "https://chatgpt.com/settings/usage");
+    const ultra = dispatchProviderUsage({ provider: "google-ai-ultra", sourceId: "gemini-4-neon", model: "gemini-4-neon", baseUrl: "https://generativelanguage.googleapis.com/v1beta", auth: { kind: "local-oauth" } }, now);
+    assert.equal(ultra.state, "unavailable");
+    assert.equal(ultra.source, "Google AI Ultra plan");
+    assert.equal(ultra.detailsUrl, "https://ai.dev/connect");
+    assert.match(ultra.reason, /monthly allowance is not exposed/i);
+    assert.match(dispatchProviderUsage({ provider: "google-ai-ultra", sourceId: "gemini-4-neon", baseUrl: "https://generativelanguage.googleapis.com/v1beta", auth: { kind: "api-key" } }, now).reason, /API key authentication/);
+    assert.match(dispatchProviderUsage({ provider: "google-ai-ultra", sourceId: "gemini-4-neon", baseUrl: "https://evil.example/v1beta", auth: { kind: "local-oauth" } }, now).reason, /Custom Google AI Ultra/);
     assert.equal(dispatchProviderUsage({ provider: "other", sourceId: "x" }, now).state, "unavailable");
   });
 });
@@ -205,6 +212,23 @@ describe("collector", () => {
       assert.equal(init.headers["User-Agent"], antigravityUserAgent());
       assert.equal(init.signal.aborted, false);
     }
+    collector.dispose();
+  });
+
+  it("never calls Antigravity endpoints for google-ai-ultra", async () => {
+    let calls = 0;
+    const collector = createProviderUsageCollector({ now: () => now, fetch: async () => { calls++; return summary(); } });
+    const result = await collector.refresh({
+      provider: "google-ai-ultra",
+      sourceId: "gemini-4-neon",
+      model: "gemini-4-neon",
+      baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+      auth: { kind: "local-oauth" },
+    });
+    assert.equal(calls, 0);
+    assert.equal(result.state, "unavailable");
+    assert.equal(result.source, "Google AI Ultra plan");
+    assert.equal(result.detailsUrl, "https://ai.dev/connect");
     collector.dispose();
   });
 
