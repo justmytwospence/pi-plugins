@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it, vi } from "vitest";
 import modelWaterfall, { explicitModelArg } from "../src/index.ts";
 import { queryWaterfall, WATERFALL_CHANNEL } from "../src/waterfall-contract.ts";
-import { NEON_MODEL, parseGoogleModels, parseGoogleSummary } from "@justmytwospence/pi-subscription-usage";
+import { dispatchProviderUsage, NEON_MODEL, parseGoogleModels, parseGoogleSummary } from "@justmytwospence/pi-subscription-usage";
 import { DEFAULT_WATERFALL_ORDER } from "../src/decision.ts";
 import { loadWaterfallConfig } from "../src/config.ts";
 
@@ -15,12 +15,13 @@ vi.mock("@justmytwospence/pi-subscription-usage", async importOriginal => ({
   ...await importOriginal(),
   readPiAnthropicUsage: async () => { reads++; return structuredClone(claude); },
   readCodexUsage: async () => structuredClone(codex),
-  createProviderUsageCollector: () => { collectors++; return { refresh: async source => { googleReads++; sources.push(source); if (source.provider === "muse-code") return structuredClone(museRead); return googleRead ? googleRead(source) : structuredClone(google); }, dispose() { disposed++; } }; },
+  createProviderUsageCollector: () => { collectors++; return { refresh: async source => { googleReads++; sources.push(source); if (source.provider === "muse-code") return structuredClone(museRead); if (source.provider === "google-ai-ultra") return dispatchProviderUsage(source, now()); return googleRead ? googleRead(source) : structuredClone(google); }, dispose() { disposed++; } }; },
 }));
 const models = [
   { provider: "anthropic", id: "claude-opus-5-5", api: "anthropic-messages", reasoning: true, baseUrl: "https://api.anthropic.com" },
   { provider: "openai", id: "gpt-6.1-sol", api: "openai-responses" },
   { provider: "google", id: "antigravity-gemini-4-neon", api: "google", reasoning: true, baseUrl: "https://cloudcode-pa.googleapis.com" },
+  { provider: "google-ai-ultra", id: "gemini-4-neon", api: "google-interactions", reasoning: true, baseUrl: "https://generativelanguage.googleapis.com/v1beta" },
   { provider: "muse-code", id: "muse-wonder-1.0", api: "muse", baseUrl: "http://localhost" },
 ];
 const fixtures = [];
@@ -78,6 +79,7 @@ describe("session-start waterfall", () => {
     assert.equal(f.output[0][1], "info");
   });
   it("skips OpenAI when both are over quota, or when Codex is blocked below 95%", async () => {
+    policy = { order: ["anthropic", "openai", "google"] };
     claude = quota("anthropic", 100); codex = codexQuota(100);
     let f = fixture(); await settle(f);
     assert.equal(f.pi.setModel.mock.calls[0][0].provider, "google");
@@ -119,10 +121,10 @@ describe("session-start waterfall", () => {
   it("keeps the order and publishes rung states for the status surfaces", async () => {
     claude = quota("anthropic", 97);
     const f = fixture();
-    assert.deepEqual(queryWaterfall(f.pi.events).order.map(r => r.provider), ["anthropic", "openai", "google"]);
+    assert.deepEqual(queryWaterfall(f.pi.events).order.map(r => r.provider), ["anthropic", "openai", "google-ai-ultra"]);
     f.start("resume");
     await vi.waitFor(() => assert.ok(queryWaterfall(f.pi.events).rungs));
-    assert.deepEqual(queryWaterfall(f.pi.events).rungs.map(r => [r.provider, r.state]), [["anthropic", "exhausted"], ["openai", "available"], ["google", "available"]]);
+    assert.deepEqual(queryWaterfall(f.pi.events).rungs.map(r => [r.provider, r.state]), [["anthropic", "exhausted"], ["openai", "available"], ["google-ai-ultra", "unknown"]]);
     f.pi.events.emit(WATERFALL_CHANNEL, { kind: "other" });
     f.handlers.get("session_shutdown")();
     assert.equal(queryWaterfall(f.pi.events).rungs, undefined);
@@ -130,6 +132,7 @@ describe("session-start waterfall", () => {
     assert.match(f.output.at(-1)[0], /no startup choice/);
   });
   it("makes zero default Muse credential/CLI requests even with installed healthy entitlement", async () => {
+    policy = { order: ["anthropic", "openai", "google"] };
     claude = quota("anthropic", 100); codex = codexQuota(100);
     google.windows[2].used = 100;
     museRead = quota("muse-code", 0);
@@ -156,12 +159,13 @@ describe("session-start waterfall", () => {
     assert.match(f.output[0][0], /signed-in Muse CLI/);
   });
   it("preserves manually selected and resumed Muse sessions", async () => {
-    const f = fixture(); f.ctx.model = models[3]; f.start("resume");
+    const f = fixture(); f.ctx.model = models[4]; f.start("resume");
     await vi.waitFor(() => assert.ok(queryWaterfall(f.pi.events).rungs));
     assert.equal(f.pi.setModel.mock.calls.length, 0);
     assert.equal(sources.some(source => source.provider === "muse-code"), false);
   });
   it.each([0, 1, 2])("skips Google when binding window %s reaches threshold with other scopes healthy", async index => {
+    policy = { order: ["anthropic", "openai", "google"] };
     claude = quota("anthropic", 95); codex = codexQuota(95); google.windows[index].used = 95;
     const f = fixture(); await settle(f);
     assert.equal(f.pi.setModel.mock.calls.length, 0);
@@ -173,6 +177,7 @@ describe("session-start waterfall", () => {
     assert.equal(rung.resetAt, google.windows[index].reset);
   });
   it("skips exhausted exact Neon high despite healthy shared and weekly quota", async () => {
+    policy = { order: ["anthropic", "openai", "google"] };
     claude = quota("anthropic", 100); codex = codexQuota(100);
     google = googleQuota("gemini-4-neon-high"); google.windows[2].used = 100;
     const f = fixture(); f.pi.getThinkingLevel.mockReturnValue("high"); await settle(f);
@@ -182,6 +187,7 @@ describe("session-start waterfall", () => {
     assert.deepEqual(queryWaterfall(f.pi.events).rungs.at(-1).blockingQuota, { scope: "variant", label: "Neon high" });
   });
   it("publishes the first binding scope and latest exhausted reset, not provider rejection", async () => {
+    policy = { order: ["anthropic", "openai", "google"] };
     google.windows[1].used = 96; google.windows[1].reset = now() + 90_000;
     google.windows[2].used = 100; google.windows[2].reset = now() + 180_000;
     const f = fixture(); f.start("resume");
@@ -192,6 +198,7 @@ describe("session-start waterfall", () => {
     assert.doesNotMatch(rung.reason, /reject|outage/);
   });
   it.each([[0, "Shared Gemini 5h"], [1, "Shared Gemini weekly"], [2, "Neon medium"]])("reports missing Google scope %s (%s) precisely without substituting another Google model", async (index, label) => {
+    policy = { order: ["anthropic", "openai", "google"] };
     claude = quota("anthropic", 100); codex = codexQuota(100);
     google.windows.splice(index, 1);
     const available = [...structuredClone(models), { ...models[2], id: "antigravity-gemini-flash" }];
@@ -201,6 +208,7 @@ describe("session-start waterfall", () => {
     assert.equal(sources.every(source => source.model === NEON_MODEL), true);
   });
   it("selects exact Neon when the plan has shared Gemini and variant windows", async () => {
+    policy = { order: ["anthropic", "openai", "google"] };
     claude = quota("anthropic", 100); codex = codexQuota(100, { allowed: false, limitReached: true });
     const f = fixture(); await settle(f);
     assert.equal(f.pi.setModel.mock.calls[0][0].id, NEON_MODEL);
@@ -208,6 +216,7 @@ describe("session-start waterfall", () => {
     assert.deepEqual(queryWaterfall(f.pi.events).rungs.map(r => [r.provider, r.state]), [["anthropic", "exhausted"], ["openai", "exhausted"], ["google", "available"]]);
   });
   it("selects exact Neon only when all three scopes qualify, regardless of labels", async () => {
+    policy = { order: ["anthropic", "openai", "google"] };
     claude = quota("anthropic", 100); codex = codexQuota(100);
     google.windows.forEach(w => { w.label = "renamed display label"; w.used = 94.99; });
     const f = fixture(); await settle(f);
@@ -215,6 +224,7 @@ describe("session-start waterfall", () => {
     assert.equal(queryWaterfall(f.pi.events).physical.quotaVariant, "gemini-4-neon-medium");
   });
   it.each(["low", "medium", "high"])("checks the exact physical mapped Neon %s variant", async mapped => {
+    policy = { order: ["anthropic", "openai", "google"] };
     claude = quota("anthropic", 100); codex = codexQuota(100);
     const variant = `gemini-4-neon-${mapped}`;
     google = googleQuota(variant);
@@ -226,6 +236,7 @@ describe("session-start waterfall", () => {
     assert.equal(queryWaterfall(f.pi.events).physical.quotaVariant, variant);
   });
   it("clamps thinking before mapping and rejects another variant's reading", async () => {
+    policy = { order: ["anthropic", "openai", "google"] };
     claude = quota("anthropic", 100); codex = codexQuota(100);
     const f = fixture(); f.pi.getThinkingLevel.mockReturnValue("xhigh");
     google = googleQuota("gemini-4-neon-high");
@@ -239,6 +250,7 @@ describe("session-start waterfall", () => {
     assert.match(mismatch.output[0][0], /Neon high quota is unknown/);
   });
   it.each(["non-reasoning", "unknown-map", "null-map"])("rejects an unverifiable %s Neon model before quota reads", async problem => {
+    policy = { order: ["anthropic", "openai", "google"] };
     claude = quota("anthropic", 100); codex = codexQuota(100);
     const f = fixture(); const model = f.ctx.modelRegistry.find("google", NEON_MODEL);
     if (problem === "non-reasoning") model.reasoning = false;
@@ -249,6 +261,7 @@ describe("session-start waterfall", () => {
     assert.match(f.output[0][0], /Neon reasoning variant cannot be verified/);
   });
   it.each(["account", "model", "map", "thinking"])("rejects a Google %s change during in-flight quota reads", async changed => {
+    policy = { order: ["anthropic", "openai", "google"] };
     claude = quota("anthropic", 100); codex = codexQuota(100);
     const gates = [];
     googleRead = () => new Promise(resolve => { gates.push(resolve); });
@@ -265,6 +278,7 @@ describe("session-start waterfall", () => {
     if (changed !== "thinking") assert.match(f.output[0][0], /changed during the quota read/);
   });
   it.each(["stale", "reset-due", "invalid"])("publishes unknown without reset claims for %s Neon readings", async failure => {
+    policy = { order: ["anthropic", "openai", "google"] };
     google.windows[2].used = 100;
     if (failure === "stale") google.observedAt = now() - 600_000;
     if (failure === "reset-due") google.windows[2].reset = now();

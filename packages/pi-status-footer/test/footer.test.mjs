@@ -2810,6 +2810,14 @@ test("Google AI Ultra shows its own unavailable subscription row without borrowi
       provider: "google-ai-ultra",
       providerUsage: [{ provider: "google-ai-ultra", source: "Google AI Ultra plan", state: "unavailable", windows: [], reason: "unavailable" }],
     }), undefined);
+    // Per-minute 429 (< 300s Retry-After) stays unavailable; monthly 429 (>= 300s) surfaces exhaustion and reset.
+    h.handlers.get("after_provider_response")({ status: 429, headers: { "Retry-After": "30" } }, h.ctx);
+    assert.match(plain(h.footer.render(180).join("\n")), /Google AI Ultra · limits unavailable/);
+    h.handlers.get("after_provider_response")({ status: 429, headers: { "Retry-After": "7200" } }, h.ctx);
+    assert.match(plain(h.footer.render(180).join("\n")), /Google AI Ultra monthly 100% used · resets in 2h0m/);
+    // A subsequent 2xx clears the observed exhaustion back to limits unavailable.
+    h.handlers.get("after_provider_response")({ status: 200, headers: {} }, h.ctx);
+    assert.match(plain(h.footer.render(180).join("\n")), /Google AI Ultra · limits unavailable/);
   } finally {
     await h.handlers.get("session_shutdown")({}, h.ctx);
     globalThis.fetch = realFetch;

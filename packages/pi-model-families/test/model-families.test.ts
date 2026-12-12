@@ -151,6 +151,9 @@ describe("tiers and pairs", () => {
       ["google/carbonplan", "Carbon plan, Neon build", ["google/antigravity-gemini", "google/gemini"]],
       ["google/carbonplan-hydrogen", "Carbon plan, Hydrogen build", ["google/antigravity-gemini", "google/gemini"]],
       ["google/neonplan", "Neon plan, Hydrogen build", ["google/antigravity-gemini", "google/gemini"]],
+      ["google-ai-ultra/carbonplan", "Carbon plan, Neon build", ["google/gemini"]],
+      ["google-ai-ultra/carbonplan-hydrogen", "Carbon plan, Hydrogen build", ["google/gemini"]],
+      ["google-ai-ultra/neonplan", "Neon plan, Hydrogen build", ["google/gemini"]],
     ]);
   });
   it("excludes provisional families and honors user pair overrides", () => {

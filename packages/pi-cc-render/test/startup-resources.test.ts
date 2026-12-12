@@ -1349,6 +1349,36 @@ describe("waterfall-ordered models", () => {
 		expect(plain.groups.map((group) => group.label)).toEqual(["anthropic", "openai"]);
 	});
 
+	test("google-ai-ultra shows limits unavailable when signed in with no quota API, and unverified without OAuth", async () => {
+		const { buildModelsSection } = await import("../src/feature/shell/startup-resources.ts");
+		const now = 1_000_000;
+		const models = [
+			{ provider: "anthropic", id: "claude-opus-5-5" },
+			{ provider: "openai", id: "gpt-6.1-sol" },
+			{ provider: "google-ai-ultra", id: "gemini-4-carbon" },
+			{ provider: "google-ai-ultra", id: "gemini-4-neon" },
+			{ provider: "google-ai-ultra", id: "gemini-4-hydrogen" },
+		];
+		const signedIn = buildModelsSection(models, [], undefined, { now, rungs: [
+			{ provider: "anthropic", model: "claude-opus-5-5", state: "available", tightest: { label: "week", used: 42 } },
+			{ provider: "openai", model: "gpt-6.1-sol", state: "available", tightest: { label: "5h", used: 10 } },
+			{ provider: "google-ai-ultra", model: "gemini-4-neon", state: "unknown", reason: "Google AI Ultra monthly allowance is not exposed via an API; Google reports limits when reached." },
+		] })!;
+		expect(signedIn.groups.map((group) => group.label)).toEqual([
+			"1 anthropic · week 42%",
+			"2 openai · 5h 10%",
+			"3 google-ai-ultra · limits unavailable",
+		]);
+		expect(signedIn.groups[2]!.items).toEqual(["gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-neon"]);
+		expect(signedIn.groups[2]!.tones).toEqual(["dim", "dim", "dim"]);
+		const signedOut = buildModelsSection(models, [], undefined, { now, rungs: [
+			{ provider: "anthropic", model: "claude-opus-5-5", state: "available" },
+			{ provider: "openai", model: "gpt-6.1-sol", state: "available" },
+			{ provider: "google-ai-ultra", model: "gemini-4-neon", state: "unknown", reason: "A local subscription OAuth login is required; API keys are not eligible." },
+		] })!;
+		expect(signedOut.groups[2]!.label).toBe("3 google-ai-ultra · unverified");
+	});
+
 	test("openai-codex lists under openai, one row per id, preferring the openai route", async () => {
 		const { buildModelsSection } = await import("../src/feature/shell/startup-resources.ts");
 		const models = [

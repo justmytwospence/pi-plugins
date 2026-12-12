@@ -11,7 +11,7 @@ export const SUPPORTED_WATERFALL_MODELS = [
 ] as const;
 
 export type WaterfallProvider = typeof SUPPORTED_WATERFALL_MODELS[number]["provider"];
-export const DEFAULT_WATERFALL_ORDER = ["anthropic", "openai", "google"] as const satisfies readonly WaterfallProvider[];
+export const DEFAULT_WATERFALL_ORDER = ["anthropic", "openai", "google-ai-ultra"] as const satisfies readonly WaterfallProvider[];
 /** Resolve a validated configured active order against the supported physical catalog. */
 export function waterfallModels(order: readonly WaterfallProvider[]) {
   return order.map(provider => SUPPORTED_WATERFALL_MODELS.find(model => model.provider === provider)!);

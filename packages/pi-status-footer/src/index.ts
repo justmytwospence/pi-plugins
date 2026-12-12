@@ -41,6 +41,29 @@ export * from "./working.ts";
 export * from "./session-chrome.ts";
 
 /** Account-display aliases do not change inference providers or routing eligibility. */
+export function parseGoogleAiUltraResponse(status: number, headers: Record<string, string>, now: number): ProviderUsage | "clear" | undefined {
+  if (status >= 200 && status < 300) return "clear";
+  if (status !== 429) return undefined;
+  let retryAfterRaw: string | undefined;
+  for (const [k, v] of Object.entries(headers)) {
+    if (k.toLowerCase() === "retry-after") { retryAfterRaw = v; break; }
+  }
+  if (!retryAfterRaw) return undefined;
+  const seconds = Number(retryAfterRaw.trim());
+  // Matches Pi's MIN_RESET_SECONDS = 300: short Retry-After values are per-minute
+  // throttles or defaults, while >= 5 minutes reports the monthly allowance reset.
+  if (!Number.isFinite(seconds) || seconds < 300) return undefined;
+  return {
+    provider: "google-ai-ultra",
+    source: "Google AI Ultra plan",
+    state: "ready",
+    observedAt: now,
+    windows: [{ label: "monthly", used: 100, reset: now + Math.round(seconds * 1000), scope: "shared" }],
+    access: { allowed: false, limitReached: true },
+    detailsUrl: "https://ai.dev/connect",
+  };
+}
+
 export function accountUsageProvider(provider: string): string {
   return provider === "openai" ? "openai-codex" : provider;
 }
@@ -1403,6 +1426,7 @@ export default function statusFooter(pi: ExtensionAPI): void {
   let claudeCredentialHash: string | undefined;
   let usageCollector = createProviderUsageCollector();
   const providerReadings = new Map<string, ProviderUsage>();
+  let googleAiUltraExhausted: ProviderUsage | undefined;
   const providerModels = new Map<string, { id: string; baseUrl?: string }>();
   const providerIdentities = new Map<string, string>();
   const providerVariants = new Map<string, string | undefined>();
@@ -1773,6 +1797,7 @@ export default function statusFooter(pi: ExtensionAPI): void {
     } : { provider, source: "Claude", state: "unavailable", windows: [], reason: claudeReason ?? "Anthropic subscription usage has not been observed." };
     if (provider === "openai-codex") return codex ??
       { provider, source: "Codex account", state: "unavailable", windows: [], reason: "Codex subscription usage has not been observed." };
+    if (provider === "google-ai-ultra" && googleAiUltraExhausted) return googleAiUltraExhausted;
     const cached = providerReadings.get(provider);
     if (provider === "google" && modelId === NEON_MODEL) {
       if (!expectedVariant || providerVariants.get(provider) !== expectedVariant) return { provider, source: "Google Antigravity subscription", state: "unavailable", windows: [], reason: "The exact Neon reasoning-variant quota has not been observed." };
@@ -2108,7 +2133,7 @@ export default function statusFooter(pi: ExtensionAPI): void {
     workingClaims.clear();
     mcp = undefined; mcpBusy = false;
     usageCollector.dispose(); usageCollector = createProviderUsageCollector();
-    providerReadings.clear(); providerModels.clear(); providerIdentities.clear(); providerVariants.clear(); googleVariantMaps.clear(); providerSelectionEpoch++;
+    providerReadings.clear(); providerModels.clear(); providerIdentities.clear(); providerVariants.clear(); googleVariantMaps.clear(); googleAiUltraExhausted = undefined; providerSelectionEpoch++;
 
     releaseFooter = undefined; releaseEditor = undefined; footerControls = undefined;
     children.clear();
@@ -2252,6 +2277,17 @@ export default function statusFooter(pi: ExtensionAPI): void {
       // Only subscription responses carry these, so they describe Pi's own login.
       const quota = parseClaudeHeaders(event.headers, Date.now());
       if (quota) { claudePiAccount = true; claudeHeaders = quota; claude = mergeQuota(claude, quota); publishUsageStatus(); requestRender?.(); }
+      return;
+    }
+    if (respondingProvider === "google-ai-ultra") {
+      const observed = parseGoogleAiUltraResponse(event.status, event.headers, Date.now());
+      if (observed === "clear") {
+        if (googleAiUltraExhausted) { googleAiUltraExhausted = undefined; publishUsageStatus(); requestRender?.(); }
+      } else if (observed) {
+        googleAiUltraExhausted = observed;
+        publishUsageStatus();
+        requestRender?.();
+      }
       return;
     }
     // Passive responses and stream events lack an authenticated account

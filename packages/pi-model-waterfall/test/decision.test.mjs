@@ -47,8 +47,8 @@ describe("subscription waterfall decision", () => {
     assert.equal(evaluateAllowance({ ...reading([window(10)]), access: { allowed: true, limitReached: false } }, now), undefined);
   });
   it("separates the supported catalog from the three default active rungs", () => {
-    assert.deepEqual(DEFAULT_WATERFALL_ORDER, ["anthropic", "openai", "google"]);
-    assert.deepEqual(SUPPORTED_WATERFALL_MODELS.map(model => model.provider), [...DEFAULT_WATERFALL_ORDER, "google-ai-ultra", "muse-code"]);
+    assert.deepEqual(DEFAULT_WATERFALL_ORDER, ["anthropic", "openai", "google-ai-ultra"]);
+    assert.deepEqual(SUPPORTED_WATERFALL_MODELS.map(model => model.provider), ["anthropic", "openai", "google", "google-ai-ultra", "muse-code"]);
     assert.deepEqual(waterfallModels(["muse-code", "google-ai-ultra", "google"]), [SUPPORTED_WATERFALL_MODELS[4], SUPPORTED_WATERFALL_MODELS[3], SUPPORTED_WATERFALL_MODELS[2]]);
     assert.deepEqual(waterfallModels([]), []);
   });

@@ -150,7 +150,7 @@ export const BUILTIN_ROUTES: readonly RouteDef[] = [
   },
   {
     id: "google/gemini",
-    providers: ["google"],
+    providers: ["google-ai-ultra", "google"],
     profileProvider: "google",
     prefix: "gemini-",
     match: String.raw`^gemini-(?<gen>\d+(?:\.\d+)*)-(?<family>[a-z]+(?:-lite)?)$`,

@@ -1108,7 +1108,9 @@ function rungNote(rung: WaterfallRung, now: number): string | undefined {
 		if (rung.provider === "google" && rung.blockingQuota?.label) return [rung.blockingQuota.label, reset].filter(Boolean).join(" · ");
 		return reset ?? "quota";
 	}
-	return rung.state === "disabled" ? "off" : "unverified";
+	if (rung.state === "disabled") return "off";
+	if (rung.provider === "google-ai-ultra" && rung.reason && /not exposed via an API/i.test(rung.reason)) return "limits unavailable";
+	return "unverified";
 }
 
 const CURRENT_MARK: ResourceMark = { ...GLYPHS.live, highlight: true };

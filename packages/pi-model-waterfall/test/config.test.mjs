@@ -7,7 +7,7 @@ import { loadWaterfallConfig, parseWaterfallOrder } from "../src/config.ts";
 import { projectConfigDir } from "../src/project-config.ts";
 
 let root, cwd, agentDir;
-const defaults = ["anthropic", "openai", "google"];
+const defaults = ["anthropic", "openai", "google-ai-ultra"];
 const configPath = project => join(project ? projectConfigDir(cwd, agentDir) : agentDir, "model-waterfall.json");
 const config = (value, project = false) => writeFileSync(configPath(project), JSON.stringify(value));
 beforeEach(() => {
