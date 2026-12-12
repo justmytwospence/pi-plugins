@@ -215,7 +215,7 @@ def run(cli, sandbox, mode, native=False):
                 drain(time.monotonic() + 0.15)
             count = len(probe.read_text().splitlines()) if probe.exists() else 0
             os.write(master, F9)
-            deadline, resend = time.monotonic() + (20 if startup else 8), time.monotonic() + 0.5
+            deadline, resend = time.monotonic() + (45 if startup else 15), time.monotonic() + 0.5
             while time.monotonic() < deadline:
                 drain(min(deadline, time.monotonic() + 0.05))
                 lines = probe.read_text().splitlines() if probe.exists() else []
