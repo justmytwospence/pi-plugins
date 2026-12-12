@@ -60,7 +60,7 @@ export function parseLinuxMemory(psi = "", meminfo = ""): MemoryReading {
   };
 }
 
-function memoryBand(memory: MemoryReading | undefined): "critical" | "middle" | "healthy" | "unknown" {
+export function memoryBand(memory: MemoryReading | undefined): "critical" | "middle" | "healthy" | "unknown" {
   if (!memory) return "unknown";
   if (memory.source === "darwin") {
     switch (memory.level) {
@@ -76,9 +76,9 @@ function memoryBand(memory: MemoryReading | undefined): "critical" | "middle" | 
   return some < 5 && full < 1 && available >= 20 ? "healthy" : "middle";
 }
 
-async function readHost(signal: AbortSignal): Promise<HostReading> {
+export async function readHost(signal: AbortSignal, cpus?: Pick<os.CpuInfo, "times">[]): Promise<HostReading> {
   let cpu: CpuTimes | undefined;
-  try { cpu = cpuTimes(os.cpus()); } catch { /* unavailable */ }
+  try { cpu = cpuTimes(cpus ?? os.cpus()); } catch { /* unavailable */ }
   let memory: MemoryReading | undefined;
   if (process.platform === "darwin") {
     memory = await new Promise((resolve) => {

@@ -54,6 +54,8 @@ import type { AgentBeforeSettleEvent, BoundaryResult, ExtensionAPI, ExtensionCon
 import { Row, toneOfTool } from "./transcript-style.ts";
 import { WORKING_MESSAGE_EVENT } from "./working-message.ts";
 import { Type } from "typebox";
+import { truncateToWidth } from "@earendil-works/pi-tui";
+import { ownerKey } from "./host-activity.ts";
 import { elapsed, footerStatus, header, liveQueueNow, marimoNote, nameFromCommand, outcome, progressText, queueLabel, report, runtime, shortProgress, taskLine, timedOutcome, waitedText } from "./format.ts";
 import { CATALOGUE, FORMAT_NAMES, bar, eta, etaText, percent } from "./progress.ts";
 import { bounded, grep, head, tail } from "./log.ts";
@@ -208,6 +210,8 @@ export default function piBg(pi: ExtensionAPI) {
   let attached = false;
   let unsubscribe: (() => void) | undefined;
   let statusTimer: ReturnType<typeof setInterval> | undefined;
+  let hostPillOff: (() => void) | undefined;
+  let lastHostPill: string | undefined;
   let startupWake: ReturnType<typeof setImmediate> | undefined;
   let sessionGeneration = 0;
   /** The session this instance serves: the only one whose tasks it lists, waits on, wakes and kills. */
@@ -297,7 +301,7 @@ export default function piBg(pi: ExtensionAPI) {
   };
   const pill = new PillView({
     pill: (now) => combinedPill(now),
-    open: () => (ctx ? openDialog(ctx.ui).catch(() => undefined) : undefined),
+    open: () => (ctx ? openDialog(ctx.ui, hasQueuedJob()).catch(() => undefined) : undefined),
     openRow: (key) => {
       const g = guestRow(key);
       return g && ctx ? g.section.open(g.key, ctx.ui).catch(() => undefined) : undefined;
@@ -317,8 +321,8 @@ export default function piBg(pi: ExtensionAPI) {
     isActive(t) ? "running" : t.status === "done" ? "done" : t.status === "killed" ? "stopped" : "failed";
   /** A failure the user has not seen: it ended after their last message and is not dismissed. */
   const alerting = (t: Task) => (t.status === "failed" || t.status === "timeout") && (t.endedAt ?? 0) > dismissedAt && !reg.cleared.has(t.id);
+  const hasQueuedJob = () => reg.active(sessionId).some((t) => t.kind === "job" && t.status === "queued" && !represented(t));
   const pillOf = (now: number): ActivityPill | undefined => {
-    void now;
     const running = reg.active(sessionId).filter((t) => !represented(t));
     const failed = reg.list(sessionId).filter(alerting).length;
     if (!running.length && !failed) return undefined;
@@ -328,7 +332,22 @@ export default function piBg(pi: ExtensionAPI) {
     const count = running.length ? `${running.length} task${running.length === 1 ? "" : "s"}` : "tasks";
     const queued = running.filter((t) => t.status === "queued").length;
     const label = one ? `${count} · ${running.length === 1 ? "" : `${one.name} `}${shortProgress(one)}` : count;
-    return { label: queued ? `${label} · ${queued} queued` : label, ...(failed ? { alert: `${failed} failed` } : {}) };
+    let visibleLabel = queued ? `${label} · ${queued} queued` : label;
+    const jobs = running.filter((t) => t.kind === "job" && t.activityId);
+    const view = jobs.length ? reg.hostActivity?.()?.current() : undefined;
+    if (view && view.sampledAt <= now && now - view.sampledAt <= 15_000) {
+      const first = jobs.find((t) => t.status === "queued");
+      const row = first && view.jobs.find((r) => r.id === first.activityId && r.state === "queued");
+      if (first && row) {
+        const summary = queued === 1 ? `Queued ${truncateToWidth(first.name, 12, "…")}` : `${queued} queued`;
+        const detail = row.ahead ? `${row.ahead} ahead` : row.earlier ? `${row.earlier} earlier` : row.reason;
+        visibleLabel = [summary, detail].filter(Boolean).join(" · ");
+      } else if (!first) {
+        const waiting = view.jobs.filter((r) => r.state === "queued").length;
+        if (waiting) visibleLabel += ` · ${waiting} waiting on host`;
+      }
+    }
+    return { label: visibleLabel, ...(failed ? { alert: `${failed} failed` } : {}) };
   };
   /** A row's progress, before its runtime: `45% · ~3m`; the bar goes last, flush right, so bars line up. */
   const progressStats = (t: Task, now: number): string | undefined => {
@@ -385,7 +404,7 @@ export default function piBg(pi: ExtensionAPI) {
       refresh();
     },
     pill: (now) => pillOf(now),
-    openDialog: (ui) => openDialog(ui as ExtensionContext["ui"]),
+    openDialog: (ui) => openDialog(ui as ExtensionContext["ui"], hasQueuedJob()),
     setHosted: (on, host) => {
       const id = host ?? "subagents";
       const before = hosted();
@@ -531,7 +550,29 @@ export default function piBg(pi: ExtensionAPI) {
       return task !== undefined && isActive(task);
     });
   };
+  const syncHostPill = () => {
+    const want = attached && tui() && reg.active(sessionId).some((t) => t.kind === "job" && t.activityId && !represented(t));
+    if (!want) {
+      hostPillOff?.();
+      hostPillOff = undefined;
+      lastHostPill = undefined;
+      return;
+    }
+    lastHostPill = pillOf(Date.now())?.label;
+    if (hostPillOff) return;
+    hostPillOff = reg.hostActivity?.()?.subscribe(() => {
+      if (!attached || !tui()) return;
+      const next = pillOf(Date.now())?.label;
+      if (lastHostPill === next) return;
+      lastHostPill = next;
+      guarded(() => {
+        pill.update();
+        emit(ACTIVITY_CHANGED, { id: section.id });
+      });
+    });
+  };
   const refresh = () => {
+    syncHostPill();
     redrawRows();
     updateStatus();
     pill.update();
@@ -903,6 +944,9 @@ export default function piBg(pi: ExtensionAPI) {
     ctx = undefined;
     sessionGeneration++;
     if (wasAttached) reg.detach(sessionId);
+    hostPillOff?.();
+    hostPillOff = undefined;
+    lastHostPill = undefined;
     if (statusTimer) clearInterval(statusTimer);
     statusTimer = undefined;
     if (startupWake) clearImmediate(startupWake);
@@ -1068,6 +1112,7 @@ export default function piBg(pi: ExtensionAPI) {
       const task = reg.start({
         command: params.command,
         name: params.name?.trim() || (server ? marimoName(server) : nameFromCommand(params.command)),
+        displayName: params.name?.trim(),
         kind,
         cwd,
         sessionId,
@@ -1360,11 +1405,15 @@ export default function piBg(pi: ExtensionAPI) {
     );
   };
 
-  const startUserTask = (c: ExtensionContext, command: string) => {
-    const t = reg.start({ command, name: nameFromCommand(command), kind: "job", cwd: c.cwd, sessionId, origin: "user" });
+  const startUserTask = (c: ExtensionContext, command: string, source?: Task) => {
+    const t = reg.start({
+      command, name: source?.name ?? nameFromCommand(command), displayName: source?.displayName,
+      kind: "job", cwd: source?.cwd ?? c.cwd, sessionId, origin: "user",
+      heavy: source?.requestedAt !== undefined, timeoutSec: source?.timeoutSec, progress: source?.progressSpec,
+    });
     t.delivered = true;
     refresh();
-    c.ui.notify(`bg: started ${t.name} (${t.id})`, "info");
+    c.ui.notify(`bg: ${t.status === "queued" ? "queued" : "started"} ${t.name} (${t.id})`, "info");
     return t;
   };
 
@@ -1378,15 +1427,25 @@ export default function piBg(pi: ExtensionAPI) {
     });
 
   /** The background-tasks dialog; after an entry's view closes, back to the list on that entry. */
-  const openDialog = async (ui: ExtensionContext["ui"]) => {
+  const openDialog = async (ui: ExtensionContext["ui"], openHost = false) => {
     let initialKey: string | undefined;
+    const generation = sessionGeneration;
+    const activity = reg.hostActivity?.();
     for (;;) {
       const sections = () => [section, ...others.values()];
       const picked: DialogResult = await ui.custom<DialogResult>(
-        (tui, theme, _kb, done) => new TasksDialog(tui as any, theme as any, { sections, ownId: section.id, canFollow: herdrActive, initialKey }, done),
+        (tui, theme, _kb, done) => new TasksDialog(tui as any, theme as any, {
+          sections, ownId: section.id, canFollow: herdrActive, initialKey,
+          host: activity && {
+            initial: openHost, ownKey: ownerKey(sessionId),
+            read: () => generation === sessionGeneration ? activity.current() : undefined,
+            subscribe: (change) => activity.subscribe(() => { if (generation === sessionGeneration) change(); }),
+          },
+        }, done),
         FULL_SCREEN,
       );
-      if (!picked) return;
+      if (!picked || generation !== sessionGeneration) return;
+      openHost = false;
       initialKey = stableKey(picked.kind === "open" ? picked.section.id : section.id, picked.key);
       if (picked.kind === "open") {
         // Another source's view (pi-subagents' conversation) may fail; the dialog comes back regardless.
@@ -1398,7 +1457,7 @@ export default function piBg(pi: ExtensionAPI) {
       }
       else if (picked.kind === "rerun") {
         const t = reg.find(picked.key, sessionId);
-        if (t && ctx) initialKey = stableKey(section.id, startUserTask(ctx, t.command).id);
+        if (t && ctx) initialKey = stableKey(section.id, startUserTask(ctx, t.command, t).id);
       } else if (picked.kind === "follow") {
         const t = reg.find(picked.key, sessionId);
         if (t) follow({ ui }, t);
@@ -1408,9 +1467,9 @@ export default function piBg(pi: ExtensionAPI) {
   };
 
   const tasksCommand = {
-    description: "Background tasks (also /bashes, /ps, /bg): the dialog; `run <command>` starts one, `kill <id>` stops one, `clear` hides ended ones",
+    description: "Background tasks (also /bashes, /ps, /bg): `host` shows the read-only host queue; `run <command>` starts one, `kill <id>` stops one, `clear` hides ended ones",
     getArgumentCompletions: (prefix: string) => {
-      const subs = ["run ", "kill ", "clear"].filter((x) => x.startsWith(prefix));
+      const subs = ["host", "run ", "kill ", "clear"].filter((x) => x.startsWith(prefix));
       return subs.length ? subs.map((x) => ({ value: x, label: x.trim() })) : null;
     },
     handler: async (args: string, c: ExtensionContext) => {
@@ -1437,7 +1496,8 @@ export default function piBg(pi: ExtensionAPI) {
         refresh();
         return c.ui.notify(n ? `Cleared ${n} ended task${n === 1 ? "" : "s"}.` : "Nothing to clear.", "info");
       }
-      if (c.mode === "tui") return openDialog(c.ui);
+      if (c.mode === "tui") return openDialog(c.ui, sub === "host");
+      if (sub === "host") return c.ui.notify("Use the Host queue view in PiFi or the terminal.", "info");
       // Without the TUI: a plain list.
       const lines = reg.list(sessionId).map((t) => taskLine(t));
       c.ui.notify(lines.length ? lines.join("\n") : "No background tasks.", "info");

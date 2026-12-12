@@ -161,6 +161,7 @@ const footer = (width) => statusFooter(width, modeStatuses('plan', 'yolo'), { co
 const UNDERS = {
   footer: (width) => footer(width),
   'pill+footer': (width) => [...activity(width), ...footer(width)],
+  'queue pill+footer': (width) => [...renderPill({ label: 'Queued build · 2 earlier' }, false, width, theme), '', ...footer(width)],
   ...Object.fromEntries(['on', 'off'].flatMap(prompting => {
     const rows = width => statusFooter(width, modeStatuses('plan', 'auto', prompting), { compact: true, phase: 'waiting' });
     return [[`prompts ${prompting} blocked footer`, rows], [`prompts ${prompting} blocked pill+footer`, width => [...activity(width), ...rows(width)]]];

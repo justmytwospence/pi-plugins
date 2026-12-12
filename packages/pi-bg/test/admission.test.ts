@@ -17,7 +17,8 @@ function fixtureDir() {
 }
 afterEach(() => { for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true }); });
 
-const files = ["admission.lock", "slot-1.lock", "slot-2.lock"] as const;
+const v2Permit = "permit-00000000-0000-4000-8000-000000000001-bulk-8.lock";
+const files = ["admission.lock", "slot-1.lock", "slot-2.lock", v2Permit] as const;
 type LockName = typeof files[number];
 const quiet = () => {};
 const missing = () => ({});
@@ -95,6 +96,46 @@ describe("heavy-job admission", () => {
       claim.releaseSlot();
       expect(() => fs.fstatSync(claim.fd)).toThrow(/EBADF/);
     } finally { release(claim); }
+  });
+
+  it("defers legacy starts behind a held v2 permit, then reaps a released permit", async () => {
+    const { options, directory, busy, opened } = fake();
+    const file = path.join(directory, v2Permit);
+    fs.writeFileSync(file, "", { mode: 0o600 });
+    busy.add(v2Permit);
+    options.wait = async (ms) => {
+      expect(ms).toBe(2_000);
+      expect(fs.existsSync(file)).toBe(true);
+      expect(opened.has("slot-1.lock")).toBe(false);
+      expectClosed(opened);
+      busy.delete(v2Permit);
+    };
+    options.headroom = { read: missing };
+    const reasons: string[] = [];
+    const claim = await new Admission(options).acquire(AbortSignal.timeout(2_000), (reason) => reasons.push(reason));
+    try {
+      expect(reasons).toEqual(["waiting for host capacity"]);
+      expect(fs.existsSync(file)).toBe(false);
+      expect(claim.fd).toBe(opened.get("slot-1.lock"));
+    } finally { release(claim); }
+  });
+
+  it("does not republish CPU fluctuations or mutex contention after learning a blocker", async () => {
+    const { options, busy, advance, now } = fake();
+    const signal = new AbortController();
+    let waits = 0;
+    options.headroom = { now, read: () => ({
+      cpu: { total: now(), idle: now() < 104_000 ? 500 : 510 }, memory: { source: "darwin", level: 1 },
+    }) };
+    options.wait = async (ms) => {
+      advance(ms);
+      if (++waits === 3) busy.add("admission.lock");
+      if (waits === 4) busy.delete("admission.lock");
+      if (waits === 7) signal.abort();
+    };
+    const reasons: string[] = [];
+    await expect(new Admission(options).acquire(signal.signal, (reason) => reasons.push(reason))).rejects.toMatchObject({ name: "AbortError" });
+    expect(reasons).toEqual(["sampling host CPU", "CPU busy"]);
   });
 
   it.each([undefined, "garbage\n", "99999999999999999\n", "100001\n", "1\n\n"])(

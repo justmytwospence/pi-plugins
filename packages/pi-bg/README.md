@@ -57,6 +57,14 @@ A marked job gets an ID and log immediately and queues until host capacity permi
 
 Admission is cooperative and host-local: marked jobs from Pi sessions belonging to the same user share at most two slots. CPU and memory pressure can delay admission; unknown sensors limit capacity to one, and running jobs are not preempted. Queue order is best effort, not FIFO. Plain shell commands, hooks, unmarked jobs and services do not take slots (although their load affects the readings). Daemonizing or deliberately closing inherited descriptors is outside the finite-job guarantee. macOS uses `/usr/bin/lockf`; Linux requires util-linux `flock`. An unavailable or unsafe lock backend fails marked jobs rather than bypassing admission. Queue reasons do not expose other sessions' commands.
 
+## Host queue
+
+The existing task indicator adds host context only when this session has an active finite job. A queued job can show `Queued build · 2 earlier` (example); “earlier” means submitted earlier, not guaranteed to start first. Enter on a queued job's indicator opens Host queue. Use Tab to switch between **This session** and **Host queue** in `/tasks`, or open it directly with `/tasks host` even when this session is idle.
+
+Host queue is read-only. It lists finite pi-bg jobs reported by this machine for your OS user, including unmarked jobs shown as unmanaged. Ready services, notebooks, shell hooks, older sessions and other programs may consume resources without appearing as jobs. CPU is recent, approximate core-equivalents across a job's process group; short-lived or detached children can be missed. Missing readings are unavailable, not zero. Progress and remaining time are shown only when the job reports enough evidence. No queue wait is predicted.
+
+Other sessions' jobs show a short project label and a sanitized explicit job name (otherwise an opaque ID), never their command, logs, environment or absolute paths. Do not put secrets in job names. Terminal screen mirrors can see what the terminal displays. With a compatible PiFi host and client, the signed-in owner can open **Host queue** from the session's activity detail or the host's settings. The data is fetched on demand, not placed in session history or sent to agents. Older clients, stale reports and unavailable monitors do not affect local job execution.
+
 ## Progress
 
 A task shows a progress bar only when pi-bg knows its progress, from one of three sources (highest priority first). Nothing is guessed from arbitrary numbers in the output.

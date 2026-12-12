@@ -8,6 +8,10 @@ Ovis and Collie target main only. Pi Sidebar's conversation, draft and controls 
 
 PiFi uses a separate structured adapter and remote-UI contract, not Ovis or Collie's screen parsing. See the [integration contract](../site/src/content/docs/architecture/pifi.md). A passing screen-reader check does not prove PiFi compatibility, nor does a passing PiFi check prove either screen reader works. Adapter and remote-UI changes need a portable fallback and relevant cross-repository checks.
 
+## Background host queue
+
+The existing one-line activity pill can say `Queued build · 2 earlier` (example), without adding a status row or changing the idle and blocked editor frames. Its Enter/click opens Host queue for a local queued job. In `/tasks`, Tab switches between This session and the full-screen, read-only Host queue. The host view is terminal-operated and has no editor, remote composer or task controls. PiFi's authorized host read is a separate structured surface, not parsed from this screen.
+
 ## Startup context chart
 
 pi-cc-render's estimated-context strip sits above the chat. It is display-only, not an input frame or send target; only the real editor below the transcript accepts a draft. Fullscreen model rows can select a session model. MCP rows can open the native manager, but neither turns the chart into an editor. The native manager temporarily owns its controls and then returns to the chat.

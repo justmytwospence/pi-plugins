@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "sampledAt": 1700000005000,
+  "cpuCount": 8,
+  "busyPercent": 75,
+  "memory": "normal",
+  "piCores": 0.5,
+  "otherCores": 1.5,
+  "partial": false,
+  "jobs": [
+    {
+      "id": "123e4567-e89b-42d3-a456-426614174000",
+      "ownerKey": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "project": "Example",
+      "label": "Build",
+      "state": "running",
+      "load": "legacy",
+      "submittedAt": 1700000000000,
+      "startedAt": 1700000001000,
+      "cores": 2.5,
+      "fraction": 0.4,
+      "progressAt": 1700000004000
+    }
+  ]
+}

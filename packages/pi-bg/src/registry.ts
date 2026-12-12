@@ -13,11 +13,12 @@
 // what a crashed one left behind and adopt services started with `keep`. Each process writes only
 // its own file; a process that quits leaves its kept services in it, marked released.
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { Admission, type Claim } from "./admission.ts";
+import { HostActivity } from "./host-activity.ts";
 import { LogFollower, logSize, parsePattern } from "./log.ts";
 import { type Progress, ProgressTracker, percent, progressSpec } from "./progress.ts";
 
@@ -40,6 +41,9 @@ export interface Task {
    */
   sessionId: string;
   pid?: number;
+  /** Private host activity identity and explicitly supplied label, never serialized. */
+  activityId?: string;
+  displayName?: string;
   /** Heavy work's enqueue time. */
   requestedAt?: number;
   /** 0 until the shell actually spawns. */
@@ -85,6 +89,7 @@ export type TaskEvent = { type: "start" | "ready" | "end" | "change"; task: Task
 export interface StartOptions {
   command: string;
   name: string;
+  displayName?: string;
   kind: Kind;
   cwd: string;
   sessionId: string;
@@ -225,7 +230,23 @@ export class Registry {
   private readonly pending = new Map<string, { controller: AbortController; settled?: Promise<void> }>();
   private readonly claims = new Map<string, Claim>();
 
-  constructor(private readonly admission: Pick<Admission, "acquire"> = new Admission()) {}
+  private activity: HostActivity | undefined;
+  private readonly finishingActivity = new Map<string, Task>();
+
+  constructor(
+    private readonly admission: Pick<Admission, "acquire"> = new Admission(),
+    private readonly createActivity?: () => HostActivity,
+  ) {}
+
+  hostActivity(): HostActivity | undefined {
+    try { return this.activity ??= this.createActivity?.(); }
+    catch { return undefined; }
+  }
+
+  private observe(fn: (activity: HostActivity) => void): void {
+    try { if (this.activity) fn(this.activity); }
+    catch { /* Observation cannot change job lifecycle or admission. */ }
+  }
   /**
    * Progress watchers of running tasks. Not taken over on a reload: the new code builds its own,
    * starting near the log's end.
@@ -259,13 +280,14 @@ export class Registry {
   adopt(old: unknown): void {
     const o = old as Record<string, unknown>;
     const self = this as unknown as Record<string, unknown>;
-    for (const key of ["tasks", "procs", "followers", "timeouts", "pending", "claims"]) if (o[key] instanceof Map) self[key] = o[key];
+    for (const key of ["tasks", "procs", "followers", "timeouts", "pending", "claims", "finishingActivity"]) if (o[key] instanceof Map) self[key] = o[key];
     for (const key of ["listeners", "cleared", "strays", "live", "released"]) if (o[key] instanceof Set) self[key] = o[key];
+    if (o.activity) self.activity = o.activity;
     // One poller: the new code's.
     if (o.poller) clearInterval(o.poller as ReturnType<typeof setInterval>);
     o.poller = undefined;
     o.successor = this;
-    if (this.running().length || this.claims.size) this.ensurePoller();
+    if (this.running().length || this.claims.size || this.finishingActivity.size) this.ensurePoller();
   }
 
   subscribe(fn: (e: TaskEvent) => void): () => void {
@@ -274,6 +296,7 @@ export class Registry {
   }
 
   private emit(type: TaskEvent["type"], task: Task): void {
+    if (task.activityId && type === "change") this.observe((activity) => activity.changed(task));
     for (const fn of [...this.listeners]) {
       try {
         fn({ type, task });
@@ -373,15 +396,25 @@ export class Registry {
       readyDelivered: false,
       ...(o.progress?.trim() ? { progressSpec: o.progress.trim() } : {}),
     };
+    if (o.heavy) fs.closeSync(fs.openSync(logPath, "a", 0o600));
+    if (o.kind === "job" && this.hostActivity()) {
+      task.activityId = randomUUID();
+      task.displayName = o.displayName;
+      this.observe((activity) => activity.track(task, o.displayName));
+    }
     if (o.heavy) {
-      fs.closeSync(fs.openSync(logPath, "a", 0o600));
       this.tasks.set(id, task);
       const request = { controller: new AbortController(), settled: undefined as Promise<void> | undefined };
       this.pending.set(id, request);
       this.emit("start", task);
       request.settled = this.admit(task, request.controller, spec);
     } else {
-      this.launch(task, spec, re);
+      try { this.launch(task, spec, re); }
+      catch (err) {
+        if (task.activityId) this.observe((activity) => activity.ended(task));
+        throw err;
+      }
+      if (task.activityId) this.observe((activity) => activity.changed(task));
       this.emit("start", task);
     }
     return task;
@@ -492,7 +525,12 @@ export class Registry {
       claim.releaseSlot();
       this.claims.delete(id);
     }
-    if (!this.followers.size && !this.running().length && !this.claims.size) {
+    for (const [id, task] of this.finishingActivity) {
+      if (task.pid && groupAlive(task.pid)) continue;
+      this.finishingActivity.delete(id);
+      this.observe((activity) => activity.ended(task));
+    }
+    if (!this.followers.size && !this.running().length && !this.claims.size && !this.finishingActivity.size) {
       if (this.poller) clearInterval(this.poller);
       this.poller = undefined;
     }
@@ -642,6 +680,12 @@ export class Registry {
       this.claims.delete(id);
     }
     delete task.queueReason;
+    if (task.activityId) {
+      if (task.strays) {
+        this.finishingActivity.set(id, task);
+        this.observe((activity) => activity.changed(task));
+      } else this.observe((activity) => activity.ended(task));
+    }
     this.persist();
     this.emit("end", task);
   }
@@ -893,7 +937,7 @@ export function registry(): Registry {
   const g = globalThis as unknown as Record<symbol, unknown>;
   const current = g[KEY];
   if (current instanceof Registry) return current;
-  const next = new Registry();
+  const next = new Registry(undefined, () => new HostActivity());
   if (current) next.adopt(current);
   g[KEY] = next;
   return next;

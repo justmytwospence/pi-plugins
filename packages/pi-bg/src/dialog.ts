@@ -9,6 +9,8 @@ import { type Component, type TUI, matchesKey, truncateToWidth, visibleWidth } f
 import { type ActivityEntry, type ActivitySection, INPUT_CONTEXT, dismissable, stableKey, stopKey, stoppable } from "./activity.ts";
 import { banner, bottom, row as frameRow, rule as frameRule } from "./frame.ts";
 import { bullet, endMark } from "./pill.ts";
+import { HostQueueView } from "./host-dialog.ts";
+import type { HostView } from "./host-view.ts";
 
 /** Banner, summary, rule, rule, hints, bottom border. */
 const CHROME = 6;
@@ -34,6 +36,7 @@ export interface DialogOptions {
   canFollow: boolean;
   /** Select this entry first (the one just viewed). */
   initialKey?: string;
+  host?: { read(): HostView | undefined; ownKey: string; initial: boolean; subscribe(change: () => void): () => void };
 }
 
 type Row = { kind: "entry"; section: ActivitySection; entry: ActivityEntry };
@@ -80,6 +83,9 @@ export class TasksDialog implements Component {
   private armedKey: string | undefined;
   private closed = false;
   private readonly timer: ReturnType<typeof setInterval>;
+  private readonly hostView: HostQueueView | undefined;
+  private unsubscribeHost: (() => void) | undefined;
+  private showingHost = false;
 
   constructor(
     private readonly tui: TuiLike,
@@ -88,6 +94,11 @@ export class TasksDialog implements Component {
     private readonly done: (r: DialogResult) => void,
   ) {
     this.refresh();
+    if (options.host) {
+      this.hostView = new HostQueueView(options.host.ownKey);
+      this.showingHost = options.host.initial;
+      this.syncHostSubscription();
+    }
     if (options.initialKey) {
       const i = this.entryRows().findIndex((r) => stableKey(r.section.id, r.entry.key) === options.initialKey);
       if (i >= 0) this.selected = i;
@@ -98,6 +109,23 @@ export class TasksDialog implements Component {
       this.tui.requestRender();
     }, TICK_MS);
     this.timer.unref?.();
+  }
+
+  private syncHostSubscription(): void {
+    if (!this.showingHost) {
+      this.unsubscribeHost?.();
+      this.unsubscribeHost = undefined;
+      return;
+    }
+    const host = this.options.host;
+    if (!host) return;
+    const update = () => {
+      if (this.closed || !this.showingHost) return;
+      this.hostView?.update(host.read());
+      this.tui.requestRender();
+    };
+    this.unsubscribeHost ??= host.subscribe(update);
+    update();
   }
 
   private refresh(): void {
@@ -129,6 +157,18 @@ export class TasksDialog implements Component {
   }
 
   handleInput(data: string): void {
+    if (this.hostView && matchesKey(data, "tab")) {
+      this.showingHost = !this.showingHost;
+      this.syncHostSubscription();
+      this.armedKey = undefined;
+      this.tui.requestRender();
+      return;
+    }
+    if (this.showingHost && this.hostView) {
+      if (!this.hostView.handleInput(data)) this.close(undefined);
+      else this.tui.requestRender();
+      return;
+    }
     if (matchesKey(data, "escape") || matchesKey(data, "ctrl+c") || matchesKey(data, "q") || matchesKey(data, "left") || matchesKey(data, "h")) return this.close(undefined);
     // The list may have moved under the selection since the last key: follow the entry, not the row.
     this.refresh();
@@ -162,7 +202,7 @@ export class TasksDialog implements Component {
 
   private close(r: DialogResult): void {
     if (this.closed) return;
-    this.closed = true;
+    this.dispose();
     this.done(r);
   }
 
@@ -172,6 +212,7 @@ export class TasksDialog implements Component {
 
   render(width: number): string[] {
     if (width < 12) return [];
+    if (this.showingHost && this.hostView) return this.hostView.render(width, this.tui.terminal.rows, this.theme, Date.now());
     const th = this.theme;
     const inner = width - 4;
     const row = (s: string) => frameRow(s, width, th);
@@ -182,7 +223,8 @@ export class TasksDialog implements Component {
     // Tags only when the list mixes kinds of work.
     const mixed = new Set(entries.map((r) => r.section.id)).size > 1;
     const tagWidth = Math.max(0, ...entries.map((r) => nounOf(r.section).length));
-    out.push(row(th.fg("dim", entries.length ? `${running} running · ${entries.length - running} ended` : "Nothing running")));
+    const summary = entries.length ? `${running} running · ${entries.length - running} ended` : "Nothing running";
+    out.push(row(th.fg("dim", this.hostView ? `This session · ${summary}` : summary)));
     out.push(rule);
 
     const lines: string[] = [];
@@ -215,6 +257,7 @@ export class TasksDialog implements Component {
     out.push(rule);
     const cur = this.current();
     const hints: string[] = [];
+    if (this.hostView) hints.push("tab Host queue");
     if (cur) {
       hints.push("j/k move · l/enter view");
       if (stoppable(cur.section, cur.entry)) hints.push(this.armed(cur) ? th.fg("error", `x again to stop ${cur.entry.label}`) : "x stop");
@@ -233,7 +276,9 @@ export class TasksDialog implements Component {
   invalidate(): void {}
 
   dispose(): void {
+    if (this.closed) return;
     this.closed = true;
     clearInterval(this.timer);
+    this.unsubscribeHost?.();
   }
 }

@@ -268,7 +268,7 @@ describe("contract v2", () => {
     adapter.onEntry(entry(queued), ctx);
     expect(latest(contributions, "bg-tracker")).toMatchObject({
       node: { t: "rows", rows: [{ title: "train", status: "queued", meta: expect.stringContaining("in queue · CPU 91%") }] },
-      tracker: { count: "1 queued", status: "running", step: "train queued" },
+      tracker: { count: "1 queued", status: "running", step: "train queued · CPU 91%" },
       mobileFallback: expect.stringContaining("train: queued"),
     });
     expect(taskRow(queued, now)).toEqual({ title: "train", status: "queued", meta: "12s in queue · CPU 91%" });

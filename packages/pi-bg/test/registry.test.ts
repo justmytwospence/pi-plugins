@@ -1,7 +1,8 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { HostActivity } from "../src/host-activity.ts";
 import { tail } from "../src/log.ts";
 import { Registry, type TaskEvent, checkoutRoot, groupAlive } from "../src/registry.ts";
 import { until } from "./fake.ts";
@@ -28,6 +29,26 @@ describe("registry", () => {
     expect(t.exitCode).toBe(0);
     expect(tail(t.logPath, 5)).toEqual(["hello", "err"]);
     expect(events).toEqual(["start", "end"]);
+  });
+
+  it("observes finite jobs but not services, with one lifecycle across reload", async () => {
+    const activity = new HostActivity();
+    const track = vi.spyOn(activity, "track").mockImplementation(() => {});
+    const changed = vi.spyOn(activity, "changed").mockImplementation(() => {});
+    const ended = vi.spyOn(activity, "ended").mockImplementation(() => {});
+    const reg = new Registry(undefined, () => activity);
+    const service = reg.start({ ...base, command: "true", name: "server", kind: "service", cwd: dir });
+    const job = reg.start({ ...base, command: "true", name: "display", displayName: "display", kind: "job", cwd: dir });
+    const reload = new Registry(undefined, () => { throw new Error("Should adopt the live observer"); });
+    reload.adopt(reg);
+    expect(reload.hostActivity()).toBe(activity);
+    expect(service.activityId).toBeUndefined();
+    expect(job.activityId).toMatch(/^[\da-f-]{36}$/u);
+    await until(() => !groupAlive(job.pid!) && job.status !== "running" && service.status !== "running");
+    expect(track.mock.calls).toEqual([[job, "display"]]);
+    expect(changed.mock.calls).toEqual([[job]]);
+    expect(ended.mock.calls).toEqual([[job]]);
+    activity.dispose();
   });
 
   it("reports a failing job", async () => {

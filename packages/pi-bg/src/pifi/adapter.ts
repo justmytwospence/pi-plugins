@@ -284,8 +284,11 @@ function renderTracker(ctx: AdapterContext & Required<Pick<AdapterContext, "setC
     return;
   }
   const failed = !live && tasks.some((t) => (t.endedAt ?? 0) === lastEnd && (t.status === "failed" || t.status === "timeout"));
-  const first = running.find((t) => t.kind === "job") ?? running[0] ?? queued[0];
-  const step = first ? [first.name, first.status === "queued" ? "queued" : percentOf(first)].filter(Boolean).join(" ") : undefined;
+  const first = queued.find((t) => t.kind === "job") ?? running.find((t) => t.kind === "job") ?? running[0];
+  const step = first ? [
+    [first.name, first.status === "queued" ? "queued" : percentOf(first)].filter(Boolean).join(" "),
+    first.status === "queued" ? first.queueReason : undefined,
+  ].filter(Boolean).join(" · ") : undefined;
   const count = [running.length ? `${running.length} running` : undefined, queued.length ? `${queued.length} queued` : undefined].filter(Boolean).join(" · ");
   const interactiveRows =
     supports(ctx, "composer.footer.v1") &&
