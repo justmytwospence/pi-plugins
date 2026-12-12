@@ -78,7 +78,11 @@ export class HostQueueView {
       lines.push(`Submitted: ${new Date(j.submittedAt).toLocaleString()} · elapsed ${age(now - (j.startedAt ?? j.submittedAt))}`);
       if (j.state === "queued") {
         lines.push(`Waiting: ${j.reason ?? "unknown"} · ${position(j)}`);
-        const earlier = v.jobs.filter((row) => row.state === "queued" && row.load === j.load && row.submittedAt < j.submittedAt);
+        const earlier = v.jobs.slice(0, this.selected).filter((row) => row.state === "queued" && row.load === j.load);
+        if (j.load === "bounded") {
+          const holder = v.jobs.find((row) => row.load === "bounded" && row.state !== "queued");
+          if (holder) lines.push(`Lane held by: ${holder.project} · ${holder.label}`);
+        }
         for (const row of earlier.slice(0, 4)) lines.push(`Earlier: ${row.project} · ${row.label}`);
         if (earlier.length > 4) lines.push(`… and ${earlier.length - 4} more reported`);
       }
@@ -102,6 +106,7 @@ export class HostQueueView {
     }
     const summary = fresh ? `CPU ${v.busyPercent === undefined ? "unknown" : `${Math.round(v.busyPercent)}%`}${v.cpuCount === undefined ? "" : ` of ${v.cpuCount}`} · memory ${v.memory} · updated ${age(now - v.sampledAt)} ago` : "Host data unavailable";
     const out = [banner("Host queue · read only", width, theme), row(summary, width, theme)];
+    if (fresh && v.budget && v.laneWidth) out.push(row(`Bulk budget ${v.budget} workers · Small lane ${v.laneWidth}`, width, theme));
     if (fresh && v.partial) out.push(row("Partial coverage", width, theme));
     if (fresh) out.push(row(`Pi sessions ${cores(v.piCores)} · Other / unattributed ${cores(v.otherCores)}`, width, theme));
     out.push(rule(width, theme));

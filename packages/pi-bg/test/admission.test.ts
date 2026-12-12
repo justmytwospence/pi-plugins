@@ -1,270 +1,436 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
-import { setTimeout as delay } from "node:timers/promises";
+import { setImmediate as flush, setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { Admission, type AdmissionOptions, type Claim } from "../src/admission.ts";
-import { COOLDOWN_MS, type HostReading } from "../src/headroom.ts";
+import { tryLock } from "../src/admission-files.ts";
+import { capacity, parseLinuxMemory, type HostReading } from "../src/headroom.ts";
+import { hasLivePermit, PermitScanner } from "../src/permits.ts";
+import { readQueue, writeQueue } from "../src/queue-state.ts";
+import { choose, type Demand } from "../src/scheduling.ts";
 
+const uid = process.getuid!();
 const roots: string[] = [];
 function fixtureDir() {
-  const dir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "pi-bg-admit-"));
+  const dir = fs.mkdtempSync(fileURLToPath(new URL("../.admission-test-", import.meta.url)));
   roots.push(dir);
   return dir;
 }
 afterEach(() => { for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true }); });
-
-const v2Permit = "permit-00000000-0000-4000-8000-000000000001-bulk-8.lock";
-const files = ["admission.lock", "slot-1.lock", "slot-2.lock", v2Permit] as const;
-type LockName = typeof files[number];
+const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+const permit = (n: number, suffix = "bulk-all") => `permit-${id(n)}-${suffix}.lock`;
+const bulk: Demand = { load: "bulk" };
+const bounded: Demand = { load: "bounded" };
 const quiet = () => {};
 const missing = () => ({});
-function healthy(now: number): HostReading {
-  return { cpu: { total: 10_000 + now, idle: 5_000 + now * 0.7 }, memory: { source: "darwin", level: 1 } };
+const linux = (some: number, full: number, available = 100) => parseLinuxMemory(`some avg10=${some}\nfull avg10=${full}\n`, `MemTotal: 1000 kB\nMemAvailable: ${available * 10} kB\n`);
+function healthy(now: number, busy = 30): HostReading {
+  return { cpu: { total: 10_000 + now, idle: 5_000 + now * (100 - busy) / 100 }, memory: linux(0, 0) };
+}
+function release(claim: Claim) {
+  try { claim.releaseSlot(); } finally { claim.releaseAdmission(); }
+}
+function inode(fd: number) {
+  try { return fs.fstatSync(fd, { bigint: true }).ino; } catch { return undefined; }
 }
 
 function fake() {
   const directory = fixtureDir();
-  let now = 100_000, waits = 0;
-  const busy = new Set<LockName>();
-  const opened = new Map<LockName, number>();
+  let now = 100_000, cores = 18, reads = 0;
+  const busy = new Set<string>();
+  const held = new Map<string, number>();
+  const calls: string[] = [];
+  const waiters = new Set<{ at: number; wake: () => void }>();
   const lock: NonNullable<AdmissionOptions["lock"]> = (fd) => {
-    const { ino } = fs.fstatSync(fd);
-    const name = files.find((name) => {
-      try { return fs.statSync(path.join(directory, name)).ino === ino; } catch { return false; }
-    })!;
-    opened.set(name, fd);
-    return !busy.has(name);
+    const ino = inode(fd);
+    const name = fs.readdirSync(directory).find((name) => fs.lstatSync(path.join(directory, name), { bigint: true }).ino === ino)!;
+    if (!name) throw new Error("unknown fd");
+    calls.push(name);
+    if (name !== "admission.lock") {
+      expect(inode(held.get("admission.lock")!)).toBe(fs.statSync(path.join(directory, "admission.lock"), { bigint: true }).ino);
+    }
+    const last = held.get(name);
+    if (busy.has(name) || (last !== undefined && last !== fd && inode(last) === ino)) return false;
+    held.set(name, fd);
+    return true;
   };
   const options: AdmissionOptions = {
-    directory, lock, now: () => now, headroom: { now: () => now, read: () => healthy(now) },
-    wait: async (ms) => {
-      if (++waits > 20) throw new Error("fake waiter did not settle");
-      now += ms;
-    },
+    directory, lock, now: () => now, availableParallelism: () => cores, random: () => 0,
+    headroom: { now: () => now, read: () => { reads++; return healthy(now); } },
+    wait: (ms, signal) => new Promise<void>((resolve, reject) => {
+      signal.throwIfAborted();
+      const entry = { at: now + ms, wake: () => { remove(); resolve(); } };
+      const cancel = () => { remove(); reject(signal.reason); };
+      function remove() { waiters.delete(entry); signal.removeEventListener("abort", cancel); }
+      signal.addEventListener("abort", cancel, { once: true });
+      waiters.add(entry);
+    }),
   };
-  return { directory, now: () => now, advance: (ms: number) => { now += ms; }, busy, opened, options };
+  return {
+    directory, options, calls, busy, held, now: () => now, reads: () => reads,
+    cores: (n: number) => { cores = n; },
+    advance: (ms: number) => { now += ms; },
+    async step(ms = 1_000) { now += ms; for (const item of waiters) if (item.at <= now) item.wake(); await flush(); },
+    async steps(n: number) { for (let i = 0; i < n; i++) await this.step(); },
+    active(name: string) { fs.writeFileSync(path.join(directory, name), "", { mode: 0o600 }); busy.add(name); },
+    queue: () => readQueue(directory, uid),
+  };
 }
 
-function expectClosed(opened: Map<LockName, number>) {
-  for (const fd of opened.values()) expect(() => fs.fstatSync(fd)).toThrow(/EBADF/);
-}
-
-function release(claim: Claim) {
-  try { claim.releaseSlot(); } finally { claim.releaseAdmission(); }
-}
-
-describe("heavy-job admission", () => {
-  it("checks both slots while holding admission, then transfers two independently releasable descriptors", async () => {
-    const { options, opened, busy } = fake();
-    const calls: LockName[] = [];
-    const reasons: string[] = [];
+describe("adaptive admission", () => {
+  it("registers before probing and hands over independently releasable descriptors", async () => {
+    const f = fake();
+    f.options.headroom = { read: () => { expect(f.queue().tickets.map(({ id }) => id)).toEqual([id(1)]); return {}; } };
     const controller = new AbortController();
-    options.lock = ((lock) => (fd, signal) => {
-      const result = lock!(fd, signal);
-      const name = [...opened].filter(([, openedFd]) => openedFd === fd).at(-1)![0];
-      calls.push(name);
-      if (name !== "admission.lock") expect(fs.fstatSync(opened.get("admission.lock")!).isFile()).toBe(true);
-      return result;
-    })(options.lock);
-    options.headroom = { read: () => {
-      expect(fs.fstatSync(opened.get("admission.lock")!).isFile()).toBe(true);
-      return {};
-    } };
-    busy.add("admission.lock");
-    options.random = () => 0.75;
-    options.wait = async (ms) => {
-      expect(ms).toBe(550);
-      expectClosed(opened);
-      busy.delete("admission.lock");
-    };
-    const claim = await new Admission(options).acquire(controller.signal, (reason) => reasons.push(reason));
+    const claim = await new Admission(f.options).acquire(controller.signal, quiet, bulk, id(1));
     try {
-      expect(calls).toEqual(["admission.lock", "admission.lock", "slot-1.lock", "slot-2.lock"]);
-      expect(reasons).toEqual(["waiting for host admission"]);
-      expect(claim.fd).toBe(opened.get("slot-1.lock"));
-      expect(() => fs.fstatSync(opened.get("slot-2.lock")!)).toThrow(/EBADF/);
+      expect(f.queue().tickets).toEqual([]);
+      expect(f.calls).toEqual(["admission.lock", permit(1)]);
+      expect(claim.effectiveLoad).toBe("bulk");
+      expect(claim.fd).toBe(f.held.get(permit(1)));
+      expect(fs.readFileSync(path.join(f.directory, "last-admission"), "utf8")).toBe(`${f.now()}\n`);
       controller.abort(); // After handoff the caller owns both releases.
-      claim.releaseAdmission();
-      claim.releaseAdmission();
-      expect(() => fs.fstatSync(opened.get("admission.lock")!)).toThrow(/EBADF/);
+      claim.releaseAdmission(); claim.releaseAdmission();
+      expect(inode(f.held.get("admission.lock")!)).toBeUndefined();
       expect(fs.fstatSync(claim.fd).isFile()).toBe(true);
-      claim.releaseSlot();
-      claim.releaseSlot();
-      expect(() => fs.fstatSync(claim.fd)).toThrow(/EBADF/);
+      claim.releaseSlot(); claim.releaseSlot();
+      expect(inode(claim.fd)).toBeUndefined();
     } finally { release(claim); }
   });
 
-  it("defers legacy starts behind a held v2 permit, then reaps a released permit", async () => {
-    const { options, directory, busy, opened } = fake();
-    const file = path.join(directory, v2Permit);
-    fs.writeFileSync(file, "", { mode: 0o600 });
-    busy.add(v2Permit);
-    options.wait = async (ms) => {
-      expect(ms).toBe(2_000);
-      expect(fs.existsSync(file)).toBe(true);
-      expect(opened.has("slot-1.lock")).toBe(false);
-      expectClosed(opened);
-      busy.delete(v2Permit);
-    };
-    options.headroom = { read: missing };
-    const reasons: string[] = [];
-    const claim = await new Admission(options).acquire(AbortSignal.timeout(2_000), (reason) => reasons.push(reason));
-    try {
-      expect(reasons).toEqual(["waiting for host capacity"]);
-      expect(fs.existsSync(file)).toBe(false);
-      expect(claim.fd).toBe(opened.get("slot-1.lock"));
-    } finally { release(claim); }
-  });
-
-  it("does not republish CPU fluctuations or mutex contention after learning a blocker", async () => {
-    const { options, busy, advance, now } = fake();
-    const signal = new AbortController();
-    let waits = 0;
-    options.headroom = { now, read: () => ({
-      cpu: { total: now(), idle: now() < 104_000 ? 500 : 510 }, memory: { source: "darwin", level: 1 },
-    }) };
-    options.wait = async (ms) => {
-      advance(ms);
-      if (++waits === 3) busy.add("admission.lock");
-      if (waits === 4) busy.delete("admission.lock");
-      if (waits === 7) signal.abort();
-    };
-    const reasons: string[] = [];
-    await expect(new Admission(options).acquire(signal.signal, (reason) => reasons.push(reason))).rejects.toMatchObject({ name: "AbortError" });
-    expect(reasons).toEqual(["sampling host CPU", "CPU busy"]);
-  });
-
-  it.each([undefined, "garbage\n", "99999999999999999\n", "100001\n", "1\n\n"])(
-    "starts a fresh cooldown with an occupied slot and invalid timestamp %j", async (contents) => {
-      const { options, directory, busy, now } = fake();
-      busy.add("slot-1.lock");
-      if (contents !== undefined) fs.writeFileSync(path.join(directory, "last-admission"), contents, { mode: 0o600 });
-      const before = now();
-      const reasons: string[] = [];
-      const claim = await new Admission(options).acquire(AbortSignal.timeout(2_000), (reason) => reasons.push(reason));
+  it("keeps the observer reader: live v2 defers legacy; released v2 is reaped and legacy inodes survive", async () => {
+    const f = fake();
+    const signal = new AbortController().signal;
+    const file = path.join(f.directory, "slot-1.lock");
+    fs.writeFileSync(file, "preserved", { mode: 0o600 });
+    const slot = fs.statSync(file).ino;
+    f.options.headroom = { read: missing };
+    const claim = await new Admission(f.options).acquire(signal, quiet, { load: "bulk", workers: 8 }, id(4));
+    claim.releaseAdmission();
+    const check = async () => {
+      const mutex = await tryLock(f.directory, "admission.lock", uid, f.options.lock!, signal);
+      expect(mutex).toBeDefined();
       try {
-        expect(now() - before).toBe(COOLDOWN_MS);
-        expect(reasons).toEqual(["waiting for healthy host samples", "waiting for admission cooldown"]);
-        expect(fs.readFileSync(path.join(directory, "last-admission"), "utf8")).toBe(`${now()}\n`);
-      } finally { release(claim); }
-    },
-  );
+        if (await hasLivePermit(f.directory, uid, f.options.lock!, signal)) return "Waiting for host capacity";
+        const legacy = await tryLock(f.directory, "slot-1.lock", uid, f.options.lock!, signal);
+        if (!legacy) throw new Error("legacy slot unavailable");
+        try { expect(fs.fstatSync(legacy.fd).ino).toBe(slot); } finally { legacy.close(); }
+        return "legacy admitted";
+      } finally { mutex?.close(); }
+    };
+    try { expect(await check()).toBe("Waiting for host capacity"); } finally { release(claim); }
+    expect(await check()).toBe("legacy admitted");
+    expect(fs.existsSync(path.join(f.directory, permit(4, "bulk-8")))).toBe(false);
+    expect(fs.readFileSync(file, "utf8")).toBe("preserved");
+  });
 
-  it("does not expand under pressure or sample when both slots are full; cancelling never hands off a claim", async () => {
-    const { options, busy, opened, advance, now } = fake();
+  it("does not sample behind a full bulk budget; a healthy bounded request bypasses a busy legacy slot", async () => {
+    const f = fake();
+    f.active("slot-1.lock");
     const controller = new AbortController();
     const reasons: string[] = [];
-    let samples = 0;
-    busy.add("slot-1.lock");
-    busy.add("slot-2.lock");
-    options.headroom = { now: () => now(), read: () => {
-      samples++;
-      return { ...healthy(now()), memory: { source: "darwin", level: 2 } };
-    } };
-    options.wait = async (ms) => {
-      expectClosed(opened);
-      if (busy.has("slot-2.lock")) {
-        expect(ms).toBe(2_000);
-        expect(samples).toBe(0);
-        busy.delete("slot-2.lock");
-      }
-      advance(ms);
-    };
     const sentinel = new Error("cancelled");
-    await expect(new Admission(options).acquire(controller.signal, (reason) => {
-      reasons.push(reason);
-      if (samples) controller.abort(sentinel);
-    })).rejects.toBe(sentinel);
-    expect(reasons).toEqual(["both heavy-job slots are occupied", "waiting for memory pressure to ease"]);
-    expectClosed(opened);
+    const job = new Admission(f.options).acquire(controller.signal, (reason) => reasons.push(reason), bulk, id(1));
+    const rejected = job.catch((error) => error);
+    await flush(); await f.steps(4);
+    expect(f.reads()).toBe(0);
+    expect(reasons).toEqual(["bulk: Bulk budget in use"]);
+    expect(inode(f.held.get("admission.lock")!)).toBeUndefined();
+    const small = new Admission(f.options).acquire(controller.signal, quiet, bounded, id(2));
+    await flush(); await f.steps(7);
+    const claim = await small;
+    expect(claim.effectiveLoad).toBe("bounded");
+    release(claim);
+    controller.abort(sentinel);
+    expect(await rejected).toBe(sentinel);
+    expect(f.queue().tickets).toEqual([]);
+    expect(f.calls.filter((name) => name === "slot-1.lock").length).toBeGreaterThan(0);
+    expect(fs.existsSync(path.join(f.directory, "slot-1.lock"))).toBe(true);
   });
 
-  it("fails closed on a backend error and closes all probes, including the candidate", async () => {
-    const { options, opened } = fake();
-    const lock = options.lock!;
-    const error = new Error("lock helper exit 71");
-    options.lock = (fd, signal) => {
-      const result = lock(fd, signal);
-      if (opened.has("slot-2.lock")) throw error;
-      return result;
+  it("uses one pressure evaluator across six waiting sessions with no lock held during waits", async () => {
+    const f = fake(), controller = new AbortController();
+    const reads: number[] = [];
+    const tasks = Array.from({ length: 6 }, (_, i) => {
+      const headroom = { now: f.now, read: () => { reads.push(i); return { ...healthy(f.now()), memory: linux(0, 5) }; } };
+      return new Admission({ ...f.options, headroom }).acquire(controller.signal, quiet, bulk, id(i + 1));
+    });
+    const done = Promise.allSettled(tasks);
+    await flush();
+    for (let i = 0; i < 480; i++) {
+      expect(inode(f.held.get("admission.lock")!)).toBeUndefined();
+      await f.step(250);
+    }
+    expect(f.queue().tickets).toHaveLength(6);
+    expect(reads.length).toBeGreaterThan(40);
+    expect(reads.length).toBeLessThanOrEqual(61);
+    expect(new Set(reads)).toEqual(new Set([0]));
+    controller.abort();
+    expect((await done).every((outcome) => outcome.status === "rejected")).toBe(true);
+  });
+
+  it("replays an 18-CPU saturated host and redeems only one bounded nomination", async () => {
+    const f = fake(), controller = new AbortController();
+    f.options.headroom = { now: f.now, read: () => healthy(f.now(), 100) };
+    f.active(permit(9, "bulk-8")); f.active(permit(10, "bulk-8"));
+    const reasons: string[] = [];
+    const head = new Admission(f.options).acquire(controller.signal, quiet, { load: "bulk", workers: 1 }, id(1));
+    const headDone = head.catch((error) => error);
+    await flush();
+    const begin = f.now();
+    let first: Claim | undefined, second: Claim | undefined;
+    const a = new Admission(f.options).acquire(controller.signal, quiet, bounded, id(2)).then((claim) => first = claim);
+    const aDone = a.catch((error) => error);
+    await flush();
+    const b = new Admission(f.options).acquire(controller.signal, (reason) => reasons.push(reason), bounded, id(3)).then((claim) => second = claim);
+    const bDone = b.catch((error) => error);
+    try {
+      await flush();
+      for (let i = 0; i < 32 && !first; i++) await f.step(250);
+      expect(first, JSON.stringify(f.queue())).toBeDefined();
+      expect(f.now() - begin).toBeLessThanOrEqual(8_000);
+      first!.releaseAdmission();
+      await f.steps(3);
+      expect(second).toBeUndefined();
+      expect(reasons).toContain("bounded: Small-job lane in use");
+      expect(f.queue().tickets.map(({ id }) => id)).toEqual([id(1), id(3)]);
+      first!.releaseSlot();
+      for (let i = 0; i < 32 && !second; i++) await f.step(250);
+      expect(second, JSON.stringify(f.queue())).toBeDefined();
+    } finally {
+      if (first) release(first);
+      if (second) release(second);
+      controller.abort();
+      await Promise.all([aDone, bDone]);
+    }
+    expect(await headDone).toMatchObject({ name: "AbortError" });
+  });
+
+  it("checks each newly seen job even with an owner heartbeat; only verified jobs can be retained by it", async () => {
+    const f = fake(), scanner = new PermitScanner();
+    const dir = path.join(f.directory, "activity-v1");
+    fs.mkdirSync(dir, { mode: 0o700 });
+    const owner = path.join(dir, `owner-${id(17)}.json`);
+    const heartbeat = (jobs = [{ id: id(1), state: "running" }]) => fs.writeFileSync(owner, JSON.stringify({ version: 1, renewedAt: f.now(), jobs }), { mode: 0o600 });
+    const signal = new AbortController().signal;
+    const scan = async () => {
+      const mutex = await tryLock(f.directory, "admission.lock", uid, f.options.lock!, signal);
+      try { return (await scanner.active(f.directory, uid, f.options.lock!, signal, f.now())).map(({ name }) => name); }
+      finally { mutex?.close(); }
     };
-    options.headroom = { read: () => { throw new Error("must not sample"); } };
-    await expect(new Admission(options).acquire(AbortSignal.timeout(2_000), quiet)).rejects.toBe(error);
-    expectClosed(opened);
-    options.lock = lock;
-    options.headroom = { read: missing };
-    release(await new Admission(options).acquire(AbortSignal.timeout(2_000), quiet));
+    f.active(permit(1)); heartbeat();
+    expect(await scan()).toEqual([permit(1)]);
+    f.busy.delete(permit(1)); // Heartbeats can conservatively retain but cannot grant.
+    f.active(permit(2)); f.busy.delete(permit(2));
+    heartbeat([{ id: id(1), state: "running" }, { id: id(2), state: "running" }]);
+    expect(await scan()).toEqual([permit(1)]);
+    expect(f.calls.filter((name) => name === permit(1))).toHaveLength(1);
+    expect(f.calls.filter((name) => name === permit(2))).toHaveLength(1);
+    f.advance(15_000);
+    expect(await scan()).toEqual([]);
+    f.active(permit(1)); heartbeat();
+    expect(await scan()).toEqual([permit(1)]);
+    fs.unlinkSync(owner);
+    expect(await scan()).toEqual([permit(1)]); // A dead owner isn't proof of an unlocked permit.
+    expect(f.calls.filter((name) => name === permit(1))).toHaveLength(4);
   });
 
-  it("closes a candidate when aborted during a lock grant or the subsequent sample", async () => {
-    for (const abortDuring of ["grant", "sample"]) {
-      const { options, opened } = fake();
-      const controller = new AbortController();
-      const lock = options.lock!;
-      options.lock = (fd, signal) => {
-        const result = lock(fd, signal);
-        if (abortDuring === "grant" && opened.has("slot-1.lock")) controller.abort();
-        return result;
-      };
-      options.headroom = { read: () => { controller.abort(); return {}; } };
-      await expect(new Admission(options).acquire(controller.signal, quiet)).rejects.toMatchObject({ name: "AbortError" });
-      expectClosed(opened);
+  it("starts cold after a crashed head's lease expires", async () => {
+    const f = fake();
+    const joined = f.now();
+    writeQueue(f.directory, uid, { version: 2, tickets: [{ id: id(1), joined, renewed: joined, demand: bulk }] });
+    const pending = new Admission(f.options).acquire(new AbortController().signal, quiet, bulk, id(2));
+    await flush();
+    expect(f.reads()).toBe(0);
+    await f.steps(15);
+    expect(f.reads()).toBe(1);
+    expect(f.queue().tickets.map(({ id }) => id)).toEqual([id(2)]);
+    await f.steps(2);
+    release(await pending);
+  });
+
+  it("rejoins at the tail after a frozen lease instead of inheriting its old place", async () => {
+    const f = fake(), controller = new AbortController();
+    f.active("slot-1.lock");
+    const pending = new Admission(f.options).acquire(controller.signal, quiet, bulk, id(1)).catch((error) => error);
+    try {
+      await flush();
+      const original = f.queue().tickets[0];
+      f.advance(1_000);
+      // A second session registered while this waiter was frozen.
+      const mutex = await tryLock(f.directory, "admission.lock", uid, f.options.lock!, controller.signal);
+      try {
+        writeQueue(f.directory, uid, { version: 2, tickets: [original, { id: id(2), demand: bulk, joined: f.now(), renewed: f.now() }] });
+      } finally { mutex?.close(); }
+      await f.step(14_000);
+      expect(f.queue().tickets.map(({ id }) => id)).toEqual([id(2), id(1)]);
+      expect(f.queue().tickets[1].joined).toBe(original.joined + 15_000);
+    } finally {
+      controller.abort(); await pending;
     }
   });
 
-  it("rejects symlinks and unsafe permissions in the directory and its files", async () => {
-    const { options, directory } = fake();
-    const acquire = (dir = directory) => new Admission({ ...options, directory: dir }).acquire(AbortSignal.timeout(500), quiet);
+  it("publishes one stable CPU reason across changing saturated readings", async () => {
+    const f = fake(), controller = new AbortController();
+    let reads = 0;
+    f.options.headroom = { now: f.now, read: () => ({
+      cpu: { total: f.now(), idle: 1_000 + reads++ * 50 }, memory: linux(0, 0),
+    }) };
+    const reasons: string[] = [];
+    const done = new Admission(f.options).acquire(controller.signal, (reason) => reasons.push(reason), bulk, id(1)).catch((error) => error);
+    try {
+      await flush(); await f.steps(10);
+      expect(reasons).toEqual(["bulk: Sampling host", "bulk: CPU busy"]);
+    } finally {
+      controller.abort(); await done;
+    }
+  });
+
+  it("prunes future tickets when a new waiter sees clock rollback", async () => {
+    const f = fake();
+    const joined = f.now();
+    writeQueue(f.directory, uid, { version: 2, tickets: [{ id: id(1), joined, renewed: joined, demand: bulk }] });
+    f.advance(-1_000);
+    f.options.headroom = { read: missing };
+    release(await new Admission(f.options).acquire(new AbortController().signal, quiet, bulk, id(2)));
+    expect(f.queue().tickets).toEqual([]);
+  });
+
+  it.each(["memory", "age", "stale", "occupancy", "capacity", "cooldown", "valid"] as const)("rechecks %s at redemption", async (change) => {
+    const f = fake(), controller = new AbortController();
+    const begin = f.now();
+    f.active(permit(8));
+    fs.writeFileSync(path.join(f.directory, "last-admission"), `${begin}\n`, { mode: 0o600 });
+    writeQueue(f.directory, uid, { version: 2, tickets: [{ id: id(1), joined: begin, renewed: begin, demand: bulk }] });
+    let held: Claim | undefined, reads = 0;
+    f.options.headroom = { read: () => {
+      reads++;
+      if (change === "age") f.advance(2_000);
+      return { ...healthy(f.now()), memory: change === "memory" ? linux(0, 5) : linux(0, 0) };
+    } };
+    const pending = new Admission(f.options).acquire(controller.signal, quiet, { load: "bounded", workers: 2 }, id(2)).then((claim) => held = claim);
+    const done = pending.catch((error) => error);
+    await flush();
+    const state = f.queue();
+    const decision = choose(state.tickets, [{ name: permit(8), load: "bulk" }], {
+      capacity: capacity(18), sampledAt: begin, cpuState: "valid", memory: "healthy",
+      intervals: [{ busy: 100, healthy: true }, { busy: 100, healthy: true }], lastBulkLaunch: begin,
+    }, begin);
+    expect(decision.winner).toBe(id(2));
+    writeQueue(f.directory, uid, { ...state, decision });
+    if (change === "occupancy") f.active(permit(9, "bounded-1"));
+    if (change === "capacity") f.cores(2);
+    if (change === "cooldown") fs.writeFileSync(path.join(f.directory, "last-admission"), `${begin - 1}\n`);
+    await f.step(change === "stale" ? 2_000 : 1_000);
+    if (change === "valid") {
+      expect(held?.effectiveLoad).toBe("bounded");
+      expect(reads).toBe(1);
+      expect(fs.readFileSync(path.join(f.directory, "last-admission"), "utf8")).toBe(`${begin}\n`);
+      release(held!);
+    } else {
+      expect(held).toBeUndefined();
+      expect(reads).toBe(["memory", "age", "capacity"].includes(change) ? 1 : 0);
+      if (change !== "stale") expect(f.queue().decision).toBeUndefined();
+    }
+    controller.abort(); await done;
+  });
+
+  it("fails closed on a helper error and preserves the error across unregister and reload", async () => {
+    const f = fake();
+    f.active("slot-2.lock");
+    const error = new Error("lock helper exit 71");
+    const lock = f.options.lock!;
+    f.options.lock = (fd, signal) => {
+      const result = lock(fd, signal);
+      if (f.calls.at(-1) === "slot-2.lock") throw error;
+      return result;
+    };
+    f.options.headroom = { read: () => { throw new Error("must not sample"); } };
+    const acquire = () => new Admission(f.options).acquire(new AbortController().signal, quiet, bulk, id(1));
+    await expect(acquire()).rejects.toBe(error);
+    expect(f.queue().tickets).toEqual([]);
+    expect(inode(f.held.get("admission.lock")!)).toBeUndefined();
+    f.options.lock = lock;
+    f.options.headroom = { read: missing };
+    f.busy.delete("slot-2.lock");
+    release(await acquire()); release(await acquire());
+  });
+
+  it.each(["grant", "sample"])("closes probes and unregisters if aborted during %s", async (stage) => {
+    const f = fake(), controller = new AbortController();
+    const sentinel = new Error("cancelled");
+    const lock = f.options.lock!;
+    f.options.lock = (fd, signal) => {
+      const result = lock(fd, signal);
+      if (stage === "grant" && f.calls.at(-1) === permit(1)) controller.abort(sentinel);
+      return result;
+    };
+    f.options.headroom = { read: () => { if (stage === "sample") controller.abort(sentinel); return {}; } };
+    await expect(new Admission(f.options).acquire(controller.signal, quiet, bulk, id(1))).rejects.toBe(sentinel);
+    expect(f.queue().tickets).toEqual([]);
+    for (const fd of f.held.values()) expect(inode(fd)).toBeUndefined();
+  });
+
+  it("routes an oversized bounded declaration to bulk without changing its worker count", async () => {
+    const f = fake(); f.cores(8); f.options.headroom = { read: missing };
+    const claim = await new Admission(f.options).acquire(new AbortController().signal, quiet, { load: "bounded", workers: 9 }, id(1));
+    try {
+      expect(claim.effectiveLoad).toBe("bulk");
+      expect(f.calls).toContain(permit(1, "bulk-9"));
+    } finally { release(claim); }
+  });
+
+  it("refuses unsafe directories, legacy and v2 files, malformed names, and duplicate live identities", async () => {
+    const f = fake();
+    const acquire = (directory = f.directory) => new Admission({ ...f.options, directory }).acquire(AbortSignal.timeout(500), quiet, bulk, id(1));
     const link = path.join(fixtureDir(), "link");
-    fs.symlinkSync(directory, link);
+    fs.symlinkSync(f.directory, link);
     await expect(acquire(link)).rejects.toThrow(/Unsafe.*directory/);
     await expect(acquire(path.join(link, "child"))).rejects.toThrow(/Unsafe.*directory/);
-    fs.chmodSync(directory, 0o755);
+    fs.chmodSync(f.directory, 0o755);
     await expect(acquire()).rejects.toThrow(/Unsafe.*directory/);
-    fs.chmodSync(directory, 0o700);
-    const file = path.join(directory, "admission.lock");
-    const target = path.join(directory, "target");
+    fs.chmodSync(f.directory, 0o700);
+    const target = path.join(f.directory, "target");
     fs.writeFileSync(target, "untouched", { mode: 0o600 });
-    fs.symlinkSync(target, file);
-    await expect(acquire()).rejects.toMatchObject({ code: "ELOOP" });
-    fs.unlinkSync(file);
-    fs.linkSync(target, file);
-    await expect(acquire()).rejects.toThrow(/Unsafe.*file/);
-    fs.unlinkSync(file);
-    fs.writeFileSync(file, "", { mode: 0o600 });
-    fs.chmodSync(file, 0o644);
-    await expect(acquire()).rejects.toThrow(/Unsafe.*file/);
+    for (const name of ["admission.lock", "slot-2.lock", permit(2)]) {
+      const file = path.join(f.directory, name);
+      fs.symlinkSync(target, file);
+      await expect(acquire()).rejects.toMatchObject({ code: "ELOOP" });
+      fs.unlinkSync(file); fs.linkSync(target, file);
+      await expect(acquire()).rejects.toThrow(/Unsafe.*file/);
+      fs.unlinkSync(file);
+    }
+    const malformed = path.join(f.directory, permit(2, "bounded-all"));
+    fs.writeFileSync(malformed, "", { mode: 0o600 });
+    await expect(acquire()).rejects.toThrow(/permit filename/);
+    fs.unlinkSync(malformed);
+    f.active(permit(1));
+    await expect(acquire()).rejects.toThrow(/Duplicate live/);
     expect(fs.readFileSync(target, "utf8")).toBe("untouched");
   });
 });
 
 const unix = process.platform === "darwin" || process.platform === "linux";
-
 function nativeOptions(directory: string, read: (now: number) => HostReading = healthy): AdmissionOptions {
   let now = 100_000;
   return {
-    directory, now: () => now, headroom: { now: () => now, read: () => read(now) },
+    directory, now: () => now, headroom: { now: () => now, read: () => read(now) }, availableParallelism: () => 18, random: () => 0,
     wait: async (ms, signal) => { await delay(10, undefined, { signal }); now += ms; },
   };
 }
-
 function killGroup(pid: number) {
   try { process.kill(-pid, "SIGKILL"); }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; }
 }
-
 function holdSlot(claim: Claim) {
-  const shell = spawn("/bin/sh", ["-c", "sleep 10 & wait"], {
-    detached: true, stdio: ["ignore", "ignore", "ignore", claim.fd],
-  });
+  const shell = spawn("/bin/sh", ["-c", "sleep 10 & wait"], { detached: true, stdio: ["ignore", "ignore", "ignore", claim.fd] });
   claim.releaseAdmission();
   return shell;
 }
-
 async function stopShell(shell?: ChildProcess) {
   if (shell?.pid && shell.exitCode === null && shell.signalCode === null) {
     const exit = once(shell, "exit");
@@ -272,7 +438,6 @@ async function stopShell(shell?: ChildProcess) {
     await exit;
   }
 }
-
 function nextReason(test: (reason: string) => boolean) {
   let notify!: (reason: string) => void;
   const reached = new Promise<string>((resolve) => { notify = resolve; });
@@ -280,57 +445,51 @@ function nextReason(test: (reason: string) => boolean) {
 }
 
 describe.skipIf(!unix || process.env.PI_TEST_FULL !== "1")("native admission locks", () => {
-  it("does not truncate locks or leak a slot when a granted payload cannot spawn", async () => {
+  it("does not truncate legacy files or leak a permit when a granted payload cannot spawn", async () => {
     const directory = fixtureDir();
     const state = path.join(directory, "slot-1.lock");
     fs.writeFileSync(state, "ignored stale metadata", { mode: 0o600 });
     const admission = new Admission(nativeOptions(directory, missing));
-    const claim = await admission.acquire(AbortSignal.timeout(2_000), quiet);
+    const claim = await admission.acquire(AbortSignal.timeout(2_000), quiet, bulk, id(1));
     try {
-      expect(fs.fstatSync(claim.fd).ino).toBe(fs.statSync(state).ino);
+      expect(fs.fstatSync(claim.fd).ino).toBe(fs.statSync(path.join(directory, permit(1))).ino);
       const child = spawn(path.join(directory, "absent"), [], { stdio: ["ignore", "ignore", "ignore", claim.fd] });
       expect((await once(child, "error"))[0]).toMatchObject({ code: "ENOENT" });
     } finally { release(claim); }
-    release(await admission.acquire(AbortSignal.timeout(2_000), quiet));
+    release(await admission.acquire(AbortSignal.timeout(2_000), quiet, bulk, id(1)));
     expect(fs.readFileSync(state, "utf8")).toBe("ignored stale metadata");
   });
 
-  it.runIf(process.env.PI_TEST_FULL === "1")("lets two healthy shells overlap, but neither a third nor a cancelled sentinel starts", async () => {
+  it("lets two capped shells overlap, but neither a third nor a cancelled sentinel starts", async () => {
     const admission = new Admission(nativeOptions(fixtureDir()));
-    const signal = AbortSignal.timeout(3_000);
-    const controller = new AbortController();
-    const queuedSignal = AbortSignal.any([signal, controller.signal]);
-    const first = await admission.acquire(signal, quiet);
+    const signal = AbortSignal.timeout(3_000), controller = new AbortController();
+    const capped: Demand = { load: "bulk", workers: 8 };
+    const first = await admission.acquire(signal, quiet, capped);
     let second: Claim | undefined;
     let one: ChildProcess | undefined, two: ChildProcess | undefined;
     try {
       one = holdSlot(first);
       await once(one, "spawn");
-      second = await admission.acquire(signal, quiet);
+      second = await admission.acquire(signal, quiet, capped);
       two = holdSlot(second);
       await once(two, "spawn");
-      expect(one.exitCode).toBeNull();
-      expect(two.exitCode).toBeNull();
-      const held = nextReason((reason) => reason.includes("both"));
+      expect(one.exitCode).toBeNull(); expect(two.exitCode).toBeNull();
+      const held = nextReason((reason) => reason.includes("Bulk budget in use"));
       let sentinel = false;
-      const pending = admission.acquire(queuedSignal, held.reason).then((claim) => { sentinel = true; release(claim); });
+      const pending = admission.acquire(AbortSignal.any([signal, controller.signal]), held.reason, capped).then((claim) => { sentinel = true; release(claim); });
       const rejection = expect(pending).rejects.toMatchObject({ name: "AbortError" });
       await Promise.race([held.reached, pending]);
-      controller.abort();
-      await rejection;
-      await stopShell(one);
-      first.releaseSlot();
-      release(await admission.acquire(signal, quiet));
+      controller.abort(); await rejection;
+      await stopShell(one); first.releaseSlot();
+      release(await admission.acquire(signal, quiet, capped));
       expect(sentinel).toBe(false);
     } finally {
-      controller.abort();
-      release(first);
-      if (second) release(second);
+      controller.abort(); release(first); if (second) release(second);
       await Promise.all([stopShell(one), stopShell(two)]);
     }
   });
 
-  it.runIf(process.env.PI_TEST_FULL === "1")("keeps a slot inherited by another process group after its owner crashes", async () => {
+  it("keeps an inherited fd 3 live after owner crash, then reaps after the group's exit", async () => {
     const directory = fixtureDir();
     const url = new URL("../src/admission.ts", import.meta.url).href;
     const owner = spawn(process.execPath, ["--input-type=module", "-e", `
@@ -342,8 +501,8 @@ describe.skipIf(!unix || process.env.PI_TEST_FULL !== "1")("native admission loc
         detached: true, stdio: ["ignore", "ignore", "ignore", claim.fd],
       });
       shell.once("spawn", () => console.log(shell.pid));
-      // Crash without closing either parent descriptor.
-    `, directory], { cwd: fixtureDir(), stdio: ["ignore", "pipe", "inherit"] });
+      setInterval(() => {}, 1000);
+    `, directory], { cwd: directory, stdio: ["ignore", "pipe", "inherit"] });
     const exit = once(owner, "exit");
     const lines = createInterface(owner.stdout);
     let group: number | undefined;
@@ -353,17 +512,16 @@ describe.skipIf(!unix || process.env.PI_TEST_FULL !== "1")("native admission loc
       group = Number(first.value);
       owner.kill("SIGKILL");
       expect(await exit).toEqual([null, "SIGKILL"]);
-      const signal = AbortSignal.timeout(3_000);
-      const held = nextReason((reason) => reason === "waiting for host readings");
-      const pending = new Admission(nativeOptions(directory, missing)).acquire(signal, held.reason);
+      const held = nextReason((reason) => reason === "bulk: Bulk budget in use");
+      const pending = new Admission(nativeOptions(directory, missing)).acquire(AbortSignal.timeout(3_000), held.reason, bulk, id(7));
       const firstDecision = await Promise.race([held.reached, pending]);
       if (typeof firstDecision !== "string") {
         release(firstDecision);
-        throw new Error("slot became free while the crashed owner's shell still held its fd");
+        throw new Error("permit became free while the crashed owner's shell still held fd 3");
       }
-      killGroup(group);
-      group = undefined;
+      killGroup(group); group = undefined;
       release(await pending);
+      expect(fs.readdirSync(directory).filter((name) => name.startsWith("permit-"))).toEqual([permit(7)]);
     } finally {
       lines.close();
       if (group !== undefined) killGroup(group);

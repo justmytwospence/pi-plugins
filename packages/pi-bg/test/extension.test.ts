@@ -1,8 +1,15 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { fakeCtx, fakePi, until } from "./fake.ts";
+
+// No native telemetry or ambient host queue in the in-process Pi fixture.
+vi.mock("../src/registry.ts", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../src/registry.ts")>();
+  const local = new real.Registry();
+  return { ...real, registry: () => local };
+});
 
 let dir: string;
 const cleanups = new Set<() => Promise<void>>();
@@ -40,6 +47,17 @@ async function load(session?: { id: string; hasUI?: boolean }) {
 }
 
 describe("pi-bg", () => {
+  it("requires cooperative declarations on managed finite jobs", async () => {
+    const x = await load();
+    const submit = (params: object) => x.call("bg_run", { command: "true", kind: "job", ...params });
+    await expect(submit({ bounded: true })).rejects.toThrow(/bounded.*heavy/);
+    await expect(submit({ workers: 1 })).rejects.toThrow(/workers.*heavy/);
+    for (const workers of [0, 0.5, -1, 65536, NaN]) await expect(submit({ heavy: true, workers })).rejects.toThrow(/integer/);
+    await expect(submit({ heavy: true, bounded: true, kind: "service" })).rejects.toThrow(/heavy.*finite jobs/);
+    expect(x.tools.get("bg_run").promptGuidelines.join(" ")).toContain("Never remove heavy");
+    await x.shutdown();
+  });
+
   it("rejects heavy services before starting a task", async () => {
     const x = await load();
     await expect(x.call("bg_run", { command: "true", kind: "service", heavy: true })).rejects.toThrow(/finite jobs/);

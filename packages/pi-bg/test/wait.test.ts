@@ -33,7 +33,7 @@ function fakeRegistry() {
       const logPath = path.join(dir, `${id}.log`);
       fs.writeFileSync(logPath, "concurrent-failure\n");
       const task: Task = { id, name: options.name, kind: options.kind, command: options.command, cwd: options.cwd, sessionId: options.sessionId, origin: options.origin, logPath, startedAt: Date.now(), status: "running", ready: false, readyPattern: options.ready, keep: false, delivered: false, readyDelivered: false };
-      if (options.heavy) Object.assign(task, { status: "queued", requestedAt: Date.now(), startedAt: 0, queueReason: "waiting for host capacity" });
+      if (options.heavy) Object.assign(task, { status: "queued", requestedAt: Date.now(), startedAt: 0, queueReason: options.bounded ? "bounded: waiting for host capacity" : "waiting for host capacity" });
       tasks.set(id, task); emit("start", task); return task;
     },
     subscribe: (listener: (event: TaskEvent) => void) => { listeners.add(listener); return () => listeners.delete(listener); },
@@ -74,6 +74,18 @@ beforeEach(async () => {
 afterEach(async () => {
   await event("session_shutdown", "quit");
   vi.restoreAllMocks(); vi.useRealTimers(); fs.rmSync(dir, { recursive: true, force: true });
+});
+
+it("waits through a bounded lane update without a second wake", async () => {
+  const response = await call("bg_run", { command: "true", kind: "job", name: "small", heavy: true, bounded: true });
+  expect(textOf(response)).toContain("bounded: waiting for host capacity");
+  const wait = tracked(call("bg_wait", { id: "small" }));
+  task().queueReason = "bounded: Small-job lane in use [2 ahead]";
+  reg.emit("change", task());
+  await flush();
+  expect(wait.result).toBeUndefined();
+  end(); await flush();
+  expect(task().delivered).toBe(true);
 });
 
 it.each(["named", "any"])("waits for a queued job through its completion (%s)", async (which) => {

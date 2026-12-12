@@ -1,9 +1,16 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { blocks } from "../src/result-view.ts";
 import { fakeCtx, fakePi, until } from "./fake.ts";
+
+// No native telemetry or ambient host queue in the in-process Pi fixture.
+vi.mock("../src/registry.ts", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../src/registry.ts")>();
+  const local = new real.Registry();
+  return { ...real, registry: () => local };
+});
 
 const key = "pi-plugins.transcript.v1";
 const checkpoint = (record: any) => record.details?.[key]?.checkpoint;

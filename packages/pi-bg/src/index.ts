@@ -59,7 +59,7 @@ import { ownerKey } from "./host-activity.ts";
 import { elapsed, footerStatus, header, liveQueueNow, marimoNote, nameFromCommand, outcome, progressText, queueLabel, report, runtime, shortProgress, taskLine, timedOutcome, waitedText } from "./format.ts";
 import { CATALOGUE, FORMAT_NAMES, bar, eta, etaText, percent } from "./progress.ts";
 import { bounded, grep, head, tail } from "./log.ts";
-import { type Kind, type Task, type TaskEvent, isActive, parsePattern, registry } from "./registry.ts";
+import { type Kind, type Task, type TaskEvent, isActive, parsePattern, registry, validateLoad } from "./registry.ts";
 import {
   ACTIVITY_CHANGED,
   ACTIVITY_GONE,
@@ -145,6 +145,8 @@ const RunParams = Type.Object({
   ready: Type.Optional(Type.String({ description: "service: regex (case-insensitive, or /src/flags) for the log line that means it is up; you are woken once when it matches" })),
   timeout: Type.Optional(Type.Number({ description: "job: kill it after this many seconds of execution (excludes queue time)" })),
   heavy: Type.Optional(Type.Boolean({ description: "Finite job with substantial local CPU, memory or disk load: queue across Pi sessions on this host. Do not set for remote CI waits, small checks or services." })),
+  workers: Type.Optional(Type.Integer({ minimum: 1, maximum: 65535, description: "Only with heavy: true. Actual worker limit for the entire command tree, not an enforced cap. Omit for unknown parallelism." })),
+  bounded: Type.Optional(Type.Boolean({ description: "Only with heavy: true. Modest RAM and disk and no uncontrolled parallelism. Defaults to one CPU worker. Jobs wider than the host's small lane queue as bulk." })),
   keep: Type.Optional(Type.Boolean({ description: "service: leave it running when this pi session ends (a server the user works in)" })),
   progress: Type.Optional(
     Type.String({
@@ -1075,6 +1077,7 @@ export default function piBg(pi: ExtensionAPI) {
     promptGuidelines: [
       "Use bg_run for commands that may take more than a minute (kind=job) and for anything that must keep running (kind=service); plain bash for the rest.",
       "Set heavy: true for a finite job that will put substantial local load on the host, such as a full browser suite, build, fit or large import, even if it may finish in under a minute. Heavy work queues across sessions. Leave CI watches, small checks and services unmarked.",
+      "Set workers only to a real command-wide CPU limit including children; put supported worker flags in the command. For modest memory and disk with one CPU worker add bounded: true. Leave unrestricted fits, browser suites and unknown fan-out heavy without workers. Never remove heavy to skip the queue.",
       "After starting a job, keep doing other useful work. When nothing is left but the job's result, call bg_wait, or end your turn: a running job keeps the turn open until it ends and its outcome continues the turn; the user can still interrupt by typing.",
       "Never poll a background task with sleep loops or repeated bg_logs calls: bg_wait or the wake-up message tells you when it ends.",
       "Use keep=true only for a service the user works in themselves (a notebook or dev server they have open) that should outlive this pi session.",
@@ -1103,7 +1106,7 @@ export default function piBg(pi: ExtensionAPI) {
       if (params.ready) parsePattern(params.ready);
       if (params.keep && kind !== "service") throw new Error("`keep` is for services.");
       if (params.timeout && kind !== "job") throw new Error("`timeout` is for jobs; a service runs until it is stopped.");
-      if (params.heavy && kind !== "job") throw new Error("`heavy` is for finite jobs.");
+      validateLoad(kind, params.heavy, params.bounded, params.workers);
       if (_signal?.aborted) throw new Error("Background task cancelled before submission.");
       // A marimo server without pi-marimo's help still gets a name and a ready line.
       const server = kind === "service" ? marimoServer(params.command) : undefined;
@@ -1121,7 +1124,7 @@ export default function piBg(pi: ExtensionAPI) {
         timeoutSec: params.timeout,
         keep: params.keep,
         progress: params.progress,
-        heavy: params.heavy,
+        heavy: params.heavy, bounded: params.bounded, workers: params.workers,
       });
       if (task.status === "queued") {
         refresh();
@@ -1409,7 +1412,8 @@ export default function piBg(pi: ExtensionAPI) {
     const t = reg.start({
       command, name: source?.name ?? nameFromCommand(command), displayName: source?.displayName,
       kind: "job", cwd: source?.cwd ?? c.cwd, sessionId, origin: "user",
-      heavy: source?.requestedAt !== undefined, timeoutSec: source?.timeoutSec, progress: source?.progressSpec,
+      heavy: source?.requestedAt !== undefined, bounded: source?.demand?.load === "bounded", workers: source?.demand?.workers,
+      timeoutSec: source?.timeoutSec, progress: source?.progressSpec,
     });
     t.delivered = true;
     refresh();

@@ -3,6 +3,9 @@ import os from "node:os";
 import path from "node:path";
 import { nativeLock, readPrivateJson, tryLock, type Lock, type OpenFile } from "./admission-files.ts";
 import { busyPercent, memoryBand, readHost, type CpuTimes, type HostReading } from "./headroom.ts";
+import { readQueue } from "./queue-state.ts";
+import { REASONS } from "./scheduling.ts";
+import type { HostDecision } from "./host-view.ts";
 import { readProcesses, sampleGroups, type ProcessSample } from "./host-sample.ts";
 import { buildHostView, publishHostView, readHostView, validateHostView, type HostJob, type HostOwner, type HostView } from "./host-view.ts";
 
@@ -34,6 +37,19 @@ function owner(value: unknown, now: number): (HostOwner & { partial?: boolean })
   return { jobs: v.jobs as HostJob[], partial: v.partial === true };
 }
 
+/** Observations are deliberately one-way. A missing batch cannot delay admission. */
+function latestDecision(dir: string, uid: number, now: number): HostDecision | undefined {
+  try {
+    const { tickets, decision } = readQueue(dir, uid);
+    if (!decision || decision.sampledAt > now || now - decision.sampledAt > 5_000) return;
+    const ranks: NonNullable<HostDecision["ranks"]> = Object.fromEntries(tickets.map(({ id }, order) => {
+      const rank = decision.ranks[id];
+      return [id, { order, load: rank.load, ahead: rank.ahead, reason: rank.reason && REASONS[rank.reason] }];
+    }));
+    return { budget: decision.capacity.bulk, laneWidth: decision.capacity.lane, ranks };
+  } catch { return; }
+}
+
 export class HostMonitor {
   private readonly o: MonitorOptions;
   private file?: OpenFile;
@@ -51,7 +67,8 @@ export class HostMonitor {
       try { await this.tick(signal); } catch { this.o.onView?.(undefined); }
       if (!signal.aborted) { this.timer = setTimeout(loop, 5_000 + (!this.file ? Math.random() * 500 : 0)); this.timer.unref?.(); }
     };
-    void loop();
+    this.timer = setTimeout(loop, Math.random() * 500);
+    this.timer.unref?.();
   }
   async tick(signal: AbortSignal, onlyEmpty = false): Promise<void> {
     const now = (this.o.now ?? Date.now)();
@@ -110,7 +127,8 @@ export class HostMonitor {
     }
     this.previous = { at, cpu: host.cpu, processes }; this.priorGroups = usage.groups; this.priorPi = usage.piCores;
     const band = memoryBand(host.memory);
-    const view = buildHostView(owners, undefined, { memory: band === "healthy" ? "normal" : band === "middle" ? "warning" : band, partial: usage.partial || owners.some(owner => owner.partial), ...(cpus.length ? { cpuCount: cpus.length } : {}), ...(pct !== undefined ? { busyPercent: pct } : {}), ...(pi !== undefined ? { piCores: Math.round(pi * 10) / 10 } : {}), ...(other !== undefined ? { otherCores: Math.round(other * 10) / 10 } : {}), groups: smoothed }, now);
+    const decision = path.basename(this.o.dir) === "activity-v1" ? latestDecision(path.dirname(this.o.dir), this.o.uid, now) : undefined;
+    const view = buildHostView(owners, decision, { memory: band === "healthy" ? "normal" : band === "middle" ? "warning" : band, partial: usage.partial || owners.some(owner => owner.partial), ...(cpus.length ? { cpuCount: cpus.length } : {}), ...(pct !== undefined ? { busyPercent: pct } : {}), ...(pi !== undefined ? { piCores: Math.round(pi * 10) / 10 } : {}), ...(other !== undefined ? { otherCores: Math.round(other * 10) / 10 } : {}), groups: smoothed }, now);
     (this.o.publish ?? publishHostView)(view); this.o.onView?.(view);
   }
   stop(): void {

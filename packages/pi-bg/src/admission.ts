@@ -1,12 +1,16 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
-import { nativeLock, openPrivate, prepareDirectory, tryLock, type Lock, type OpenFile } from "./admission-files.ts";
-import { Headroom, SAMPLE_MS, type HeadroomOptions } from "./headroom.ts";
-import { hasLivePermit } from "./permits.ts";
+import { nativeLock, openPrivate, prepareDirectory, tryLock, validId, type Lock, type OpenFile } from "./admission-files.ts";
+import { Headroom, hostCapacity, SAMPLE_MS, type HeadroomOptions } from "./headroom.ts";
+import { createPermit, parsePermit, PermitScanner } from "./permits.ts";
+import { live, MAX_TICKETS, pruneQueue, readQueue, RENEW_MS, validDemand, writeQueue, type QueueState } from "./queue-state.ts";
+import { canFit, choose, formatReason, type Decision, type Demand, type Load, type Ticket } from "./scheduling.ts";
 
 export interface Claim {
   /** Duplicate into the job's descriptor 3; do not close or unlock it directly. */
   fd: number;
+  effectiveLoad?: Load;
   releaseAdmission(): void;
   releaseSlot(): void;
 }
@@ -19,6 +23,7 @@ export interface AdmissionOptions {
   /** Source of contention jitter, in [0, 1). */
   random?: () => number;
   now?: () => number;
+  availableParallelism?: () => number;
   headroom?: HeadroomOptions;
 }
 
@@ -28,99 +33,214 @@ function writeTimestamp(fd: number, now: number): void {
   if (fs.writeSync(fd, text, 0, "utf8") !== text.length) throw new Error("Incomplete heavy-job admission timestamp");
 }
 
-function admissionAge(fd: number, now: number): number {
-  const bytes = Buffer.alloc(32);
-  const size = fs.readSync(fd, bytes, 0, bytes.length, 0);
-  const text = bytes.toString("utf8", 0, size);
-  const last = Number(text);
-  if (Number.isSafeInteger(last) && last >= 0 && last <= now && text === `${last}\n`) return now - last;
-  writeTimestamp(fd, now);
-  return 0;
+function lastLaunch(dir: string, uid: number, now: number, bulkIncumbent: boolean): number | undefined {
+  let file: OpenFile;
+  try { file = openPrivate(dir, "last-admission", uid, bulkIncumbent); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return; throw error; }
+  try {
+    const bytes = Buffer.alloc(32);
+    const size = fs.readSync(file.fd, bytes, 0, bytes.length, 0);
+    const text = bytes.toString("utf8", 0, size);
+    const last = Number(text);
+    if (Number.isSafeInteger(last) && last >= 0 && last <= now && text === `${last}\n`) return last;
+    // A legacy incumbent or clock reset without a usable timestamp starts a fresh cooldown.
+    if (bulkIncumbent) { writeTimestamp(file.fd, now); return now; }
+  } finally { file.close(); }
 }
 
-const CONTENTION_MS = 500;
-const CONTENTION_JITTER_MS = 100;
-type Attempt = Claim | { reason: string; waitMs: number };
+const POLL_MS = 1_000;
+const CONTENTION_MS = 250;
+const JITTER_MS = 100;
+const sameLease = (a: Ticket, b: Ticket) => a.id === b.id && a.joined === b.joined && a.renewed === b.renewed
+  && a.demand.load === b.demand.load && a.demand.workers === b.demand.workers;
+const fresh = (decision: Pick<Decision, "sampledAt">, now: number) => now >= decision.sampledAt && now - decision.sampledAt < SAMPLE_MS;
+const sameActive = (a: string[], b: string[]) => a.length === b.length && a.every((name, i) => name === b[i]);
 
 /** Coordinates opt-in finite jobs, with kernel lock lifetimes owned by open descriptors. */
 export class Admission {
   readonly #options: AdmissionOptions;
+  readonly #permits = new PermitScanner();
 
-  constructor(options: AdmissionOptions = {}) {
-    this.#options = options;
+  constructor(options: AdmissionOptions = {}) { this.#options = options; }
+
+  #now(): number {
+    const now = this.#options.now?.() ?? Date.now();
+    if (!Number.isSafeInteger(now) || now < 0) throw new Error("Invalid heavy-job admission clock");
+    return now;
   }
 
-  async acquire(signal: AbortSignal, onReason: (reason: string) => void): Promise<Claim> {
+  async acquire(signal: AbortSignal, onReason: (reason: string) => void, demand: Demand = { load: "bulk" }, id: string = randomUUID()): Promise<Claim> {
     signal.throwIfAborted();
+    if (!validId(id) || !validDemand(demand)) throw new Error("Invalid heavy-job queue request");
+    demand = { ...demand };
     const uid = process.getuid?.();
     if (uid === undefined) throw new Error("Heavy-job admission requires Unix file ownership and locks");
-    const { directory, lock = nativeLock(), wait = (ms, signal) => delay(ms, undefined, { signal }), headroom } = this.#options;
+    const { directory, lock = nativeLock(), wait = (ms, signal) => delay(ms, undefined, { signal }), headroom, random = Math.random,
+      availableParallelism } = this.#options;
     const dir = prepareDirectory(directory, uid);
     const policy = new Headroom(headroom);
-    let reason: string | undefined;
-    for (;;) {
-      const attempt = await this.#attempt(dir, uid, lock, policy, signal);
-      if ("fd" in attempt) {
-        if (signal.aborted) {
-          try { attempt.releaseSlot(); } finally { attempt.releaseAdmission(); }
-          signal.throwIfAborted();
+    let mine: Ticket | undefined;
+    let lastEvaluation: number | undefined;
+    let shown: string | undefined;
+    const reset = () => { lastEvaluation = undefined; policy.reset(); };
+    const myTicket = (state: QueueState) => state.tickets.find((ticket) => ticket.id === id);
+    const owns = (ticket: Ticket | undefined): ticket is Ticket => !!ticket && !!mine && sameLease(ticket, mine);
+    const due = (now: number) => lastEvaluation === undefined || now < lastEvaluation || now - lastEvaluation >= SAMPLE_MS;
+    const discard = (state: QueueState) => writeQueue(dir, uid, { version: 2, tickets: state.tickets });
+
+    const attempt = async (admission: OpenFile): Promise<Claim | undefined> => {
+      let permit: OpenFile | undefined;
+      let handedOff = false;
+      try {
+        const initial = this.#now();
+        const raw = readQueue(dir, uid);
+        let state = pruneQueue(raw, initial);
+        let ticket = myTicket(state);
+        if (!owns(ticket)) {
+          if (ticket) throw new Error("Duplicate heavy-job queue ticket");
+          if (state.tickets.length === MAX_TICKETS) throw new Error("Heavy-job queue is full");
+          ticket = { id, demand, joined: initial, renewed: initial };
+          state = { version: 2, tickets: [...state.tickets, ticket] };
+          writeQueue(dir, uid, state); // Durably register even if this evaluation can grant immediately.
+          mine = ticket;
+          reset();
+        } else if (initial - ticket.renewed >= RENEW_MS) {
+          const renewed = { ...ticket, renewed: initial };
+          state = { ...state, tickets: state.tickets.map((entry) => entry === ticket ? renewed : entry) };
+          writeQueue(dir, uid, state);
+          mine = ticket = renewed;
+        } else if (state !== raw) writeQueue(dir, uid, state);
+
+        const leading = state.tickets[0] === ticket;
+        if (leading && !due(initial)) return;
+        if (!leading) reset();
+        const nomination = leading ? undefined : state.decision;
+        if (!leading) {
+          if (nomination?.winner !== id) return;
+          if (!fresh(nomination, initial)) { discard(state); return; }
         }
-        return attempt;
-      }
-      signal.throwIfAborted();
-      // A short mutex collision does not change the reason the job is unable to run.
-      if (attempt.reason !== reason && (reason === undefined || attempt.reason !== "waiting for host admission")) {
-        onReason(reason = attempt.reason);
-      }
-      signal.throwIfAborted();
-      await wait(attempt.waitMs, signal);
-    }
-  }
 
-  async #attempt(dir: string, uid: number, lock: NonNullable<AdmissionOptions["lock"]>, policy: Headroom, signal: AbortSignal): Promise<Attempt> {
-    const admission = await tryLock(dir, "admission.lock", uid, lock, signal);
-    if (!admission) {
-      // The short lock usually clears quickly. Spread retries across sessions.
-      const random = this.#options.random ?? Math.random;
-      const jitter = Math.floor(random() * (2 * CONTENTION_JITTER_MS + 1)) - CONTENTION_JITTER_MS;
-      return { reason: "waiting for host admission", waitMs: CONTENTION_MS + jitter };
-    }
-    let slot: OpenFile | undefined;
-    let timestamp: OpenFile | undefined;
-    let handedOff = false;
-    try {
-      if (await hasLivePermit(dir, uid, lock, signal)) return { reason: "waiting for host capacity", waitMs: SAMPLE_MS };
-      let occupied = 0;
-      for (const name of ["slot-1.lock", "slot-2.lock"]) {
-        const probe = await tryLock(dir, name, uid, lock, signal);
-        if (!probe) occupied++;
-        else if (slot) probe.close();
-        else slot = probe;
-      }
-      // Full slots are likely to stay full, so check at the slower sampling cadence
-      // without actually sampling; never keep admission locked while waiting.
-      if (!slot) return { reason: "both heavy-job slots are occupied", waitMs: SAMPLE_MS };
+        const active = await this.#permits.active(dir, uid, lock, signal, initial);
+        if (active.some(({ name }) => parsePermit(name)?.id === id)) throw new Error("Duplicate live heavy-job permit");
+        const sampledAt = this.#now();
+        if (sampledAt < initial || !live(ticket, sampledAt)) return;
+        const lastBulkLaunch = lastLaunch(dir, uid, sampledAt, active.some((job) => job.load === "bulk"));
+        const names = active.map(({ name }) => name).sort();
+        let decision: Decision;
+        let verifiedCapacity: number;
+        if (nomination) {
+          if (!fresh(nomination, sampledAt) || !sameActive(nomination.active, names) || nomination.lastBulkLaunch !== lastBulkLaunch) {
+            discard(state);
+            return;
+          }
+          // Always reread memory. The ordinary empty-host bulk fallback still allows unknown
+          // or warning memory, but never critical memory or an expansion on incomplete evidence.
+          const memory = await policy.readMemory(signal);
+          const cap = hostCapacity(availableParallelism);
+          const capacity = cap.cpu <= nomination.capacity.cpu ? cap : nomination.capacity;
+          verifiedCapacity = cap.cpu;
+          decision = choose(state.tickets, active, { sampledAt: nomination.sampledAt, cpuState: nomination.cpuState,
+            intervals: nomination.intervals, memory, capacity, ...(lastBulkLaunch !== undefined ? { lastBulkLaunch } : {}) }, this.#now());
+          if (decision.winner !== id) { discard(state); return; }
+        } else {
+          if (lastEvaluation !== undefined && sampledAt < lastEvaluation) policy.reset();
+          lastEvaluation = sampledAt;
+          const capacity = hostCapacity(availableParallelism);
+          verifiedCapacity = capacity.cpu;
+          const pressure = canFit(state.tickets, active, capacity) ? await policy.sample(signal) : policy.reset();
+          if (!pressure) return; // Monotonic sampling cadence did not elapse (e.g. wall clock jumped).
+          const now = this.#now();
+          if (!fresh({ sampledAt }, now) || !live(ticket, now)) { policy.reset(); discard(state); return; }
+          decision = choose(state.tickets, active, { ...pressure, sampledAt, capacity,
+            ...(lastBulkLaunch !== undefined ? { lastBulkLaunch } : {}) }, now);
+          if (decision.winner !== id) { writeQueue(dir, uid, { ...state, decision }); return; }
+        }
 
-      await policy.sample(signal);
-      signal.throwIfAborted();
-      const now = (this.#options.now ?? Date.now)();
-      if (!Number.isSafeInteger(now) || now < 0) throw new Error("Invalid heavy-job admission clock");
-      if (occupied === 1) timestamp = openPrivate(dir, "last-admission", uid);
-      const age = timestamp ? admissionAge(timestamp.fd, now) : 0;
-      const reason = policy.blockedReason(occupied, age);
-      if (reason) return { reason: /^CPU \d+%$/u.test(reason) ? "CPU busy" : reason, waitMs: SAMPLE_MS };
-      timestamp ??= openPrivate(dir, "last-admission", uid);
-      writeTimestamp(timestamp.fd, now);
-      timestamp.close();
-      handedOff = true;
-      return { fd: slot.fd, releaseAdmission: admission.close, releaseSlot: slot.close };
-    } finally {
-      try { timestamp?.close(); }
-      finally {
+        signal.throwIfAborted();
+        const effectiveLoad = decision.ranks[id].load;
+        permit = await createPermit(dir, uid, lock, signal, id, { ...demand, load: effectiveLoad });
+        const now = this.#now();
+        if (!fresh(decision, now) || !live(ticket, now) || hostCapacity(availableParallelism).cpu < verifiedCapacity
+          || choose(state.tickets, active, decision, now).winner !== id) {
+          discard(state);
+          return;
+        }
+        signal.throwIfAborted();
+        if (effectiveLoad === "bulk") {
+          const stamp = openPrivate(dir, "last-admission", uid);
+          try { writeTimestamp(stamp.fd, now); } finally { stamp.close(); }
+        }
+        writeQueue(dir, uid, { version: 2, tickets: state.tickets.filter((entry) => entry !== ticket) });
+        mine = undefined;
+        handedOff = true;
+        return { fd: permit.fd, effectiveLoad, releaseSlot: permit.close, releaseAdmission: admission.close };
+      } finally {
         if (!handedOff) {
-          try { slot?.close(); } finally { admission.close(); }
+          try { permit?.close(); } finally { admission.close(); }
         }
       }
+    };
+
+    try {
+      for (;;) {
+        signal.throwIfAborted();
+        const now = this.#now();
+        const state = readQueue(dir, uid);
+        const entry = myTicket(state);
+        const lead = state.tickets[0]?.id === id;
+        if (!lead) reset();
+        const needsLock = !owns(entry) || state.tickets.some((ticket) => !live(ticket, now))
+          || now - entry.renewed >= RENEW_MS || (lead && due(now))
+          || (state.decision?.winner === id && fresh(state.decision, now));
+        let view = state;
+        let contention = false;
+        if (needsLock) {
+          const admission = await tryLock(dir, "admission.lock", uid, lock, signal);
+          contention = admission === undefined;
+          const claim = admission && await attempt(admission);
+          if (claim) {
+            if (signal.aborted) {
+              try { claim.releaseSlot(); } finally { claim.releaseAdmission(); }
+              signal.throwIfAborted();
+            }
+            return claim;
+          }
+          view = readQueue(dir, uid);
+        }
+        signal.throwIfAborted();
+        // Lease invalidation alone should not flicker the last local reason. Stale snapshots
+        // can explain a wait but cannot be redeemed.
+        if (view.decision?.ranks[id] || shown === undefined) {
+          const reason = formatReason({ id, demand }, view.decision);
+          if (reason !== shown) onReason(shown = reason);
+        }
+        signal.throwIfAborted();
+        const jitter = Math.floor(random() * (JITTER_MS + 1));
+        const poll = POLL_MS + jitter;
+        const untilEvaluation = view.tickets[0]?.id === id && lastEvaluation !== undefined
+          ? Math.max(1, lastEvaluation + SAMPLE_MS - this.#now()) : poll;
+        await wait(contention ? CONTENTION_MS + jitter : Math.min(poll, untilEvaluation), signal);
+      }
+    } catch (error) {
+      if (mine) {
+        // Never use the cancelled signal for unregistering, nor replace the original error.
+        const cleanup = AbortSignal.timeout(1_000);
+        try {
+          for (;;) {
+            const admission = await tryLock(dir, "admission.lock", uid, lock, cleanup);
+            if (!admission) { await delay(50, undefined, { signal: cleanup }); continue; }
+            try {
+              const raw = readQueue(dir, uid);
+              const state = pruneQueue(raw, this.#now());
+              const ticket = myTicket(state);
+              if (owns(ticket)) discard({ version: 2, tickets: state.tickets.filter((entry) => entry !== ticket) });
+              else if (state !== raw) writeQueue(dir, uid, state);
+            } finally { admission.close(); }
+            break;
+          }
+        } catch { /* fail closed; abandoned tickets expire */ }
+      }
+      throw error;
     }
   }
 }

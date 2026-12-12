@@ -21,7 +21,11 @@ export interface HostJob {
   id: string; ownerKey: string; project: string; label: string; submittedAt: number; startedAt?: number; pgid?: number;
   load: Load; workers?: number; fraction?: number; progressAt?: number; etaAt?: number; reason?: string; state?: HostActivityRow["state"];
 }
-export interface HostDecision { budget?: number; laneWidth?: number; ranks?: Readonly<Record<string, { ahead?: number; earlier?: number; reason?: string }>> }
+export interface HostDecision {
+  budget?: number;
+  laneWidth?: number;
+  ranks?: Readonly<Record<string, { order: number; load: Load; ahead: number; reason?: string }>>;
+}
 export interface HostUsage {
   cpuCount?: number; busyPercent?: number; memory: HostView["memory"]; piCores?: number; otherCores?: number; partial: boolean;
   groups?: ReadonlyMap<number, number | undefined>;
@@ -51,9 +55,9 @@ export function validateHostView(value: unknown): value is HostView {
 export function buildHostView(owners: readonly HostOwner[], decision: HostDecision | undefined, usage: HostUsage, now: number): HostView {
   const jobs: HostActivityRow[] = [];
   for (const owner of owners) for (const job of owner.jobs) {
-    const rank = decision?.ranks?.[job.id];
+    const rank = job.state === "queued" ? decision?.ranks?.[job.id] : undefined;
     const state = job.state ?? (job.startedAt === undefined ? "queued" : "running");
-    const row: HostActivityRow = { id: job.id, ownerKey: job.ownerKey, project: job.project, label: job.label, state, load: job.load, submittedAt: job.submittedAt };
+    const row: HostActivityRow = { id: job.id, ownerKey: job.ownerKey, project: job.project, label: job.label, state, load: rank?.load ?? job.load, submittedAt: job.submittedAt };
     if (job.startedAt !== undefined) row.startedAt = job.startedAt;
     if (job.workers !== undefined) row.workers = job.workers;
     const cores = job.pgid === undefined ? undefined : usage.groups?.get(job.pgid);
@@ -64,10 +68,12 @@ export function buildHostView(owners: readonly HostOwner[], decision: HostDecisi
     const reason = rank?.reason ?? job.reason;
     if (reason) row.reason = /^CPU \d+%$/.test(reason) ? "CPU busy" : reason;
     if (rank?.ahead !== undefined) row.ahead = rank.ahead;
-    if (rank?.earlier !== undefined) row.earlier = rank.earlier;
     jobs.push(row);
   }
-  jobs.sort((a, b) => Number(a.state === "queued") - Number(b.state === "queued") || (a.state === "queued" ? a.submittedAt - b.submittedAt : (a.startedAt ?? a.submittedAt) - (b.startedAt ?? b.submittedAt)) || a.id.localeCompare(b.id));
+  const order = (row: HostActivityRow) => decision?.ranks?.[row.id]?.order ?? Number.MAX_SAFE_INTEGER;
+  jobs.sort((a, b) => Number(a.state === "queued") - Number(b.state === "queued") ||
+    (a.state === "queued" ? order(a) - order(b) || a.submittedAt - b.submittedAt
+      : (a.startedAt ?? a.submittedAt) - (b.startedAt ?? b.submittedAt)) || a.id.localeCompare(b.id));
   let earlier = 0;
   let previousAt = -1;
   let peersAtTime = 0;

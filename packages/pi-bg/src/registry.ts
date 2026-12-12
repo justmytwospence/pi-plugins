@@ -18,6 +18,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { Admission, type Claim } from "./admission.ts";
+import type { Demand } from "./scheduling.ts";
 import { HostActivity } from "./host-activity.ts";
 import { LogFollower, logSize, parsePattern } from "./log.ts";
 import { type Progress, ProgressTracker, percent, progressSpec } from "./progress.ts";
@@ -27,6 +28,18 @@ export { parsePattern };
 export type Kind = "job" | "service";
 export type Status = "queued" | "running" | "done" | "failed" | "killed" | "timeout";
 export type Origin = "agent" | "user";
+
+/** Validate tool and direct registry requests before allocating a log or ticket. */
+export function validateLoad(kind: Kind, heavy?: boolean, bounded?: boolean, workers?: number): Demand | undefined {
+  if (heavy && kind !== "job") throw new Error("`heavy` is for finite jobs.");
+  if (bounded && !heavy) throw new Error("`bounded` requires a finite job with `heavy: true`.");
+  if (workers !== undefined) {
+    if (!heavy) throw new Error("`workers` requires a finite job with `heavy: true`.");
+    if (!Number.isSafeInteger(workers) || workers < 1 || workers > 65535) throw new Error("workers must be an integer from 1 to 65535");
+  }
+  if (!heavy) return;
+  return bounded ? { load: "bounded", workers: workers ?? 1 } : { load: "bulk", ...(workers !== undefined ? { workers } : {}) };
+}
 
 export interface Task {
   id: string;
@@ -43,6 +56,8 @@ export interface Task {
   pid?: number;
   /** Private host activity identity and explicitly supplied label, never serialized. */
   activityId?: string;
+  demand?: Demand;
+  effectiveLoad?: Demand["load"];
   displayName?: string;
   /** Heavy work's enqueue time. */
   requestedAt?: number;
@@ -99,6 +114,8 @@ export interface StartOptions {
   keep?: boolean;
   progress?: string;
   heavy?: boolean;
+  bounded?: boolean;
+  workers?: number;
 }
 
 /** The file a task may write its progress to (`PI_BG_PROGRESS`), beside its log. */
@@ -368,7 +385,7 @@ export class Registry {
   }
 
   start(o: StartOptions): Task {
-    if (o.heavy && o.kind !== "job") throw new Error("`heavy` is for finite jobs.");
+    const demand = validateLoad(o.kind, o.heavy, o.bounded, o.workers);
     const id = this.newId();
     const dir = path.join(bgDir(), o.sessionId || "no-session");
     fs.mkdirSync(dir, { recursive: true });
@@ -386,7 +403,7 @@ export class Registry {
       sessionId: o.sessionId,
       startedAt: o.heavy ? 0 : Date.now(),
       status: o.heavy ? "queued" : "running",
-      ...(o.heavy ? { requestedAt: Date.now(), queueReason: "waiting for host capacity" } : {}),
+      ...(demand ? { demand, requestedAt: Date.now(), queueReason: o.bounded ? "bounded: waiting for host capacity" : "waiting for host capacity" } : {}),
       ready: false,
       readyPattern: o.ready,
       timeoutSec: o.kind === "job" ? o.timeoutSec : undefined,
@@ -397,8 +414,9 @@ export class Registry {
       ...(o.progress?.trim() ? { progressSpec: o.progress.trim() } : {}),
     };
     if (o.heavy) fs.closeSync(fs.openSync(logPath, "a", 0o600));
-    if (o.kind === "job" && this.hostActivity()) {
+    if (o.kind === "job") {
       task.activityId = randomUUID();
+      this.hostActivity();
       task.displayName = o.displayName;
       this.observe((activity) => activity.track(task, o.displayName));
     }
@@ -428,9 +446,10 @@ export class Registry {
         if (task.status !== "queued" || task.queueReason === reason) return;
         task.queueReason = reason;
         this.latest().emit("change", task);
-      });
+      }, task.demand, task.activityId);
       if (controller.signal.aborted || task.status !== "queued") return;
       const reg = this.latest();
+      task.effectiveLoad = claim.effectiveLoad;
       reg.launch(task, spec, undefined, claim);
       launched = true;
       claim.releaseAdmission();

@@ -5,6 +5,27 @@ import os from "node:os";
 export const SAMPLE_MS = 2_000;
 export const COOLDOWN_MS = 10_000;
 
+export interface Capacity { cpu: number; bulk: number; lane: number }
+
+export function capacity(parallelism: number): Capacity {
+  const cpu = Number.isSafeInteger(parallelism) && parallelism > 0 ? parallelism : 1;
+  const lane = Math.max(1, Math.floor(Math.sqrt(cpu) / 2));
+  return { cpu, lane, bulk: Math.max(1, cpu - lane) };
+}
+
+export function hostCapacity(parallelism = () => os.availableParallelism()): Capacity {
+  try { return capacity(parallelism()); }
+  catch { return capacity(1); }
+}
+
+export type MemoryBand = "critical" | "middle" | "healthy" | "unknown";
+export interface CpuInterval { busy: number; healthy: boolean }
+export interface Pressure {
+  cpuState: "cold" | "valid" | "unavailable" | "skipped";
+  memory: MemoryBand;
+  intervals: CpuInterval[];
+}
+
 export interface CpuTimes { idle: number; total: number }
 export type MemoryReading =
   | { source: "darwin"; level: number }
@@ -60,7 +81,7 @@ export function parseLinuxMemory(psi = "", meminfo = ""): MemoryReading {
   };
 }
 
-export function memoryBand(memory: MemoryReading | undefined): "critical" | "middle" | "healthy" | "unknown" {
+export function memoryBand(memory: MemoryReading | undefined): MemoryBand {
   if (!memory) return "unknown";
   if (memory.source === "darwin") {
     switch (memory.level) {
@@ -76,9 +97,7 @@ export function memoryBand(memory: MemoryReading | undefined): "critical" | "mid
   return some < 5 && full < 1 && available >= 20 ? "healthy" : "middle";
 }
 
-export async function readHost(signal: AbortSignal, cpus?: Pick<os.CpuInfo, "times">[]): Promise<HostReading> {
-  let cpu: CpuTimes | undefined;
-  try { cpu = cpuTimes(cpus ?? os.cpus()); } catch { /* unavailable */ }
+async function readHostMemory(signal: AbortSignal): Promise<MemoryReading | undefined> {
   let memory: MemoryReading | undefined;
   if (process.platform === "darwin") {
     memory = await new Promise((resolve) => {
@@ -92,26 +111,42 @@ export async function readHost(signal: AbortSignal, cpus?: Pick<os.CpuInfo, "tim
     memory = parseLinuxMemory(psi, meminfo);
   }
   signal.throwIfAborted();
-  return { cpu, memory };
+  return memory;
 }
 
-/** One waiter's rolling evidence. It reads on demand only, never from an idle timer. */
+export async function readHost(signal: AbortSignal, cpus?: Pick<os.CpuInfo, "times">[]): Promise<HostReading> {
+  let cpu: CpuTimes | undefined;
+  try { cpu = cpuTimes(cpus ?? os.cpus()); } catch { /* unavailable */ }
+  return { cpu, memory: await readHostMemory(signal) };
+}
+
+/** Only the current queue head accumulates evidence, on demand. */
 export class Headroom {
   readonly #now: NonNullable<HeadroomOptions["now"]>;
   readonly #read: NonNullable<HeadroomOptions["read"]>;
+  readonly #readMemory: typeof readHostMemory;
   #previous?: { at: number; cpu?: CpuTimes };
-  #memory: ReturnType<typeof memoryBand> = "unknown";
-  #cpu?: number;
-  #warming = true;
-  #busy = 0;
-  #healthy = 0;
+  #pressure: Pressure = { cpuState: "skipped", memory: "unknown", intervals: [] };
 
-  constructor({ now = () => performance.now(), read = readHost }: HeadroomOptions = {}) {
+  constructor({ now = () => performance.now(), read }: HeadroomOptions = {}) {
     this.#now = now;
-    this.#read = read;
+    this.#read = read ?? readHost;
+    this.#readMemory = read ? async (signal) => (await read(signal)).memory : readHostMemory;
   }
 
-  async sample(signal: AbortSignal): Promise<void> {
+  reset(): Pressure {
+    this.#previous = undefined;
+    return this.#pressure = { cpuState: "skipped", memory: "unknown", intervals: [] };
+  }
+
+  async readMemory(signal: AbortSignal): Promise<MemoryBand> {
+    signal.throwIfAborted();
+    const memory = await this.#readMemory(signal);
+    signal.throwIfAborted();
+    return memoryBand(memory);
+  }
+
+  async sample(signal: AbortSignal): Promise<Pressure | undefined> {
     signal.throwIfAborted();
     const at = this.#now();
     const previous = this.#previous;
@@ -119,35 +154,16 @@ export class Headroom {
     const reading = await this.#read(signal);
     signal.throwIfAborted();
 
-    // Don't count a long gap (e.g. both slots were full) as a healthy or busy interval.
     const continuous = previous && at >= previous.at && at - previous.at <= 2 * SAMPLE_MS;
     const times = validCpu(reading.cpu) ? reading.cpu : undefined;
-    const cpu = continuous && previous.cpu && times ? busyPercent(previous.cpu, times) : undefined;
+    const busy = continuous && previous.cpu && times ? busyPercent(previous.cpu, times) : undefined;
+    const memory = memoryBand(reading.memory);
     this.#previous = { at, cpu: times };
-    this.#cpu = cpu;
-    this.#memory = memoryBand(reading.memory);
-    this.#busy = cpu !== undefined && cpu >= 90 ? Math.min(2, this.#busy + 1) : 0;
-    this.#healthy = cpu !== undefined && cpu < 70 && this.#memory === "healthy" ? Math.min(2, this.#healthy + 1) : 0;
-    // Read at least one delta when counters exist. A cold high reading warrants a
-    // second interval; missing counters must still permit the single-slot fallback.
-    if (!continuous) this.#warming = times !== undefined;
-    else if (cpu === undefined || cpu < 90 || this.#busy >= 2) this.#warming = false;
-  }
-
-  blockedReason(occupied: number, admissionAgeMs: number): string | undefined {
-    if (occupied >= 2) return "both heavy-job slots are occupied";
-    if (this.#memory === "critical") return "waiting for memory pressure to ease";
-    if (this.#busy >= 2 || (occupied === 1 && this.#cpu !== undefined && this.#cpu >= 70)) {
-      return `CPU ${Math.round(this.#cpu!)}%`;
+    if (busy === undefined) {
+      const cpuState = times && (!continuous || !previous.cpu) ? "cold" : "unavailable";
+      return this.#pressure = { cpuState, memory, intervals: [] };
     }
-    if (occupied === 0) {
-      if (this.#warming) return "sampling host CPU";
-      return;
-    }
-    if (this.#memory === "middle") return "waiting for memory pressure to ease";
-    if (this.#memory === "unknown") return "waiting for host readings";
-    if (this.#healthy < 2) return this.#warming || this.#cpu !== undefined
-      ? "waiting for healthy host samples" : "waiting for host readings";
-    if (!(admissionAgeMs >= COOLDOWN_MS)) return "waiting for admission cooldown";
+    const latest = { busy, healthy: memory === "healthy" };
+    return this.#pressure = { cpuState: "valid", memory, intervals: [...this.#pressure.intervals.slice(-1), latest] };
   }
 }

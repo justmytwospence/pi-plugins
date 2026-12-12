@@ -196,6 +196,26 @@ describe("registry", () => {
 });
 
 describe("heavy job admission", () => {
+  it.each([
+    [{}, { load: "bulk" }],
+    [{ workers: 8 }, { load: "bulk", workers: 8 }],
+    [{ bounded: true }, { load: "bounded", workers: 1 }],
+    [{ bounded: true, workers: 2 }, { load: "bounded", workers: 2 }],
+  ] as const)("carries demand and stable private identity for %o", async (options, demand) => {
+    const submissions: unknown[] = [];
+    const reg = new Registry({ acquire: async (signal, reason, declared, id) => {
+      submissions.push([declared, id]);
+      reason("CPU busy");
+      return new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
+    } });
+    const task = reg.start({ ...base, ...options, command: "exit 7", kind: "job", name: "limited", cwd: dir, heavy: true });
+    expect(task.activityId).toMatch(/^[a-f0-9-]{36}$/);
+    expect(task.command).toBe("exit 7");
+    expect(task.queueReason).toBe("CPU busy");
+    expect(submissions).toEqual([[demand, task.activityId]]);
+    await reg.kill(task.id, "agent");
+    expect(task.startedAt).toBe(0);
+  });
   it("cancels a queued acquisition and waits for its abort cleanup", async () => {
     let finishCleanup!: () => void;
     let aborted = false;

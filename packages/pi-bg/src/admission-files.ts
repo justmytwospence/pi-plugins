@@ -6,8 +6,9 @@ import path from "node:path";
 
 export type Lock = (fd: number, signal: AbortSignal) => boolean | Promise<boolean>;
 
-const uuid = "[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}";
-const allowed = new RegExp(`^(?:admission\\.lock|monitor\\.lock|slot-[12]\\.lock|last-admission|queue-v1\\.json|current\\.json|owner-${uuid}\\.json|permit-${uuid}-(?:bulk|bounded)-(?:all|[1-9][0-9]{0,4})\\.lock)$`, "i");
+export const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}";
+export const validId = (id: unknown): id is string => typeof id === "string" && new RegExp(`^${UUID}$`, "u").test(id);
+const allowed = new RegExp(`^(?:admission\\.lock|monitor\\.lock|slot-[12]\\.lock|last-admission|queue-v[12]\\.json|current\\.json|owner-${UUID}\\.json|permit-${UUID}-(?:bulk|bounded)-(?:all|[1-9][0-9]{0,4})\\.lock)$`, "i");
 function safeName(name: string): void {
   if (!allowed.test(name)) throw new Error("Invalid private file name");
 }
@@ -74,11 +75,12 @@ export function prepareDirectory(override: string | undefined, uid: number, crea
 
 export interface OpenFile { fd: number; close(): void }
 
-export function openPrivate(directory: string, name: string, uid: number, create = true): OpenFile {
+export function openPrivate(directory: string, name: string, uid: number, create: boolean | "exclusive" = true): OpenFile {
   safeName(name);
   const file = path.join(directory, name);
-  const { O_CREAT, O_RDWR, O_NOFOLLOW, O_NONBLOCK } = fs.constants;
-  const fd = fs.openSync(file, (create ? O_CREAT : 0) | O_RDWR | O_NOFOLLOW | O_NONBLOCK, 0o600);
+  const { O_CREAT, O_EXCL, O_RDWR, O_NOFOLLOW, O_NONBLOCK } = fs.constants;
+  const fd = fs.openSync(file, (create ? O_CREAT : 0) | (create === "exclusive" ? O_EXCL : 0)
+    | O_RDWR | O_NOFOLLOW | O_NONBLOCK, 0o600);
   let closed = false;
   const close = () => {
     if (closed) return;
@@ -120,7 +122,7 @@ export function nativeLock(): Lock {
   });
 }
 
-export async function tryLock(directory: string, name: string, uid: number, lock: Lock, signal: AbortSignal, create = true) {
+export async function tryLock(directory: string, name: string, uid: number, lock: Lock, signal: AbortSignal, create: boolean | "exclusive" = true) {
   signal.throwIfAborted();
   const file = openPrivate(directory, name, uid, create);
   let granted = false;

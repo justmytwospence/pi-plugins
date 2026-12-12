@@ -116,7 +116,7 @@ export class HostActivity {
   track(task: Task, explicitName?: string): void {
     try {
       if (!task.activityId || this.jobs.has(task.activityId)) return;
-      this.jobs.set(task.activityId, { id: task.activityId, ownerKey: ownerKey(task.sessionId), project: safeProject(task.cwd), label: safeLabel(explicitName, task.activityId), submittedAt: task.requestedAt ?? task.startedAt ?? this.now(), load: task.requestedAt !== undefined ? "legacy" : "unmanaged", state: task.status === "queued" ? "queued" : "running" });
+      this.jobs.set(task.activityId, { id: task.activityId, ownerKey: ownerKey(task.sessionId), project: safeProject(task.cwd), label: safeLabel(explicitName, task.activityId), submittedAt: task.requestedAt ?? task.startedAt ?? this.now(), load: task.demand?.load ?? (task.requestedAt !== undefined ? "legacy" : "unmanaged"), state: task.status === "queued" ? "queued" : "running" });
       this.update(task); this.write(); this.start();
     } catch { /* never interfere with launching */ }
   }
@@ -125,10 +125,14 @@ export class HostActivity {
     if (!job) return false;
     const before = JSON.stringify(job);
     job.state = task.status === "queued" ? "queued" : task.status === "running" ? "running" : "finishing";
+    if (task.demand) {
+      job.load = task.effectiveLoad ?? task.demand.load;
+      if (task.demand.workers !== undefined) job.workers = task.demand.workers;
+    }
     if (task.startedAt > 0) job.startedAt = task.startedAt;
     if (task.pid && task.pid > 0) job.pgid = task.pid;
     if (task.queueReason) {
-      const reason = /^CPU \d+%$/.test(task.queueReason) ? "CPU busy" : task.queueReason;
+      const reason = /^CPU \d+%$/.test(task.queueReason) ? "CPU busy" : task.queueReason.replace(/^(?:bounded|bulk): /u, "").replace(/ \[\d+ ahead\]$/u, "");
       job.reason = /^[\p{L}\p{N} ._:+-]{1,128}$/u.test(reason) ? reason.normalize("NFC") : "waiting for host capacity";
     } else delete job.reason;
     if (task.progress && Number.isFinite(task.progress.fraction) && task.progress.fraction >= 0 && task.progress.fraction <= 1) {

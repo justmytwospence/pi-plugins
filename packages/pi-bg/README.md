@@ -34,7 +34,7 @@ Add `-ne` to disable your other discovered and configured extensions for that ru
 
 | tool | parameters |
 |---|---|
-| `bg_run` | `command`, `kind` (`job` or `service`, required), `name`, `ready` (service only: a regex matched case-insensitively, or `/src/flags`), `timeout` (job only: seconds before it is killed), `heavy` (job only: queue for host capacity), `keep` (service only: outlive this Pi session), `progress` (a format name, `none`, or a regex; see Progress below), `cwd` |
+| `bg_run` | `command`, `kind` (`job` or `service`, required), `name`, `ready` (service only: a regex matched case-insensitively, or `/src/flags`), `timeout` (job only: seconds before it is killed), `heavy`, `workers`, `bounded` (job only: host capacity), `keep` (service only: outlive this Pi session), `progress` (a format name, `none`, or a regex; see Progress below), `cwd` |
 | `bg_wait` | `id` (a task, or outside work another extension reports; default: whichever running agent job ends first), `timeout` (seconds, default 1800, max 3600) |
 | `bg_logs` | `id` (omit to list every task), `lines` (default 60, max 400), `grep`, `head` |
 | `bg_kill` | `id`: SIGTERM to the task's process group, SIGKILL after 3 seconds |
@@ -47,19 +47,34 @@ Ids also accept a task's name (the most recent task with it) or a unique id pref
 
 ## Heavy jobs and host capacity
 
-Set `heavy: true` on finite jobs that place substantial local load on the host, such as full browser suites, builds, fits or large imports, even if they take under a minute. Leave targeted checks, remote-only CI waits and services unmarked.
+Finite jobs that put substantial local load on this host use `heavy: true`. Leave remote CI waits, small checks and services unmarked. The budget is shared between Pi sessions under the same OS user on this host. It does not cover services, plain shell commands, hooks or unmarked jobs, although their load affects admission.
+
+| Declaration | What it means |
+| --- | --- |
+| `heavy: true` | Unknown parallelism: reserve the full bulk budget. Use for unrestricted fits, builds and suites. |
+| `heavy: true, workers: N` | Bulk job with a real command-wide worker limit. Other bulk jobs can run if their requests fit and the host has headroom. |
+| `heavy: true, bounded: true` | Modest RAM and disk use with one CPU worker, including children. Uses the protected serial lane. |
+| `heavy: true, bounded: true, workers: N` | Same promise with N workers. Routed to bulk if too wide for the small lane. |
+
+Workers are a cooperative declaration, **not an enforced limit**. Supply the tool's supported limits in the command itself. Count all CPU workers, including nested fan-out: `-j2` is not a two-worker limit when both children also run parallel computations. If you cannot bound the whole tree, omit `workers` and `bounded`. Never omit `heavy` to skip a wait. The accepted worker range is 1–65535; an oversized bulk request reserves the whole bulk budget.
+
+Examples (the build's recipes and test workers here are themselves single-threaded):
 
 ```js
-bg_run({ kind: "job", name: "browser suite", heavy: true, command: "pnpm test:e2e" })
+bg_run({ kind: "job", heavy: true, bounded: true, name: "Docs", command: "make -j1 docs" })
+bg_run({ kind: "job", heavy: true, workers: 8, name: "Build", command: "make -j8 build" })
+bg_run({ kind: "job", heavy: true, workers: 4, name: "Tests", command: "npx vitest run --maxWorkers=4" })
 ```
 
-A marked job gets an ID and log immediately and queues until host capacity permits it to start. `bg_logs`, the task view and wait rows show its queue reason; execution time and the job's `timeout` begin at spawn, not submission. Live queue clocks update less often during prolonged waits; final waited times remain precise. `bg_wait` and the turn-end wait include queued jobs. `bg_kill` cancels a queued job without running it; stopping a wait with Esc or input does not cancel it. Reload transfers the same queued request; quitting or changing sessions cancels it.
+**Admission.** The available CPU count determines the small lane width (half the square root of the CPU count, rounded down, minimum one); remaining units go to bulk. On 18 CPUs this allows 16 bulk workers and one small job of up to two workers. On a single CPU the two classes share one permit. There is no fixed count of bulk jobs. The oldest eligible lane head goes first, with no skipping within a lane. A running job is never interrupted to resize the budget.
 
-Admission is cooperative and host-local: marked jobs from Pi sessions belonging to the same user share at most two slots. CPU and memory pressure can delay admission; unknown sensors limit capacity to one, and running jobs are not preempted. Queue order is best effort, not FIFO. Plain shell commands, hooks, unmarked jobs and services do not take slots (although their load affects the readings). Daemonizing or deliberately closing inherited descriptors is outside the finite-job guarantee. macOS uses `/usr/bin/lockf`; Linux requires util-linux `flock`. An unavailable or unsafe lock backend fails marked jobs rather than bypassing admission. Queue reasons do not expose other sessions' commands.
+One waiter checks pressure every two seconds when a job can fit. Critical memory pressure blocks all starts. The first bulk job waits out sustained CPU usage of 90% or more; missing sensors limit the fallback to one job. With work already running, new starts need two consecutive valid intervals with healthy memory. Adding another bulk job also needs ten seconds since the previous bulk start and enough measured idle capacity for the request in both intervals. On multicore hosts the small lane can start one job even at full CPU with healthy readings. This protects admission, not dedicated cores or completion time. A busy small lane, memory pressure and missing readings can still cause long waits.
+
+Jobs get a task ID and log at submission. Execution time and `timeout` start only at spawn. `bg_logs`, `/tasks` and wait rows show the reason; live queue clocks slow down during long waits, but final durations remain precise. `bg_wait` includes queue time; Esc stops waiting, not the job. `bg_kill` cancels a queued job without starting it. Reload keeps pending requests on their original policy; quitting or changing sessions cancels them. Expired waiter registrations rejoin at the end after 15 seconds without renewal. Live permits are kernel locks, not timed leases. macOS uses `/usr/bin/lockf`; Linux requires util-linux `flock`. Unsafe or unavailable locks fail closed. Daemonizing and deliberately closing inherited descriptors fall outside the guarantee. During rollout an older slot holder counts as unknown bulk work and may not report details; clients predating the observer must reload for coordinated scheduling.
 
 ## Host queue
 
-The existing task indicator adds host context only when this session has an active finite job. A queued job can show `Queued build · 2 earlier` (example); “earlier” means submitted earlier, not guaranteed to start first. Enter on a queued job's indicator opens Host queue. Use Tab to switch between **This session** and **Host queue** in `/tasks`, or open it directly with `/tasks host` even when this session is idle.
+The existing task indicator adds host context only when this session has an active finite job. `Queued build · 2 ahead` counts waiting predecessors in its effective lane, not running jobs. `2 earlier` only describes submission order on legacy clients (examples). The read-only detail view separates each job’s request, current CPU use and blocking reason. Enter on a queued job's indicator opens Host queue. Use Tab to switch between **This session** and **Host queue** in `/tasks`, or open it directly with `/tasks host` even when this session is idle.
 
 Host queue is read-only. It lists finite pi-bg jobs reported by this machine for your OS user, including unmarked jobs shown as unmanaged. Ready services, notebooks, shell hooks, older sessions and other programs may consume resources without appearing as jobs. CPU is recent, approximate core-equivalents across a job's process group; short-lived or detached children can be missed. Missing readings are unavailable, not zero. Progress and remaining time are shown only when the job reports enough evidence. No queue wait is predicted.
 
