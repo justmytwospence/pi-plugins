@@ -183,6 +183,36 @@ function localEndpoint(value: string | undefined): boolean {
   } catch { return false; }
 }
 
+/** Parse Google AI Ultra's pooled monthly allowance from `v1alpha:getUsagePerUserQuota`. */
+export function parseGoogleAiUltraUsage(payload: unknown, observedAt: number): ProviderUsage {
+  const body = object(payload);
+  if (!body) return { ...unavailable("google-ai-ultra", GOOGLE_AI_ULTRA_SOURCE, "Google AI Ultra returned an unrecognized quota response."), detailsUrl: GOOGLE_AI_ULTRA_DETAILS_URL };
+  const remaining = body.remainingPercentage;
+  if (typeof remaining !== "number" || !Number.isFinite(remaining) || remaining < 0 || remaining > 100) {
+    return { ...unavailable("google-ai-ultra", GOOGLE_AI_ULTRA_SOURCE, "Google AI Ultra returned no remaining allowance."), detailsUrl: GOOGLE_AI_ULTRA_DETAILS_URL };
+  }
+  const reset = body.resetTime === undefined ? undefined : resetTime(body.resetTime);
+  if (body.resetTime !== undefined && reset === undefined) {
+    return { ...unavailable("google-ai-ultra", GOOGLE_AI_ULTRA_SOURCE, "Google AI Ultra returned an invalid quota reset time."), detailsUrl: GOOGLE_AI_ULTRA_DETAILS_URL };
+  }
+  const usedPct = (1000 - Math.min(1000, Math.max(0, Math.round(remaining * 10)))) / 10;
+  return {
+    provider: "google-ai-ultra",
+    source: GOOGLE_AI_ULTRA_SOURCE,
+    state: "ready",
+    observedAt,
+    windows: [{
+      label: "month",
+      used: usedPct,
+      ...(reset === undefined ? {} : { reset }),
+      scope: "shared",
+      quotaId: "google-ai-ultra-monthly",
+    }],
+    ...(usedPct >= 100 ? { access: { allowed: false, limitReached: true } } : {}),
+    detailsUrl: GOOGLE_AI_ULTRA_DETAILS_URL,
+  };
+}
+
 /** Return a state when no supported collector should be invoked. */
 export function dispatchProviderUsage(source: UsageSource, _observedAt: number): ProviderUsage | undefined {
   const { provider, model, auth, baseUrl } = source;
@@ -193,10 +223,10 @@ export function dispatchProviderUsage(source: UsageSource, _observedAt: number):
     if (auth?.kind === "api-key") {
       return unavailable(provider, GOOGLE_AI_ULTRA_SOURCE, "Subscription allowance is not exposed for API key authentication.");
     }
-    return {
-      ...unavailable(provider, GOOGLE_AI_ULTRA_SOURCE, "Google AI Ultra monthly allowance is not exposed via an API; Google reports limits when reached."),
-      detailsUrl: GOOGLE_AI_ULTRA_DETAILS_URL,
-    };
+    if (auth?.kind !== "local-oauth" || !/^ya29\.[A-Za-z0-9_.-]+$/.test(auth.token ?? "")) {
+      return { ...unavailable(provider, GOOGLE_AI_ULTRA_SOURCE, "A local Google AI Ultra OAuth credential is unavailable."), detailsUrl: GOOGLE_AI_ULTRA_DETAILS_URL };
+    }
+    return undefined;
   }
   if (provider === "google" && (model?.startsWith("antigravity-gemini-") || model?.startsWith("antigravity-claude-"))) {
     if (baseUrl && baseUrl !== "https://cloudcode-pa.googleapis.com") return unavailable(provider, GOOGLE_SOURCE, "Custom Google endpoints are not supported.");
@@ -332,10 +362,24 @@ export function createProviderUsageCollector(options: CollectorOptions = {}) {
     return withCredits(parseGoogleSummary(await readJson(response), now()));
   }
 
+  async function googleAiUltra(source: UsageSource, signal: AbortSignal): Promise<ProviderUsage> {
+    if (signal.aborted) throw new Error("cancelled");
+    const response = await fetcher("https://generativelanguage.googleapis.com/v1alpha:getUsagePerUserQuota", {
+      method: "GET",
+      headers: { Accept: "application/json", Authorization: `Bearer ${source.auth!.token}` },
+      redirect: "error",
+      signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]),
+    });
+    if (response.redirected || (response.status >= 300 && response.status < 400)) throw new Error("redirect");
+    if (!response.ok) return { ...unavailable("google-ai-ultra", GOOGLE_AI_ULTRA_SOURCE, "Google AI Ultra quota was refused or unavailable."), detailsUrl: GOOGLE_AI_ULTRA_DETAILS_URL };
+    return parseGoogleAiUltraUsage(await readJson(response), now());
+  }
+
   async function collect(source: UsageSource, signal: AbortSignal): Promise<ProviderUsage> {
     const immediate = dispatchProviderUsage(source, now());
     if (immediate) return immediate;
     try {
+      if (source.provider === "google-ai-ultra") return await googleAiUltra(source, signal);
       if (source.provider === "google") return await google(source, signal);
       const binary = process.env.PI_MUSE_BINARY?.trim() || "muse";
       const env: NodeJS.ProcessEnv = { ...process.env, MUSE_NO_AUTO_UPDATE: "1" };
@@ -344,6 +388,7 @@ export function createProviderUsageCollector(options: CollectorOptions = {}) {
       if (Buffer.byteLength(output) > MAX_RESPONSE) throw new Error("large");
       return { ...parseMuseUsage(JSON.parse(output), now()), provider: source.provider };
     } catch {
+      if (source.provider === "google-ai-ultra") return { ...unavailable("google-ai-ultra", GOOGLE_AI_ULTRA_SOURCE, "Google AI Ultra quota request failed or timed out."), detailsUrl: GOOGLE_AI_ULTRA_DETAILS_URL };
       return unavailable(source.provider, source.provider === "google" ? GOOGLE_SOURCE : MUSE_SOURCE, source.provider === "google" ? "Google quota request failed or timed out." : "Muse usage command failed or returned invalid data.");
     }
   }
@@ -352,10 +397,12 @@ export function createProviderUsageCollector(options: CollectorOptions = {}) {
     refresh(source: UsageSource): Promise<ProviderUsage> {
       if (disposed) return Promise.resolve(unavailable(source.provider, source.provider, "Usage collector is disposed."));
       // Include credential identity without retaining the credential in cache keys.
-      const key = createHash("sha256").update(JSON.stringify(source)).update(source.provider === "muse-sdk" || source.provider === "muse-code" ? process.env.PI_MUSE_BINARY ?? "" : "").digest("hex");
+      const keySource = source.provider === "google-ai-ultra" ? { provider: source.provider, baseUrl: source.baseUrl, auth: source.auth } : source;
+      const key = createHash("sha256").update(JSON.stringify(keySource)).update(source.provider === "muse-sdk" || source.provider === "muse-code" ? process.env.PI_MUSE_BINARY ?? "" : "").digest("hex");
       // The footer can poll a different model while the router reads Neon.
       // Do not cancel one model's flight just because it shares a provider.
-      const slotKey = `${source.provider}\u0000${source.sourceId}\u0000${source.model ?? ""}\u0000${source.variant ?? ""}`;
+      // Google AI Ultra is a single pooled account quota shared by all its models.
+      const slotKey = source.provider === "google-ai-ultra" ? "google-ai-ultra" : `${source.provider}\u0000${source.sourceId}\u0000${source.model ?? ""}\u0000${source.variant ?? ""}`;
       let slot = slots.get(slotKey);
       if (!slot || slot.key !== key) {
         slot?.controller?.abort();

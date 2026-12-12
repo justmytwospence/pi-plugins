@@ -58,7 +58,7 @@ export function parseGoogleAiUltraResponse(status: number, headers: Record<strin
     source: "Google AI Ultra plan",
     state: "ready",
     observedAt: now,
-    windows: [{ label: "monthly", used: 100, reset: now + Math.round(seconds * 1000), scope: "shared" }],
+    windows: [{ label: "month", used: 100, reset: now + Math.round(seconds * 1000), scope: "shared", quotaId: "google-ai-ultra-monthly" }],
     access: { allowed: false, limitReached: true },
     detailsUrl: "https://ai.dev/connect",
   };
@@ -1867,7 +1867,10 @@ export default function statusFooter(pi: ExtensionAPI): void {
           selected = context.modelRegistry.find?.(id, model.id) ?? selected;
           localOAuth = !!selected && context.modelRegistry.isUsingOAuth(selected);
         } catch { /* Treat uncertain auth as API key/unavailable; never send a token. */ }
-        auth = localOAuth ? { kind: "local-oauth" } : { kind: "api-key" };
+        if (localOAuth) {
+          try { auth = { kind: "local-oauth", token: await context.modelRegistry.getApiKeyForProvider(id) }; }
+          catch { auth = { kind: "local-oauth" }; }
+        } else auth = { kind: "api-key" };
       }
       if (id === "google") {
         let selected = routed?.provider === id ? context.modelRegistry.find(id, routed.id) : context.model?.provider === id ? context.model : undefined;
@@ -1892,6 +1895,9 @@ export default function statusFooter(pi: ExtensionAPI): void {
       const previous = cachedUsage(id, model.id, variant);
       const reading = await usageCollector.refresh(source);
       if (!active || epoch !== generation || selectionEpoch !== providerSelectionEpoch || providerIdentities.get(id) !== identity) return;
+      if (id === "google-ai-ultra" && googleAiUltraExhausted && reading.state === "ready" && (reading.observedAt ?? 0) > (googleAiUltraExhausted.observedAt ?? 0) && reading.windows.every((w) => (w.used ?? 100) < 100)) {
+        googleAiUltraExhausted = undefined;
+      }
       providerReadings.set(id, reading);
       if (JSON.stringify(previous) !== JSON.stringify(reading)) { publishUsageStatus(); requestRender?.(); }
     }));
@@ -2335,7 +2341,7 @@ export default function statusFooter(pi: ExtensionAPI): void {
           "OAuth identifies the authentication method, not guaranteed subscription billing. Git diff covers all uncommitted tracked changes, not just this agent.",
           "Claude acct comes from Anthropic's usage endpoint (as Claude Code /status) using Pi's own Claude login, refreshed every 5m and by each response's limit headers; without a Pi subscription login, from Claude Code's account (which can differ). Values are percent used; stale means >10m old or reset due.",
           "Codex account comes from ChatGPT's usage endpoint using Pi's separate openai-codex login; shared account readings refresh every 5m. OpenAI sessions use this account row without changing the selected inference provider.",
-          "Provider limits: subscription allowance is distinct from API throttles, balances and cost. Google AI Ultra uses a separate monthly allowance shared by its Gemini models with no quota API (https://ai.dev/connect); Google reports limits when reached, and it never borrows Antigravity's quota. Google local OAuth reads separate shared Gemini 5h/weekly, model-scoped weekly and exact reasoning-variant quotas; all bind Neon, the only automatic Google waterfall candidate. Vault custody has no quota capability. Muse CLI usage --json supplies signed-in subscription windows when the validated allowance schema is present.",
+          "Provider limits: subscription allowance is distinct from API throttles, balances and cost. Google AI Ultra reads the pooled monthly allowance from generativelanguage.googleapis.com/v1alpha:getUsagePerUserQuota using Pi's google-ai-ultra OAuth login (https://ai.dev/connect), shared across its Gemini models, and never borrows Antigravity's quota. Google local OAuth reads separate shared Gemini 5h/weekly, model-scoped weekly and exact reasoning-variant quotas; all bind Neon, the only automatic Google waterfall candidate. Vault custody has no quota capability. Muse CLI usage --json supplies signed-in subscription windows when the validated allowance schema is present.",
           ...accountDetails,
           `Working row: ${showWorking ? "on" : "off"} (streamed output tokens, estimated as chars/4 until the provider reports a count, and elapsed time after ${SHOW_TIMER_AFTER_MS / 1000}s). MCP chip: ${showMcp ? "on" : "off"} (built-in MCP servers with non-hidden tools over servers enabled in mcp.json; approximate, and absent when another extension publishes an mcp status).`,
           `Controls: ${JSON.stringify({ ...interactions.describe(), ...footerControls?.describe(), settingsCycle: cycles.snapshot() ? { phase: cycles.snapshot()!.phase, keys: cycles.snapshot()!.settings.map(setting => setting.key), input: cycles.inputStatus() } : undefined })}. This in-memory diagnostic records only the last pointer event, not text or account data.`,

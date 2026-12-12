@@ -21,7 +21,7 @@ The default order is:
 
 1. `anthropic/claude-opus-5-5` with Pi's own Anthropic subscription OAuth. The all-models weekly window must be known; a 5h window binds whenever reported, and a weekly limit scoped to another model (such as Fable) is ignored, while one naming Opus binds.
 2. `openai/gpt-6.1-sol`, gated on the signed-in Codex account's windows (Pi's separate `openai-codex` login). A blocked account is skipped even below 95%. That token is used only to read quota, never for inference.
-3. `google-ai-ultra/gemini-4-neon` with Pi's native Google AI Ultra plan OAuth. Google does not expose a quota-polling API for its separate monthly allowance yet, so this rung remains `unknown` and is skipped for automatic selection (never borrowing Antigravity's quota) while appearing in the waterfall order and splash screen.
+3. `google-ai-ultra/gemini-4-neon` with Pi's native Google AI Ultra plan OAuth, gated on the pooled monthly allowance from `generativelanguage.googleapis.com/v1alpha:getUsagePerUserQuota` (shared across all four Gemini models, never borrowing Antigravity's quota).
 
 `google/antigravity-gemini-4-neon` (legacy local Antigravity OAuth subscription) remains supported for explicit opt-in via `model-waterfall.json`. When enabled, the shared Gemini 5h and weekly windows and exact low/medium/high/xhigh variant for the physical model's thinking level must all be known and below the threshold. Neon is the only automatic Google candidate: healthy shared quota cannot rescue missing or exhausted Neon variant quota, and another Google model or lower reasoning level is not substituted.
 

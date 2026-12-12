@@ -9,13 +9,13 @@ import { loadWaterfallConfig } from "../src/config.ts";
 const now = () => Date.now();
 const quota = (provider, used = 10) => ({ provider, source: "test OAuth", state: "ready", observedAt: now(),
   windows: ["5h", "week"].map(label => ({ label, used, observedAt: now(), reset: now() + 60_000 })) });
-let claude, codex, google, museRead, reads, googleReads, sources, collectors, disposed, googleRead, googleCredential, policy;
+let claude, codex, google, googleUltra, museRead, reads, googleReads, sources, collectors, disposed, googleRead, googleCredential, policy;
 vi.mock("../src/config.ts", () => ({ loadWaterfallConfig: vi.fn(() => structuredClone(policy)) }));
 vi.mock("@justmytwospence/pi-subscription-usage", async importOriginal => ({
   ...await importOriginal(),
   readPiAnthropicUsage: async () => { reads++; return structuredClone(claude); },
   readCodexUsage: async () => structuredClone(codex),
-  createProviderUsageCollector: () => { collectors++; return { refresh: async source => { googleReads++; sources.push(source); if (source.provider === "muse-code") return structuredClone(museRead); if (source.provider === "google-ai-ultra") return dispatchProviderUsage(source, now()); return googleRead ? googleRead(source) : structuredClone(google); }, dispose() { disposed++; } }; },
+  createProviderUsageCollector: () => { collectors++; return { refresh: async source => { googleReads++; sources.push(source); if (source.provider === "muse-code") return structuredClone(museRead); if (source.provider === "google-ai-ultra") return structuredClone(googleUltra); return googleRead ? googleRead(source) : structuredClone(google); }, dispose() { disposed++; } }; },
 }));
 const models = [
   { provider: "anthropic", id: "claude-opus-5-5", api: "anthropic-messages", reasoning: true, baseUrl: "https://api.anthropic.com" },
@@ -55,9 +55,10 @@ const googleQuota = (variant = "gemini-4-neon-medium") => {
   return { ...summary, windows: [...summary.windows, ...model.windows] };
 };
 
+const googleUltraQuota = (used = 10.6) => ({ provider: "google-ai-ultra", source: "Google AI Ultra plan", state: "ready", observedAt: now(), windows: [{ label: "month", used, observedAt: now(), reset: now() + 60_000, scope: "shared", quotaId: "google-ai-ultra-monthly" }], detailsUrl: "https://ai.dev/connect" });
 const codexQuota = (used = 10, access) => ({ provider: "openai-codex", source: "Codex", state: "ready", observedAt: now(), windows: [{ label: "week", used, observedAt: now(), reset: now() + 60_000 }], ...(access ? { access } : {}) });
 const noUsage = () => ({ provider: "muse-code", source: "Muse", state: "unavailable", windows: [], reason: "Muse reported no usage yet in this window." });
-beforeEach(() => { policy = { order: [...DEFAULT_WATERFALL_ORDER] }; loadWaterfallConfig.mockClear(); codex = codexQuota(); museRead = noUsage(); claude = quota("anthropic"); google = googleQuota(); reads = 0; googleReads = 0; sources = []; collectors = 0; disposed = 0; googleRead = undefined; googleCredential = "ya29.test"; });
+beforeEach(() => { policy = { order: [...DEFAULT_WATERFALL_ORDER] }; loadWaterfallConfig.mockClear(); codex = codexQuota(); museRead = noUsage(); claude = quota("anthropic"); google = googleQuota(); googleUltra = googleUltraQuota(); reads = 0; googleReads = 0; sources = []; collectors = 0; disposed = 0; googleRead = undefined; googleCredential = "ya29.test"; });
 describe("session-start waterfall", () => {
   const settle = async (f) => { f.start(); await vi.waitFor(() => assert.ok(f.output.length || f.pi.setModel.mock.calls.length || queryWaterfall(f.pi.events).physical)); await new Promise(r => setTimeout(r, 20)); };
   it("keeps the current model when Anthropic is under quota", async () => {
@@ -89,12 +90,12 @@ describe("session-start waterfall", () => {
   });
   it("falls through to explicitly opted-in muse-code when it has no usage yet", async () => {
     policy = { order: [...DEFAULT_WATERFALL_ORDER, "muse-code"] };
-    claude = quota("anthropic", 100); codex = codexQuota(100); google = { provider: "google", state: "unavailable", windows: [], reason: "x" };
+    claude = quota("anthropic", 100); codex = codexQuota(100); googleUltra = { provider: "google-ai-ultra", state: "unavailable", windows: [], reason: "x" };
     const f = fixture(); await settle(f);
     assert.equal(f.pi.setModel.mock.calls[0][0].provider, "muse-code");
   });
   it("warns and stays put when nothing qualifies", async () => {
-    claude = quota("anthropic", 100); codex = codexQuota(100); google = { provider: "google", state: "unavailable", windows: [], reason: "x" };
+    claude = quota("anthropic", 100); codex = codexQuota(100); googleUltra = { provider: "google-ai-ultra", state: "unavailable", windows: [], reason: "x" };
     museRead = { provider: "muse-code", state: "unavailable", windows: [], reason: "failed" };
     const f = fixture(); await settle(f);
     assert.equal(f.pi.setModel.mock.calls.length, 0);
@@ -124,7 +125,7 @@ describe("session-start waterfall", () => {
     assert.deepEqual(queryWaterfall(f.pi.events).order.map(r => r.provider), ["anthropic", "openai", "google-ai-ultra"]);
     f.start("resume");
     await vi.waitFor(() => assert.ok(queryWaterfall(f.pi.events).rungs));
-    assert.deepEqual(queryWaterfall(f.pi.events).rungs.map(r => [r.provider, r.state]), [["anthropic", "exhausted"], ["openai", "available"], ["google-ai-ultra", "unknown"]]);
+    assert.deepEqual(queryWaterfall(f.pi.events).rungs.map(r => [r.provider, r.state]), [["anthropic", "exhausted"], ["openai", "available"], ["google-ai-ultra", "available"]]);
     f.pi.events.emit(WATERFALL_CHANNEL, { kind: "other" });
     f.handlers.get("session_shutdown")();
     assert.equal(queryWaterfall(f.pi.events).rungs, undefined);
@@ -318,20 +319,20 @@ describe("session-start waterfall", () => {
     assert.deepEqual(queryWaterfall(f.pi.events).order.map(r => r.provider), ["muse-code"]);
     assert.equal(f.pi.setModel.mock.calls.length, 0);
   });
-  it("keeps google-ai-ultra unknown without reading tokens or borrowing Antigravity quota", async () => {
+  it("selects google-ai-ultra when its pooled monthly allowance is under threshold, and skips when exhausted", async () => {
     policy = { order: ["google-ai-ultra"] };
-    const ultra = { provider: "google-ai-ultra", id: "gemini-4-neon", api: "google-interactions", baseUrl: "https://generativelanguage.googleapis.com/v1beta", reasoning: true };
-    const f = fixture({
-      find: (provider, id) => provider === "google-ai-ultra" && id === "gemini-4-neon" ? ultra : undefined,
-      isUsingOAuth: (model) => model?.provider === "google-ai-ultra",
-    });
+    googleUltra = googleUltraQuota(10.6);
+    let f = fixture();
+    await settle(f);
+    assert.equal(f.pi.setModel.mock.calls[0][0].provider, "google-ai-ultra");
+    assert.equal(f.pi.setModel.mock.calls[0][0].id, "gemini-4-neon");
+    await vi.waitFor(() => assert.ok(queryWaterfall(f.pi.events).rungs));
+    assert.deepEqual(queryWaterfall(f.pi.events).rungs[0], { provider: "google-ai-ultra", model: "gemini-4-neon", state: "available", tightest: { label: "month", used: 10.6 } });
+    googleUltra = googleUltraQuota(96);
+    f = fixture();
     f.start("resume");
     await vi.waitFor(() => assert.ok(queryWaterfall(f.pi.events).rungs));
-    const rung = queryWaterfall(f.pi.events).rungs[0];
-    assert.equal(rung.provider, "google-ai-ultra");
-    assert.equal(rung.model, "gemini-4-neon");
-    assert.equal(rung.state, "unknown");
-    assert.equal(f.ctx.modelRegistry.getApiKeyForProvider.mock.calls.length, 0);
+    assert.equal(queryWaterfall(f.pi.events).rungs[0].state, "exhausted");
     assert.equal(f.pi.setModel.mock.calls.length, 0);
   });
   it("recreates the quota collector after a session replacement", () => {

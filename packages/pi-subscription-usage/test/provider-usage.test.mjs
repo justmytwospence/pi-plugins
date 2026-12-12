@@ -187,13 +187,15 @@ describe("dispatch", () => {
     assert.match(dispatchProviderUsage({ ...google, model: "gemini-pro", auth: { kind: "api-key" } }, now).reason, /API key/);
     const openai = dispatchProviderUsage({ provider: "openai", sourceId: "x" }, now);
     assert.equal(openai.detailsUrl, "https://chatgpt.com/settings/usage");
-    const ultra = dispatchProviderUsage({ provider: "google-ai-ultra", sourceId: "gemini-4-neon", model: "gemini-4-neon", baseUrl: "https://generativelanguage.googleapis.com/v1beta", auth: { kind: "local-oauth" } }, now);
-    assert.equal(ultra.state, "unavailable");
-    assert.equal(ultra.source, "Google AI Ultra plan");
-    assert.equal(ultra.detailsUrl, "https://ai.dev/connect");
-    assert.match(ultra.reason, /monthly allowance is not exposed/i);
+    const ultra = dispatchProviderUsage({ provider: "google-ai-ultra", sourceId: "gemini-4-neon", model: "gemini-4-neon", baseUrl: "https://generativelanguage.googleapis.com/v1beta", auth: { kind: "local-oauth", token: "ya29.synthetic.token-1" } }, now);
+    assert.equal(ultra, undefined);
+    const ultraNoToken = dispatchProviderUsage({ provider: "google-ai-ultra", sourceId: "gemini-4-neon", model: "gemini-4-neon", baseUrl: "https://generativelanguage.googleapis.com/v1beta", auth: { kind: "local-oauth" } }, now);
+    assert.equal(ultraNoToken.state, "unavailable");
+    assert.equal(ultraNoToken.source, "Google AI Ultra plan");
+    assert.equal(ultraNoToken.detailsUrl, "https://ai.dev/connect");
+    assert.match(ultraNoToken.reason, /OAuth credential is unavailable/i);
     assert.match(dispatchProviderUsage({ provider: "google-ai-ultra", sourceId: "gemini-4-neon", baseUrl: "https://generativelanguage.googleapis.com/v1beta", auth: { kind: "api-key" } }, now).reason, /API key authentication/);
-    assert.match(dispatchProviderUsage({ provider: "google-ai-ultra", sourceId: "gemini-4-neon", baseUrl: "https://evil.example/v1beta", auth: { kind: "local-oauth" } }, now).reason, /Custom Google AI Ultra/);
+    assert.match(dispatchProviderUsage({ provider: "google-ai-ultra", sourceId: "gemini-4-neon", baseUrl: "https://evil.example/v1beta", auth: { kind: "local-oauth", token: "ya29.synthetic" } }, now).reason, /Custom Google AI Ultra/);
     assert.equal(dispatchProviderUsage({ provider: "other", sourceId: "x" }, now).state, "unavailable");
   });
 });
@@ -215,20 +217,45 @@ describe("collector", () => {
     collector.dispose();
   });
 
-  it("never calls Antigravity endpoints for google-ai-ultra", async () => {
-    let calls = 0;
-    const collector = createProviderUsageCollector({ now: () => now, fetch: async () => { calls++; return summary(); } });
-    const result = await collector.refresh({
+  it("fetches Google AI Ultra pooled monthly quota from generativelanguage.googleapis.com and shares cache across models", async () => {
+    const calls = [];
+    const collector = createProviderUsageCollector({
+      now: () => now,
+      fetch: async (url, init) => {
+        calls.push({ url, init });
+        return json({ remainingPercentage: 89.4, resetTime: "2027-01-01T08:00:00Z", modelUsages: [{ modelId: "gemini-4-neon", usedPercentage: 100 }] });
+      },
+    });
+    const neon = await collector.refresh({
       provider: "google-ai-ultra",
       sourceId: "gemini-4-neon",
       model: "gemini-4-neon",
       baseUrl: "https://generativelanguage.googleapis.com/v1beta",
-      auth: { kind: "local-oauth" },
+      auth: { kind: "local-oauth", token: "ya29.synthetic.token-1" },
     });
-    assert.equal(calls, 0);
-    assert.equal(result.state, "unavailable");
-    assert.equal(result.source, "Google AI Ultra plan");
-    assert.equal(result.detailsUrl, "https://ai.dev/connect");
+    const carbon = await collector.refresh({
+      provider: "google-ai-ultra",
+      sourceId: "gemini-4-carbon",
+      model: "gemini-4-carbon",
+      baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+      auth: { kind: "local-oauth", token: "ya29.synthetic.token-1" },
+    });
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url, "https://generativelanguage.googleapis.com/v1alpha:getUsagePerUserQuota");
+    assert.equal(calls[0].init.method, "GET");
+    assert.equal(calls[0].init.redirect, "error");
+    assert.equal(calls[0].init.headers.Authorization, "Bearer ya29.synthetic.token-1");
+    assert.equal(neon.state, "ready");
+    assert.equal(neon.source, "Google AI Ultra plan");
+    assert.equal(neon.detailsUrl, "https://ai.dev/connect");
+    assert.deepEqual(neon.windows, [{
+      label: "month",
+      used: 10.6,
+      reset: Date.parse("2027-01-01T08:00:00Z"),
+      scope: "shared",
+      quotaId: "google-ai-ultra-monthly",
+    }]);
+    assert.deepEqual(carbon, neon);
     collector.dispose();
   });
 

@@ -137,9 +137,9 @@ export default function modelWaterfall(pi: ExtensionAPI): void {
             reading: { ...reading, state: "ready", observedAt: Date.now(), windows: [] } };
         }
       } else if (provider === "google-ai-ultra") {
-        // Google AI Ultra does not expose a quota-polling API; never read or send
-        // its OAuth token to another provider's endpoint or borrow Antigravity quota.
-        const source: UsageSource = { provider, sourceId: id, model: id, baseUrl: model.baseUrl, auth: { kind: "local-oauth" } };
+        credential = await interruptible(ctx.modelRegistry.getApiKeyForProvider("google-ai-ultra"), signal);
+        if (!credential) return fail("A local Google AI Ultra OAuth credential is unavailable.");
+        const source: UsageSource = { provider, sourceId: id, model: id, baseUrl: model.baseUrl, auth: { kind: "local-oauth", token: credential } };
         reading = await interruptible(collector.refresh(source), signal);
         if (reading.state !== "ready") return fail(reading.reason ?? "Google AI Ultra subscription allowance is unavailable.");
       } else {
@@ -162,6 +162,7 @@ export default function modelWaterfall(pi: ExtensionAPI): void {
           (pi.getThinkingLevel?.() ?? "medium") !== level ||
           (provider === "google" && (!current.reasoning || neonQuotaVariant(physicalLevel, current.thinkingLevelMap) !== variant ||
             await interruptible(ctx.modelRegistry.getApiKeyForProvider("google"), signal) !== credential)) ||
+          (provider === "google-ai-ultra" && await interruptible(ctx.modelRegistry.getApiKeyForProvider("google-ai-ultra"), signal) !== credential) ||
           (provider === "muse-code" && await interruptible(ctx.modelRegistry.getApiKeyForProvider("muse-code"), signal) !== credential))
         return fail("The subscription account or physical model changed during the quota read.");
       if (signal?.aborted) throw cancelled();

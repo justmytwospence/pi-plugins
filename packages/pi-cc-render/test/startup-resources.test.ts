@@ -1371,6 +1371,17 @@ describe("waterfall-ordered models", () => {
 		]);
 		expect(signedIn.groups[2]!.items).toEqual(["gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-neon"]);
 		expect(signedIn.groups[2]!.tones).toEqual(["dim", "dim", "dim"]);
+		const live = buildModelsSection(models, [], undefined, { now, rungs: [
+			{ provider: "anthropic", model: "claude-opus-5-5", state: "available", tightest: { label: "week", used: 42 } },
+			{ provider: "openai", model: "gpt-6.1-sol", state: "available", tightest: { label: "5h", used: 10 } },
+			{ provider: "google-ai-ultra", model: "gemini-4-neon", state: "available", tightest: { label: "month", used: 10.6 } },
+		] })!;
+		expect(live.groups.map((group) => group.label)).toEqual([
+			"1 anthropic · week 42%",
+			"2 openai · 5h 10%",
+			"3 google-ai-ultra · month 11%",
+		]);
+		expect(live.groups[2]!.tones).toBeUndefined();
 		const signedOut = buildModelsSection(models, [], undefined, { now, rungs: [
 			{ provider: "anthropic", model: "claude-opus-5-5", state: "available" },
 			{ provider: "openai", model: "gpt-6.1-sol", state: "available" },
