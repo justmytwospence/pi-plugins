@@ -32,7 +32,7 @@ import { NEON_MODEL, neonQuotaVariant, createProviderUsageCollector, dispatchPro
 import { isVirtual, routedModel } from "./routed-model.ts";
 import { queryWaterfall } from "./waterfall-contract.ts";
 import { queryPlanPair, type PlanPairPhase } from "./plan-pair-contract.ts";
-import { parseClaudeQuota, codexRateLimitsEvent, mergeQuota, parseClaudeHeaders, readCodexUsage, readPiAnthropicUsage, claudeCodeUserAgent, type Quota } from "@justmytwospence/pi-subscription-usage";
+import { parseClaudeQuota, codexRateLimitsEvent, mergeQuota, parseClaudeHeaders, readCodexUsage, readGoogleAiUltraToken, readPiAnthropicUsage, claudeCodeUserAgent, type Quota } from "@justmytwospence/pi-subscription-usage";
 export { parseClaudeQuota, parseCodexUsage, codexRateLimitsEvent, codexAccountId, mergeQuota, parseCodexHeaders, parseClaudeHeaders, codexWindowLabel } from "@justmytwospence/pi-subscription-usage";
 export type { Quota, QuotaWindow } from "@justmytwospence/pi-subscription-usage";
 
@@ -1868,7 +1868,7 @@ export default function statusFooter(pi: ExtensionAPI): void {
           localOAuth = !!selected && context.modelRegistry.isUsingOAuth(selected);
         } catch { /* Treat uncertain auth as API key/unavailable; never send a token. */ }
         if (localOAuth) {
-          try { auth = { kind: "local-oauth", token: await context.modelRegistry.getApiKeyForProvider(id) }; }
+          try { auth = { kind: "local-oauth", token: await readGoogleAiUltraToken(context.modelRegistry) }; }
           catch { auth = { kind: "local-oauth" }; }
         } else auth = { kind: "api-key" };
       }

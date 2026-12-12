@@ -259,6 +259,17 @@ describe("collector", () => {
     collector.dispose();
   });
 
+  it("extracts Google AI Ultra Bearer token from getProviderAuth headers when getApiKeyForProvider returns undefined", async () => {
+    const { readGoogleAiUltraToken } = await import("../src/provider-usage.ts");
+    assert.equal(await readGoogleAiUltraToken({
+      getProviderAuth: async (id) => id === "google-ai-ultra" ? { auth: { headers: { Authorization: "Bearer ya29.from.headers" } } } : undefined,
+      getApiKeyForProvider: async () => undefined,
+    }), "ya29.from.headers");
+    assert.equal(await readGoogleAiUltraToken({
+      getApiKeyForProvider: async (id) => id === "google-ai-ultra" ? "ya29.from.fallback" : undefined,
+    }), "ya29.from.fallback");
+  });
+
   it("carries the Google One AI credit balance from project discovery", async () => {
     // loadCodeAssist omits a zero creditAmount (proto3 default).
     const paid = credits => json({ cloudaicompanionProject: { id: "synthetic-project" }, paidTier: { id: "g1-pro-tier", availableCredits: [{ creditType: "GOOGLE_ONE_AI", minimumCreditAmountForUsage: "50", ...credits }] } });

@@ -1,7 +1,7 @@
 import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { clampThinkingLevel } from "@earendil-works/pi-ai";
-import { neonQuotaIssue, neonQuotaVariant, createProviderUsageCollector, MUSE_NO_USAGE_REASON, readCodexUsage, readPiAnthropicUsage, type ProviderUsage, type UsageSource } from "@justmytwospence/pi-subscription-usage";
+import { neonQuotaIssue, neonQuotaVariant, createProviderUsageCollector, MUSE_NO_USAGE_REASON, readCodexUsage, readGoogleAiUltraToken, readPiAnthropicUsage, type ProviderUsage, type UsageSource } from "@justmytwospence/pi-subscription-usage";
 import { chooseWaterfall, inspectAllowance, forPhysicalModel, DEFAULT_WATERFALL_ORDER, waterfallModels, type WaterfallCandidate } from "./decision.ts";
 import { loadWaterfallConfig } from "./config.ts";
 import { WATERFALL_CHANNEL, type WaterfallRequest, type WaterfallRung, type WaterfallSnapshot } from "./waterfall-contract.ts";
@@ -137,7 +137,7 @@ export default function modelWaterfall(pi: ExtensionAPI): void {
             reading: { ...reading, state: "ready", observedAt: Date.now(), windows: [] } };
         }
       } else if (provider === "google-ai-ultra") {
-        credential = await interruptible(ctx.modelRegistry.getApiKeyForProvider("google-ai-ultra"), signal);
+        credential = await interruptible(readGoogleAiUltraToken(ctx.modelRegistry), signal);
         if (!credential) return fail("A local Google AI Ultra OAuth credential is unavailable.");
         const source: UsageSource = { provider, sourceId: id, model: id, baseUrl: model.baseUrl, auth: { kind: "local-oauth", token: credential } };
         reading = await interruptible(collector.refresh(source), signal);
@@ -162,7 +162,7 @@ export default function modelWaterfall(pi: ExtensionAPI): void {
           (pi.getThinkingLevel?.() ?? "medium") !== level ||
           (provider === "google" && (!current.reasoning || neonQuotaVariant(physicalLevel, current.thinkingLevelMap) !== variant ||
             await interruptible(ctx.modelRegistry.getApiKeyForProvider("google"), signal) !== credential)) ||
-          (provider === "google-ai-ultra" && await interruptible(ctx.modelRegistry.getApiKeyForProvider("google-ai-ultra"), signal) !== credential) ||
+          (provider === "google-ai-ultra" && await interruptible(readGoogleAiUltraToken(ctx.modelRegistry), signal) !== credential) ||
           (provider === "muse-code" && await interruptible(ctx.modelRegistry.getApiKeyForProvider("muse-code"), signal) !== credential))
         return fail("The subscription account or physical model changed during the quota read.");
       if (signal?.aborted) throw cancelled();

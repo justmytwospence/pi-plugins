@@ -183,6 +183,32 @@ function localEndpoint(value: string | undefined): boolean {
   } catch { return false; }
 }
 
+/** Extract the Google AI Ultra OAuth Bearer token from Pi's modelRegistry (`getProviderAuth` returns `headers.Authorization` without `apiKey`). */
+export async function readGoogleAiUltraToken(modelRegistry: {
+  getProviderAuth?: (provider: string) => Promise<{ auth?: { apiKey?: string; headers?: Record<string, string | null | undefined> } } | undefined>;
+  getApiKeyForProvider?: (provider: string) => Promise<string | undefined>;
+}): Promise<string | undefined> {
+  if (typeof modelRegistry.getProviderAuth === "function") {
+    try {
+      const resolved = await modelRegistry.getProviderAuth("google-ai-ultra");
+      const headers = resolved?.auth?.headers;
+      if (headers) {
+        for (const [k, v] of Object.entries(headers)) {
+          if (k.toLowerCase() === "authorization" && typeof v === "string") {
+            const match = /^Bearer\s+(.+)$/i.exec(v.trim());
+            if (match?.[1]) return match[1].trim();
+          }
+        }
+      }
+      if (resolved?.auth?.apiKey) return resolved.auth.apiKey;
+    } catch { /* Fall through to getApiKeyForProvider. */ }
+  }
+  if (typeof modelRegistry.getApiKeyForProvider === "function") {
+    try { return await modelRegistry.getApiKeyForProvider("google-ai-ultra"); } catch { return undefined; }
+  }
+  return undefined;
+}
+
 /** Parse Google AI Ultra's pooled monthly allowance from `v1alpha:getUsagePerUserQuota`. */
 export function parseGoogleAiUltraUsage(payload: unknown, observedAt: number): ProviderUsage {
   const body = object(payload);

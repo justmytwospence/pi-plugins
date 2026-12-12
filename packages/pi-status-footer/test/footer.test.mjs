@@ -2790,7 +2790,9 @@ test("Google AI Ultra reads its pooled monthly allowance from generativelanguage
   h.ctx.modelRegistry.getProvider = (id) => ({ getModels: () => id === "google-ai-ultra" ? [ultra] : [] });
   h.ctx.modelRegistry.find = (provider, id) => provider === "google-ai-ultra" && id === ultra.id ? ultra : undefined;
   h.ctx.modelRegistry.isUsingOAuth = (model) => model?.provider === "google-ai-ultra";
-  h.ctx.modelRegistry.getApiKeyForProvider = async (id) => id === "google-ai-ultra" ? "ya29.synthetic.ultra-token" : undefined;
+  // Real Pi 1.9 returns headers.Authorization from getProviderAuth and undefined from getApiKeyForProvider.
+  h.ctx.modelRegistry.getProviderAuth = async (id) => id === "google-ai-ultra" ? { auth: { headers: { Authorization: "Bearer ya29.synthetic.ultra-token" } } } : undefined;
+  h.ctx.modelRegistry.getApiKeyForProvider = async () => undefined;
   try {
     await h.handlers.get("session_start")({}, h.ctx);
     await vi.waitFor(() => assert.match(plain(h.footer.render(180).join("\n")), /Google AI Ultra month 10\.6% used/));
