@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { bumpPin, nextPatch, waitForReleaseCi } from './lib/release.mjs';
+import { bumpPin, checkPinCheckout, nextPatch, waitForReleaseCi } from './lib/release.mjs';
 
 const OLD = 'git:github.com/justmytwospence/pi-plugins@v0.1.93';
 const SHA = 'a'.repeat(40);
@@ -99,6 +99,23 @@ test('release CI dry run reports missing workflows without waiting', async () =>
   assert.deepEqual(f.logs, ['Checks: no run yet for aaaaaaa', 'PiFi: no run yet for aaaaaaa']);
   assert.deepEqual(f.sleeps, []);
   assert.deepEqual(f.watched, []);
+});
+
+test('pin only from a clean main checkout and never land another draft', () => {
+  const subject = 'chore(pi): pin pi-plugins v1.2.3';
+  const fixture = (overrides = {}) => (...args) => ({
+    'branch --show-current': 'main', 'rev-parse --git-dir': '.git', 'rev-parse --git-common-dir': '.git',
+    'status --porcelain -- home': '', 'rev-parse HEAD': SHA, 'rev-parse origin/main': SHA,
+    'rev-parse HEAD^': SHA, 'log -1 --format=%s': subject, ...overrides,
+  })[args.join(' ')];
+  checkPinCheckout(fixture());
+  assert.throws(() => checkPinCheckout(fixture({ 'branch --show-current': 'draft' })), /main checkout/);
+  assert.throws(() => checkPinCheckout(fixture({ 'rev-parse --git-dir': '.git/worktrees/foo' })), /main checkout/);
+  assert.throws(() => checkPinCheckout(fixture({ 'status --porcelain -- home': ' M home/settings' })), /uncommitted/);
+  const ahead = { 'rev-parse HEAD': OLD_SHA };
+  assert.throws(() => checkPinCheckout(fixture(ahead)), /sync dotfiles/);
+  assert.throws(() => checkPinCheckout(fixture(ahead), 'another change'), /sync dotfiles/);
+  checkPinCheckout(fixture(ahead), subject);
 });
 
 test('nextPatch bumps the patch and rejects anything else', () => {

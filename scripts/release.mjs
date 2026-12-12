@@ -1,14 +1,14 @@
 // One-command release, run once at the end of a session or batch:
 //   npm run -s release -- [X.Y.Z] [--skip-ci] [--pin-only] [--dry-run]
 // Pushes main, waits for green CI, runs the macOS-only PTY check, bumps the version, tags,
-// pins dotfiles in a worktree, runs bin/land and verifies the installed suite here and on the NUC.
+// pins dotfiles on main, runs bin/land main and verifies the installed suite here and on the NUC.
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { requireNode } from './lib/pool.mjs';
-import { bumpPin, nextPatch, waitForReleaseCi } from './lib/release.mjs';
+import { bumpPin, checkPinCheckout, nextPatch, waitForReleaseCi } from './lib/release.mjs';
 import { setVersion } from './set-version.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -67,6 +67,18 @@ async function main() {
   if (!pinOnly && git('tag', '--list', `v${version}`)) fail(`tag v${version} already exists`);
   if (pinOnly && !git('tag', '--list', `v${version}`)) fail(`--pin-only needs the tag v${version}, which does not exist`);
 
+  const dot = process.env.DOTFILES_DIR ?? join(homedir(), 'Projects', 'dotfiles');
+  const dotGit = (...argv) => git('-C', dot, ...argv);
+  const subject = `chore(pi): pin pi-plugins v${version}`;
+  const preflight = () => {
+    if (!dryRun) dotGit('fetch', '-q', 'origin', 'main');
+    checkPinCheckout(dotGit, pinOnly ? subject : undefined);
+  };
+  preflight();
+  const read = (rel) => readFileSync(join(dot, rel), 'utf8');
+  // Check both replacements before publishing an immutable tag.
+  bumpPin(read(SETTINGS), read(PINS), version, head);
+
   if (skipCi) console.log('warning: releasing without CI');
   else if (!pinOnly) {
     step('CI gate');
@@ -88,6 +100,7 @@ async function main() {
       fail('checkpoint-pty failed');
     }
 
+    preflight();
     step(`version and tag v${version}`);
     if (dryRun) {
       const files = ['package.json', 'package-lock.json', ...readdirSync(join(root, 'packages')).flatMap((name) => ['package.json', 'package-lock.json']
@@ -102,12 +115,8 @@ async function main() {
   }
 
   step('pin in dotfiles');
-  const dot = process.env.DOTFILES_DIR ?? join(homedir(), 'Projects', 'dotfiles');
-  const branch = `pin-pi-plugins-${version}`;
+  preflight();
   const sha = dryRun && !git('tag', '--list', `v${version}`) ? head : git('rev-parse', `v${version}^{commit}`);
-  const source = dryRun ? dot : join(dot, '.worktrees', branch);
-  if (!dryRun) run('git', ['-C', dot, 'worktree', 'add', `.worktrees/${branch}`, '-b', branch, 'main'], { stdio: 'inherit' });
-  const read = (rel) => readFileSync(join(source, rel), 'utf8');
   const next = bumpPin(read(SETTINGS), read(PINS), version, sha);
   if (dryRun) {
     const pin = (text) => text.split('\n').filter((line) => line.includes('justmytwospence/pi-plugins@')).map((l) => l.trim());
@@ -116,10 +125,14 @@ async function main() {
     console.log('dry run: nothing written');
     return;
   }
-  writeFileSync(join(source, SETTINGS), next.settings);
-  writeFileSync(join(source, PINS), next.pins);
-  run('git', ['-C', source, 'commit', '-q', '-m', `chore(pi): pin pi-plugins v${version}`, '--', SETTINGS, PINS]);
-  const landed = spawnSync(join(dot, 'bin', 'land'), [branch], { cwd: dot, stdio: 'inherit' });
+  if (read(SETTINGS) !== next.settings || read(PINS) !== next.pins) {
+    writeFileSync(join(dot, SETTINGS), next.settings);
+    writeFileSync(join(dot, PINS), next.pins);
+    dotGit('add', '--', SETTINGS, PINS);
+    dotGit('commit', '-q', '-m', subject, '--', SETTINGS, PINS);
+  }
+  checkPinCheckout(dotGit, subject);
+  const landed = spawnSync(join(dot, 'bin', 'land'), ['main'], { cwd: dot, stdio: 'inherit' });
   if (landed.status !== 0) fail('the tag is published but landing the pin failed; fix it, then: npm run -s release -- --pin-only');
 
   step('verify the install');

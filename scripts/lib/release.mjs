@@ -39,6 +39,19 @@ export async function waitForReleaseCi(sha, { run, watch, sleep, dryRun = false,
   }
 }
 
+// bin/land main publishes the entire branch. Never include another checkout's work.
+export function checkPinCheckout(git, retrySubject) {
+  if (git('branch', '--show-current') !== 'main' || git('rev-parse', '--git-dir') !== git('rev-parse', '--git-common-dir')) {
+    throw new Error('pin dotfiles from the main checkout on main');
+  }
+  if (git('status', '--porcelain', '--', 'home')) throw new Error('dotfiles home has uncommitted changes');
+  if (git('rev-parse', 'HEAD') !== git('rev-parse', 'origin/main')) {
+    if (!retrySubject || git('rev-parse', 'HEAD^') !== git('rev-parse', 'origin/main') || git('log', '-1', '--format=%s') !== retrySubject) {
+      throw new Error('sync dotfiles main with origin/main before releasing');
+    }
+  }
+}
+
 export function nextPatch(version) {
   const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(version ?? '');
   if (!match) throw new Error(`invalid version: ${version}`);
