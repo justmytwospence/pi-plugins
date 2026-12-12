@@ -33,6 +33,14 @@ export function runtime(t: Task, now = Date.now()): string {
   return t.startedAt > 0 ? elapsed((t.endedAt ?? now) - t.startedAt) : "—";
 }
 
+/** Coarsen only live queued clocks; recorded and final durations remain exact. */
+export function liveQueueNow(t: Task, now = Date.now()): number {
+  if (t.status !== "queued" || t.requestedAt === undefined || t.requestedAt > now) return now;
+  const age = now - t.requestedAt;
+  const step = age >= 120_000 ? 15_000 : age >= 30_000 ? 5_000 : 0;
+  return step ? t.requestedAt + Math.floor(age / step) * step : now;
+}
+
 /** Queue time ticks only until spawn (or cancellation before spawn). */
 export function queueTime(t: Task, now = Date.now()): string | undefined {
   if (t.requestedAt === undefined) return undefined;
@@ -112,7 +120,7 @@ export function footerStatus(tasks: Task[], now = Date.now()): string | undefine
   }
   for (const t of tasks) {
     if (t.status !== "queued") continue;
-    const detail = [queueTime(t, now), queueReason(t)].filter(Boolean).join("; ");
+    const detail = [queueTime(t, liveQueueNow(t, now)), queueReason(t)].filter(Boolean).join("; ");
     items.push(`${t.name} queued (${detail})`);
   }
   for (const t of tasks) {

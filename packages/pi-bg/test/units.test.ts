@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { elapsed, footerStatus, header, marimoNote, nameFromCommand, runtime, taskLine } from "../src/format.ts";
+import { elapsed, footerStatus, header, liveQueueNow, marimoNote, nameFromCommand, runtime, taskLine } from "../src/format.ts";
 import { LogFollower, bounded, cleanLine, grep, head, tail } from "../src/log.ts";
 import { type Task, parsePattern } from "../src/registry.ts";
 import { MARIMO_READY, marimoName, marimoServer } from "../src/marimo.ts";
@@ -77,6 +77,20 @@ describe("format", () => {
     expect(footerStatus([running], 124_000)).toBe("bg: tests 0:12 (waited 12s)");
     expect(header({ ...running, status: "done", endedAt: 130_000, exitCode: 0 }, 200_000)).toContain("exit 0 after 0:18 · waited 12s");
     expect(header({ ...queued, status: "killed", endedAt: 118_000 }, 200_000)).toContain("stopped · 18s in queue");
+  });
+
+  it("coarsens only live queue clocks at the specified boundaries", () => {
+    const queued = task({ status: "queued", requestedAt: 100_000 });
+    for (const [age, shown] of [[29, 29], [30, 30], [34, 30], [35, 35], [119, 115], [120, 120], [134, 120], [135, 135]]) {
+      expect(liveQueueNow(queued, 100_000 + age * 1000)).toBe(100_000 + shown * 1000);
+    }
+    expect(liveQueueNow({ ...queued, requestedAt: undefined }, 99_000)).toBe(99_000);
+    expect(liveQueueNow(queued, 99_000)).toBe(99_000);
+    expect(liveQueueNow({ ...queued, status: "running" }, 134_000)).toBe(134_000);
+    expect(footerStatus([queued], 134_000)).toContain("30s;");
+    expect(header(queued, 134_000)).toContain("34s in queue");
+    expect(header({ ...queued, status: "running", startedAt: 134_000 }, 135_000)).toContain("waited 34s");
+    expect(header({ ...queued, status: "killed", endedAt: 134_000 }, 135_000)).toContain("34s in queue");
   });
 
   it("publishes optional admission metadata without changing task record version", () => {

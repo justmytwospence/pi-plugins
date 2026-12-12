@@ -4,7 +4,7 @@
 // full report expanded; a wake-up is one `✓ …` row that expands to the report.
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { type Component, Text, truncateToWidth } from "@earendil-works/pi-tui";
-import { outcome, runtime, timedOutcome, waitedText } from "./format.ts";
+import { liveQueueNow, outcome, runtime, timedOutcome, waitedText } from "./format.ts";
 import { bar, percent } from "./progress.ts";
 import { isActive, type Task } from "./registry.ts";
 import { blocksView } from "./result-view.ts";
@@ -15,7 +15,7 @@ type Result = { content: Content[]; details?: unknown };
 
 /** Live transcript state: queued reason/time, then progress and runtime after spawn. */
 export function taskState(t: Task, now = Date.now()): string {
-  if (t.status !== "running") return `${t.name} ${timedOutcome(t, now)}`;
+  if (t.status !== "running") return `${t.name} ${timedOutcome(t, liveQueueNow(t, now))}`;
   const p = t.progress;
   return [`${t.name} ${outcome(t)}`, p ? `${percent(p)} ${bar(p.fraction, 8)}` : undefined, runtime(t, now), waitedText(t)].filter(Boolean).join(" · ");
 }

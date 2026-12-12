@@ -16,7 +16,7 @@ beforeEach(() => {
   vi.setSystemTime(100_000);
   tasks.clear();
   registryMock.mockReturnValue({
-    tasks, list: () => [...tasks.values()], running: () => [...tasks.values()].filter((t) => t.status === "running"),
+    tasks, find: (id: string) => tasks.get(id), list: () => [...tasks.values()], running: () => [...tasks.values()].filter((t) => t.status === "running"),
     active: () => [...tasks.values()].filter(isActive), sweep: () => [],
     subscribe: () => () => {}, forgetEnded() {}, attach() {}, detach() {}, release() {}, killAll: async () => {},
   });
@@ -66,7 +66,7 @@ it("both plugins keep Waiting on visible across timer ticks, then resume Working
   h.running("build");
   const pending = h.wait("build");
   await vi.advanceTimersByTimeAsync(6_000);
-  expect(h.working.length).toBeGreaterThan(2);
+  expect(h.emitted.filter((e) => e.channel === WORKING_MESSAGE_EVENT && e.data.message)).toHaveLength(1);
   expect(h.working.every((message) => message?.startsWith("Waiting on build"))).toBe(true);
   h.finish("build");
   await pending;
@@ -91,9 +91,24 @@ it("overlapping waits preserve the newest owner and ignore stale releases", asyn
   expect(h.working.at(-1)).toMatch(/^Working/);
 });
 
-it("releases a claim when a waiting-message update throws", async () => {
+it("claims separately for new owners with identical text", async () => {
   const h = await setup();
   h.running("build");
+  const first = h.wait("build");
+  const second = h.wait("build");
+  await vi.advanceTimersByTimeAsync(2_000);
+  const claims = h.emitted.filter((e) => e.channel === WORKING_MESSAGE_EVENT && e.data.message);
+  expect(claims).toHaveLength(2);
+  expect(claims[0]!.data.owner).not.toBe(claims[1]!.data.owner);
+  h.finish("build");
+  await Promise.all([first, second]);
+  expect(h.emitted.filter((e) => e.channel === WORKING_MESSAGE_EVENT && !e.data.message)).toHaveLength(2);
+});
+
+it("releases a claim when a waiting-message update throws", async () => {
+  const h = await setup();
+  const task = { id: "build", name: "build", kind: "job", origin: "agent", status: "queued", command: "make", startedAt: 0, requestedAt: Date.now() } as Task;
+  tasks.set(task.id, task);
   const pending = h.wait("build");
   const original = h.ctx.ui.setWorkingMessage;
   let fail = true;
@@ -101,6 +116,7 @@ it("releases a claim when a waiting-message update throws", async () => {
     if (fail) { fail = false; throw new Error("retiring UI"); }
     return original(message);
   };
+  task.name = "renamed";
   await vi.advanceTimersByTimeAsync(1_000);
   await pending;
   expect(h.emitted.some((e) => e.channel === WORKING_MESSAGE_EVENT && !e.data.message)).toBe(true);

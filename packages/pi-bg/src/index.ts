@@ -54,7 +54,7 @@ import type { AgentBeforeSettleEvent, BoundaryResult, ExtensionAPI, ExtensionCon
 import { Row, toneOfTool } from "./transcript-style.ts";
 import { WORKING_MESSAGE_EVENT } from "./working-message.ts";
 import { Type } from "typebox";
-import { elapsed, footerStatus, header, marimoNote, nameFromCommand, outcome, progressText, queueLabel, report, runtime, shortProgress, taskLine, timedOutcome, waitedText } from "./format.ts";
+import { elapsed, footerStatus, header, liveQueueNow, marimoNote, nameFromCommand, outcome, progressText, queueLabel, report, runtime, shortProgress, taskLine, timedOutcome, waitedText } from "./format.ts";
 import { CATALOGUE, FORMAT_NAMES, bar, eta, etaText, percent } from "./progress.ts";
 import { bounded, grep, head, tail } from "./log.ts";
 import { type Kind, type Task, type TaskEvent, isActive, parsePattern, registry } from "./registry.ts";
@@ -339,7 +339,7 @@ export default function piBg(pi: ExtensionAPI) {
   };
   /** `fit ███▌░░░░ 45% · 2:14` for the settle-wait's working message, which has no transcript row. */
   const waitLabel = (t: Task) => {
-    if (t.status === "queued") return `${t.name} ${queueLabel(t)}`;
+    if (t.status === "queued") return `${t.name} ${queueLabel(t, liveQueueNow(t))}`;
     const p = t.status === "running" ? t.progress : undefined;
     const label = p ? `${t.name} ${bar(p.fraction, 8)} ${percent(p)} · ${runtime(t)}` : `${t.name} ${runtime(t)}`;
     return [label, waitedText(t)].filter(Boolean).join(" · ");
@@ -684,9 +684,11 @@ export default function piBg(pi: ExtensionAPI) {
       set: () => {
         if (!live()) return;
         const message = `Waiting on ${label()}…`;
-        waitingMessages.set(owner, message);
-        paint();
-        emit(WORKING_MESSAGE_EVENT, { owner, message });
+        if (waitingMessages.get(owner) !== message) {
+          waitingMessages.set(owner, message);
+          paint();
+          emit(WORKING_MESSAGE_EVENT, { owner, message });
+        }
         // herdr shows the pane working meanwhile; this says the turn only waits, so typing ends it.
         // The names alone, not the ticking times: the hold is sent again only when they change.
         const names = what();

@@ -75,6 +75,25 @@ it("redraws queue reason changes, then execution time without counting the queue
   ]);
 });
 
+it("redraws a new reason immediately within a coarsened clock interval", () => {
+  const rows = new LiveRows();
+  const task = { name: "build", kind: "job", status: "queued", requestedAt: 100_000, startedAt: 0, queueReason: "CPU busy" } as Task;
+  let now = 133_000;
+  const rendered: string[] = [];
+  const line = () => taskState(task, now);
+  rows.track("t", "run", () => rendered.push(line()), line);
+  now = 134_000;
+  rows.tick(() => true);
+  expect(rendered).toEqual([]);
+  task.queueReason = "waiting for memory";
+  rows.tick(() => true);
+  expect(rendered).toEqual(["build queued · waiting for memory · 30s in queue"]);
+  task.status = "killed";
+  task.endedAt = now;
+  rows.tick(() => false);
+  expect(rendered.at(-1)).toContain("34s in queue");
+});
+
 it("a row whose redraw or line throws is dropped", () => {
   const rows = new LiveRows();
   let text = "a";
