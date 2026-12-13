@@ -28,6 +28,10 @@ function queue(): QueueState {
     capacity: capacity(18), sampledAt: now, cpuState: "valid", memory: "healthy",
     intervals: [{ busy: 100, healthy: true }, { busy: 100, healthy: true }], lastBulkLaunch: now - 9_000,
   }, now);
+  // Persisted decisions from older schedulers may still contain the legacy reason.
+  decision.ranks[id(3)] = { load: "bulk", ahead: 0, reason: "bulk-budget" };
+  decision.ranks[id(1)] = { load: "bulk", ahead: 1, reason: "bulk-budget" };
+  decision.winner = id(2);
   return { version: 2, tickets, decision };
 }
 
@@ -41,6 +45,26 @@ describe("queue-v2 state", () => {
     expect(state.decision?.winner).toBe(id(2));
     expect(state.decision?.ranks[id(1)]).toEqual({ load: "bulk", ahead: 1, reason: "bulk-budget" });
     expect(fs.statSync(file).mode & 0o7777).toBe(0o600);
+  });
+
+  it("round-trips a bulk head admitted alongside legacy holders without relaxing FIFO ranks", () => {
+    const { dir } = fixture();
+    const tickets: Ticket[] = [
+      { id: id(1), demand: { load: "bulk" }, joined: now, renewed: now },
+      { id: id(2), demand: { load: "bulk", workers: 1 }, joined: now, renewed: now },
+    ];
+    const decision = choose(tickets, [
+      { name: "slot-1.lock", load: "bulk" }, { name: "slot-2.lock", load: "bulk" },
+    ], {
+      capacity: capacity(18), sampledAt: now, cpuState: "valid", memory: "healthy",
+      intervals: [{ busy: 30, healthy: true }, { busy: 30, healthy: true }], lastBulkLaunch: now - 4_000,
+    }, now);
+    expect(decision.winner).toBe(id(1));
+    expect(decision.ranks[id(1)]).toEqual({ load: "bulk", ahead: 0 });
+    expect(decision.ranks[id(2)]).toEqual({ load: "bulk", ahead: 1, reason: "earlier-in-lane" });
+    const state: QueueState = { version: 2, tickets, decision };
+    writeQueue(dir, uid, state);
+    expect(readQueue(dir, uid)).toEqual(state);
   });
 
   it("drops every expired or future lease and invalidates only on changed membership", () => {

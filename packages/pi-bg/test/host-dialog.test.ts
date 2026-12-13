@@ -39,6 +39,24 @@ describe("host queue", () => {
     expect(host.render(80, 20, theme, now + 15_001).join("\n")).toContain("No recent host data");
   });
 
+  it.each([46, 120, 180])("shows fresh bulk sizing and keeps controls read-only at %i columns", (width) => {
+    const host = new HostQueueView("own");
+    host.update({ ...view(), budget: 16, laneWidth: 2 });
+    const screen = render(host, width);
+    expect(screen).toContain("Bulk sizing 16 workers · Small lane 2");
+    expect(screen).not.toContain("Bulk budget");
+    expect(screen).toContain("j/k move · enter details · tab switch");
+    expect(host.handleInput("x")).toBe(true);
+    host.handleInput("\r");
+    expect(render(host, width)).toContain("h/esc list · tab switch");
+    expect(host.handleInput("x")).toBe(true);
+    const stale = host.render(width, 20, theme, now + 15_001).join("\n");
+    expect(stale).toContain("No recent host data");
+    expect(stale).not.toContain("Bulk sizing");
+    const future = host.render(width, 20, theme, now - 2_001).join("\n");
+    expect(future).not.toContain("Bulk sizing");
+  });
+
   it("switches before dispatch and unsubscribes once on close", () => {
     const unsubscribe = vi.fn();
     const done = vi.fn();

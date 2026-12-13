@@ -46,6 +46,7 @@ function latestDecision(dir: string, uid: number, now: number): HostDecision | u
       const rank = decision.ranks[id];
       return [id, { order, load: rank.load, ahead: rank.ahead, reason: rank.reason && REASONS[rank.reason] }];
     }));
+    // The legacy-named budget is a sizing reference, not an aggregate reservation ceiling.
     return { budget: decision.capacity.bulk, laneWidth: decision.capacity.lane, ranks };
   } catch { return; }
 }

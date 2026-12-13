@@ -13,6 +13,7 @@ export interface HostActivityRow {
 export interface HostView {
   version: 1; sampledAt: number; cpuCount?: number; busyPercent?: number;
   memory: "normal" | "warning" | "critical" | "unknown"; piCores?: number; otherCores?: number;
+  /** Legacy-named bulk sizing reference, not an aggregate reservation ceiling. */
   budget?: number; laneWidth?: number; partial: boolean; jobs: HostActivityRow[];
 }
 export type HostActivityV1 = HostView;
@@ -22,6 +23,7 @@ export interface HostJob {
   load: Load; workers?: number; fraction?: number; progressAt?: number; etaAt?: number; reason?: string; state?: HostActivityRow["state"];
 }
 export interface HostDecision {
+  /** Legacy-named bulk sizing reference, not an aggregate reservation ceiling. */
   budget?: number;
   laneWidth?: number;
   ranks?: Readonly<Record<string, { order: number; load: Load; ahead: number; reason?: string }>>;

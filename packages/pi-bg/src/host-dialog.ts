@@ -106,7 +106,7 @@ export class HostQueueView {
     }
     const summary = fresh ? `CPU ${v.busyPercent === undefined ? "unknown" : `${Math.round(v.busyPercent)}%`}${v.cpuCount === undefined ? "" : ` of ${v.cpuCount}`} · memory ${v.memory} · updated ${age(now - v.sampledAt)} ago` : "Host data unavailable";
     const out = [banner("Host queue · read only", width, theme), row(summary, width, theme)];
-    if (fresh && v.budget && v.laneWidth) out.push(row(`Bulk budget ${v.budget} workers · Small lane ${v.laneWidth}`, width, theme));
+    if (fresh && v.budget && v.laneWidth) out.push(row(`Bulk sizing ${v.budget} workers · Small lane ${v.laneWidth}`, width, theme));
     if (fresh && v.partial) out.push(row("Partial coverage", width, theme));
     if (fresh) out.push(row(`Pi sessions ${cores(v.piCores)} · Other / unattributed ${cores(v.otherCores)}`, width, theme));
     out.push(rule(width, theme));

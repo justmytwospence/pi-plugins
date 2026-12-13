@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import os from "node:os";
 
 export const SAMPLE_MS = 2_000;
-export const COOLDOWN_MS = 10_000;
+export const COOLDOWN_MS = 4_000;
 
 export interface Capacity { cpu: number; bulk: number; lane: number }
 
