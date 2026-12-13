@@ -2,7 +2,7 @@ export const PLAN_STANDARD = `The plan is a handoff. Once approved, it may be im
 - Summary: two or three sentences on the goal and the approach, for the user's review.
 - Decisions: each choice that shapes the work, with the alternative you rejected and why, one line each.
 - Changes: every file to create or change, by its repository-relative path in backticks; for each, the functions, types and signatures to add or change, the exact behavior (inputs, outputs, edge cases, errors, user-facing text and names), and the existing code to reuse, as \`path:line\`.
-- Steps: the order to make the changes in, and where to commit, when it matters.
+- Steps: an ordered numbered list of concise, independently meaningful milestone titles, one first line per milestone. Keep detailed instructions in Changes and Verification; include commit boundaries when they matter.
 - Verification: the exact commands to run and what each must show, and every new or changed test by file and case.
 - Out of scope: what must not change.
 - Handoff notes: facts you verified that the implementer would otherwise rediscover, pitfalls, and the parts of the plan most likely to be wrong.

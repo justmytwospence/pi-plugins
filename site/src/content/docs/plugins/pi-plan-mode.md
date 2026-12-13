@@ -61,7 +61,7 @@ Approval returns the workflow to work without changing approvals. Plans use a ha
 
 When you decline and the agent revises a plan, approval shows a short **What changed** bullet summary followed by the full current plan in normal styling, not a red/green prose diff. Without a supplied summary it says **Plan revised since your last review.** First or identical submissions show no revision summary. Editing the plan in the approval dialog clears any stale agent summary; the full current plan is always authoritative.
 
-Implementation is ordinary chat: implementation, verification and a normal final reply. Optional compaction does not change that.
+Implementation is ordinary chat: implementation, verification and a normal final reply. Optional compaction does not change that. At the actual implementation handoff, plan mode optionally emits `execution:plan:v1` with the approved text, file and session ID. A synchronous subscriber may supply a `pi-todo:seed:v2` custom entry and a short mapping appended to the implementation brief; without a valid response or if the subscriber fails, the original handoff continues. No seed is committed for a draft, declined plan, failed switch or cancelled compaction. The entry is generic session data, not a new approval control; PiFi and standalone operation do not require a subscriber.
 
 ### Choosing who implements
 

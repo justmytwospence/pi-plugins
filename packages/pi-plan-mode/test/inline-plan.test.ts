@@ -1439,6 +1439,39 @@ for (const compact of [false, true]) {
   });
 }
 
+for (const compact of [false, true]) {
+  test(`execution seed is committed at ${compact ? "compact" : "kept"} implementation handoff`, async () => {
+    const h = await setup({ select: [compact ? "Yes, compact plan and implement here" : "Yes, implement here"] });
+    const events: Array<{ sessionId: string; plan: string; planFile: string }> = [];
+    h.mock.eventBus.on("execution:plan:v1", (data: unknown) => {
+      const event = data as { sessionId: string; plan: string; planFile: string; reply: (value: unknown) => void };
+      events.push(event);
+      event.reply({ entry: { type: "custom", customType: "wrong", data: {} }, brief: "bad" });
+      event.reply({
+        entry: { type: "custom", customType: "pi-todo:seed:v2", data: { tasks: [] } },
+        brief: "Milestones: #1",
+      });
+      event.reply({ entry: { type: "custom", customType: "pi-todo:seed:v2", data: {} }, brief: "ignored" });
+    });
+    await h.mock.commands.get("plan")?.handler("", h.context.ctx);
+    writeFileSync(h.inline().planFile, "# Approved\n\n## Steps\n1. One\n2. Two\n");
+    const result = await h.tool(EXIT_TOOL).execute("seed", {}, undefined, undefined, h.context.ctx);
+    assert.equal(events.length, compact ? 0 : 1);
+    const settled = await h.emit("agent_before_settle", { outcome: "completed" });
+    assert.equal(events.length, 1);
+    assert.equal(events[0].sessionId, "s");
+    assert.equal(events[0].planFile, result.details.planFile);
+    assert.match(events[0].plan, /## Steps/u);
+    if (compact) {
+      assert.equal(settled.entries[1].customType, "pi-todo:seed:v2");
+      assert.match(settled.entries[2].content, /Milestones: #1$/u);
+    } else {
+      assert.equal(h.mock.entries.filter((entry) => entry.customType === "pi-todo:seed:v2").length, 1);
+      assert.match(result.content[0].text, /Milestones: #1$/u);
+    }
+  });
+}
+
 for (const outcome of ["aborted", "error"]) {
   test(`compact approval does not implement after an ${outcome} turn`, async () => {
     const h = await setup({ select: ["Yes, compact plan and implement here"] });

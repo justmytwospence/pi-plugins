@@ -1011,7 +1011,8 @@ export default async function plan(pi: ExtensionAPI, dependencies: PlanDependenc
     },
     implementHere: (ctx, approval) => {
       applyDirectEffort(ctx, approval.thinkingLevel);
-      return directImplementationBrief(approval) + buildNote(ctx);
+      const seed = commitExecutionSeed(ctx, approval.plan, approval.planFile);
+      return directImplementationBrief(approval) + buildNote(ctx) + seedBrief(seed);
     },
     phaseChanged: (ctx) => route.phaseChanged(ctx),
     toggleKey: () => configuredPlanModeToggleShortcut(settings),
@@ -1040,6 +1041,7 @@ export default async function plan(pi: ExtensionAPI, dependencies: PlanDependenc
     }
     const { approval } = operation;
     applyDirectEffort(ctx, approval.thinkingLevel);
+    const seed = prepareExecutionSeed(ctx, approval.plan, approval.planFile);
     return {
       entries: [
         {
@@ -1048,11 +1050,12 @@ export default async function plan(pi: ExtensionAPI, dependencies: PlanDependenc
           firstKeptEntryId: null,
           details: { planMode: { direct: approval.planFile } },
         },
+        ...(seed ? [seed.entry] : []),
         transcriptCheckpoint(
           {
             type: "custom_message" as const,
             customType: "plan-mode-implementation",
-            content: directImplementationBrief(approval) + buildNote(ctx),
+            content: directImplementationBrief(approval) + buildNote(ctx) + seedBrief(seed),
             display: true,
             details: { planFile: approval.planFile, lines: approval.plan.split("\n").length },
           },
@@ -2270,8 +2273,11 @@ export default async function plan(pi: ExtensionAPI, dependencies: PlanDependenc
     disposeRun("implemented");
     applyDirectEffort(ctx, target.thinkingLevel);
     const brief = directImplementationBrief({ plan, planFile });
-    if (context === "clear") compactDirect(ctx, planFile, brief);
-    else pi.sendUserMessage(brief);
+    if (context === "clear") compactDirect(ctx, planFile, brief, plan);
+    else {
+      const seed = commitExecutionSeed(ctx, plan, planFile);
+      pi.sendUserMessage(brief + seedBrief(seed));
+    }
   }
 
   function normalizedSpec(ctx: ExtensionContext, spec: ModelSpec, level: ModelSpec["thinkingLevel"]): ModelSpec {
@@ -2287,11 +2293,66 @@ export default async function plan(pi: ExtensionAPI, dependencies: PlanDependenc
       withEffortOrigin("plan-mode", () => pi.setThinkingLevel(normalized.thinkingLevel as never));
   }
 
+  type ExecutionSeed = { entry: { type: "custom"; customType: "pi-todo:seed:v2"; data: unknown }; brief: string };
+
+  function prepareExecutionSeed(
+    ctx: ExtensionContext,
+    plan: string,
+    planFile: string | undefined,
+  ): ExecutionSeed | undefined {
+    const sessionId = ctx.sessionManager.getSessionId?.();
+    if (!sessionId) return undefined;
+    let seed: ExecutionSeed | undefined;
+    let accepting = true;
+    try {
+      pi.events.emit("execution:plan:v1", {
+        sessionId,
+        plan,
+        planFile,
+        reply: (value: unknown) => {
+          if (!accepting || seed || !value || typeof value !== "object") return;
+          const candidate = value as Partial<ExecutionSeed>;
+          if (
+            typeof candidate.brief !== "string" ||
+            !candidate.brief.trim() ||
+            !candidate.entry ||
+            candidate.entry.type !== "custom" ||
+            candidate.entry.customType !== "pi-todo:seed:v2" ||
+            !("data" in candidate.entry)
+          )
+            return;
+          seed = candidate as ExecutionSeed;
+        },
+      });
+    } catch {
+      seed = undefined;
+    } finally {
+      accepting = false;
+    }
+    return seed;
+  }
+
+  function commitExecutionSeed(ctx: ExtensionContext, plan: string, planFile: string | undefined): ExecutionSeed | undefined {
+    const seed = prepareExecutionSeed(ctx, plan, planFile);
+    if (!seed) return undefined;
+    try {
+      pi.appendEntry(seed.entry.customType, seed.entry.data);
+      return seed;
+    } catch {
+      return undefined;
+    }
+  }
+
+  function seedBrief(seed: ExecutionSeed | undefined): string {
+    return seed ? `\n\n${seed.brief}` : "";
+  }
+
   /** Replace only this explicitly requested compaction; never intercept ordinary compaction. */
   function compactDirect(
     ctx: ExtensionCommandContext,
     planFile: string,
     brief: string,
+    plan: string,
     after?: () => Promise<void>,
     isCurrent: () => boolean = () => true,
   ) {
@@ -2332,8 +2393,9 @@ export default async function plan(pi: ExtensionAPI, dependencies: PlanDependenc
             );
             return;
           }
+          const seed = commitExecutionSeed(ctx, plan, planFile);
           if (after) void after();
-          else pi.sendUserMessage(brief);
+          else pi.sendUserMessage(brief + seedBrief(seed));
         },
         onError: fail,
       });
