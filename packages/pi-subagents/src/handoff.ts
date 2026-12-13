@@ -45,6 +45,8 @@ export interface Parcel {
   owed: OwedResult[];
   /** Runs whose result the agent already read. */
   consumed: string[];
+  /** Completed calls retained for deduplication after quiet delivery. */
+  completed?: OwedResult[];
 }
 
 interface Parked extends Parcel {
@@ -91,7 +93,7 @@ export function park(key: string, parcel: Parcel, timeoutMs = ADOPT_TIMEOUT_MS):
   const previous = all.get(key);
   if (previous) {
     clearTimeout(previous.timer);
-    parcel = { calls: [...previous.calls, ...parcel.calls], owed: [...previous.owed, ...parcel.owed], consumed: [...previous.consumed, ...parcel.consumed] };
+    parcel = { calls: [...previous.calls, ...parcel.calls], owed: [...previous.owed, ...parcel.owed], consumed: [...previous.consumed, ...parcel.consumed], completed: [...(previous.completed ?? []), ...(parcel.completed ?? [])] };
   }
   const timer = setTimeout(() => {
     const entry = all.get(key);

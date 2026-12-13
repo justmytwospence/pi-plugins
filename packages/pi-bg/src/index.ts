@@ -886,8 +886,9 @@ export default function piBg(pi: ExtensionAPI) {
     if (x.state === "running") return [{ text: externalLine(x) }];
     const heading = completedReport(externalLine(x));
     if (typeof x.result !== "string") return [heading];
+    const result = x.result;
     pi.events.emit("bg:external-consumed", { id: x.id });
-    return [heading, { text: x.result, markdown: true }];
+    return [heading, { text: result, markdown: true }];
   };
 
   pi.events.on("bg:annotate", (data) => {
@@ -902,6 +903,11 @@ export default function piBg(pi: ExtensionAPI) {
     pill.update();
     emit(ACTIVITY_CHANGED, { id: section.id });
   });
+  pi.events.on("bg:external-consumed", (data) => {
+    const id = (data as { id?: unknown } | undefined)?.id;
+    const x = typeof id === "string" ? externals.get(id) : undefined;
+    if (x) delete x.result;
+  });
   pi.events.on("bg:external", (data) => {
     const d = data as Partial<External> | undefined;
     if (!d?.id || typeof d.id !== "string") return;
@@ -909,11 +915,19 @@ export default function piBg(pi: ExtensionAPI) {
     const x: External = { id: d.id, label: d.label || d.id, state, summary: d.summary, ...(typeof d.result === "string" ? { result: d.result } : {}), ...(d.settle === true ? { settle: true } : {}), updatedAt: Date.now() };
     // Ended outside work is kept a while for a late bg_wait, then forgotten.
     for (const [id, old] of externals) if (old.state !== "running" && x.updatedAt - old.updatedAt > EXTERNAL_KEEP_MS) externals.delete(id);
-    externals.set(x.id, x);
+    // Waiters retain this same object even after being resolved. Updating it in place keeps
+    // their queued snapshots in sync with partial reads and consumption before they resume.
+    const retained = externals.get(x.id);
+    if (retained) {
+      delete retained.result;
+      Object.assign(retained, x);
+    }
+    const current = retained ?? x;
+    externals.set(x.id, current);
     if (state !== "running") {
       for (const w of waiters) {
         if (!w.targets.has(x.id) && !(w.settle && x.settle)) continue;
-        w.externals.push(x);
+        w.externals.push(current);
         w.resolve("done");
       }
     }

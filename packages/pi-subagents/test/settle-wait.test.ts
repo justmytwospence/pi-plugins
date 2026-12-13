@@ -5,6 +5,8 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
+import { createEventBus } from "pi-coding-agent-1-4";
+import bg from "../../pi-bg/src/index.ts";
 import { Child } from "../src/child.ts";
 import subagents from "../src/index.ts";
 import { WORKING_MESSAGE_EVENT } from "../src/working-message.ts";
@@ -20,7 +22,7 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-async function runtime(options: { bg?: boolean; mode?: string } = {}) {
+async function runtime(options: { bg?: boolean; realBg?: boolean; mode?: string } = {}) {
   vi.stubEnv("PI_CODING_AGENT_DIR", mkdtempSync(path.join(tmpdir(), "subagents-settle-")));
   const cwd = mkdtempSync(path.join(tmpdir(), "subagents-settle-cwd-"));
   const children: Child[] = [];
@@ -30,7 +32,8 @@ async function runtime(options: { bg?: boolean; mode?: string } = {}) {
   });
   const h = harness();
   let tool: any;
-  h.pi.registerTool = (t: any) => { if (t.name === "subagent") tool = t; };
+  const tools = new Map<string, any>();
+  h.pi.registerTool = (t: any) => { tools.set(t.name, t); if (t.name === "subagent") tool = t; };
   const events: Array<{ name: string; data: any }> = [];
   const listeners = new Map<string, Array<(data: any) => void>>();
   h.pi.events = {
@@ -41,7 +44,9 @@ async function runtime(options: { bg?: boolean; mode?: string } = {}) {
     },
     on: (name: string, fn: (data: any) => void) => { listeners.set(name, [...(listeners.get(name) ?? []), fn]); return () => undefined; },
   };
+  if (options.realBg) h.pi.events = createEventBus();
   subagents(h.pi);
+  if (options.realBg) bg(h.pi);
   const working: Array<string | undefined> = [];
   const visible: boolean[] = [];
   const ui = Object.assign(fakeUI(), {
@@ -66,7 +71,7 @@ async function runtime(options: { bg?: boolean; mode?: string } = {}) {
   const settled = async () => { for (const handler of h.handlers.get("agent_settled") ?? []) await handler({ type: "agent_settled" }, ctx); };
   const finish = async (index = 0) => { (children[index] as any).finish("done"); await tick(); };
   const shutdown = () => h.emit("session_shutdown", { type: "session_shutdown", reason: "quit" }, ctx);
-  return { h, ui, ctx, state, run, boundary, settled, finish, shutdown, events, working, visible, children };
+  return { h, ui, ctx, state, run, boundary, settled, finish, shutdown, events, working, visible, children, tools };
 }
 
 test("keeps the turn open until the async call ends, then continues the run with its result", async () => {
@@ -140,6 +145,33 @@ test("Esc ends the wait; the result then arrives as a message, once", async () =
   await rt.finish();
   expect(rt.h.messages).toHaveLength(1);
   expect(rt.h.messages[0].message.content).toMatch(/^Subagent "interrupted" finished after/u);
+  expect(rt.h.messages[0].opts).toEqual({ triggerTurn: false });
+  await rt.settled();
+  expect(rt.h.messages).toHaveLength(1);
+  await rt.shutdown();
+});
+
+test("a queued user message interrupts the wait and the late result stays quiet", async () => {
+  const rt = await runtime();
+  await rt.run({ ...explicit, task: "new user message", async: true });
+  setTimeout(() => { rt.state.pending = true; }, 50);
+  expect((await rt.boundary()).continue).toBe(false);
+  rt.state.idle = true;
+  await rt.settled();
+  await rt.finish();
+  expect(rt.h.messages).toHaveLength(1);
+  expect(rt.h.messages[0].opts).toEqual({ triggerTurn: false });
+  await rt.shutdown();
+});
+
+test("does not drain a result into a different session", async () => {
+  const rt = await runtime();
+  await rt.run({ ...explicit, task: "bound session", async: true });
+  await rt.finish();
+  rt.state.idle = true;
+  const other = { ...rt.ctx, sessionManager: { getSessionId: () => "other" } };
+  await rt.h.emit("agent_settled", {}, other);
+  expect(rt.h.messages).toEqual([]);
   await rt.settled();
   expect(rt.h.messages).toHaveLength(1);
   await rt.shutdown();
@@ -154,6 +186,62 @@ test.each([false, true])("a result due during the turn goes into the run at the 
   expect(r.continue).toBe(true);
   expect(r.entries).toHaveLength(1);
   expect(r.entries[0].content).toMatch(/^Subagent "due early" finished after/u);
+  rt.state.idle = true;
+  await rt.settled();
+  expect(rt.h.messages).toEqual([]);
+  await rt.shutdown();
+});
+
+test("reading a queued result removes it from the parallel pi-bg call report", async () => {
+  const rt = await runtime({ bg: true });
+  const started = await rt.run({ ...explicit, task: "read before settle", async: true });
+  const id = started.details.runs[0].id;
+  await rt.finish();
+  const call = rt.events.find((e) => e.name === "bg:external" && /^subagent-call:/u.test(e.data.id))!.data.id;
+  expect(rt.events.filter((e) => e.name === "bg:external" && e.data.id === call).at(-1)!.data.result).toContain("read before settle");
+  await rt.run({ action: "result", id });
+  expect(rt.events.filter((e) => e.name === "bg:external" && e.data.id === call).at(-1)!.data.result).toBeUndefined();
+  expect(rt.events).toContainEqual({ name: "bg:external-consumed", data: { id: `subagent:${id}` } });
+  rt.state.idle = true;
+  await rt.settled();
+  expect(rt.h.messages).toEqual([]);
+  await rt.shutdown();
+});
+
+test("real pi-bg and subagents deduplicate partial reads after quiet delivery", async () => {
+  const rt = await runtime({ realBg: true });
+  let call = "";
+  rt.h.pi.events.on("bg:external", (data: any) => { if (data.id.startsWith("subagent-call:")) call = data.id; });
+  const started = await rt.run({ tasks: ["first member", "second member"].map((task) => ({ ...explicit, task })), async: true });
+  await rt.finish(0);
+  await rt.finish(1);
+  rt.state.idle = true;
+  await rt.settled();
+  expect(rt.h.messages).toHaveLength(1);
+  await rt.run({ action: "result", id: started.details.runs[0].id });
+  const wait = (id: string) => rt.tools.get("bg_wait").execute("wait", { id }, undefined, undefined, rt.ctx);
+  const remaining = JSON.stringify(await wait(call));
+  expect(remaining).not.toContain("first member");
+  expect(remaining).toContain("second member");
+  expect(JSON.stringify(await wait(call))).not.toContain("second member");
+  const member = await wait(`subagent:${started.details.runs[1].id}`);
+  expect(member.content).toHaveLength(1);
+  expect(member.content[0].text).toContain("done");
+  await rt.shutdown();
+});
+
+test("real bg_wait racing a parallel completion excludes an already consumed member", async () => {
+  const rt = await runtime({ realBg: true });
+  let call = "";
+  rt.h.pi.events.on("bg:external", (data: any) => { if (data.id.startsWith("subagent-call:")) call = data.id; });
+  const started = await rt.run({ tasks: ["early member", "late member"].map((task) => ({ ...explicit, task })), async: true });
+  const waiting = rt.tools.get("bg_wait").execute("wait", { id: call }, undefined, undefined, rt.ctx);
+  await rt.finish(0);
+  await rt.run({ action: "result", id: started.details.runs[0].id });
+  await rt.finish(1);
+  const result = JSON.stringify(await waiting);
+  expect(result).not.toContain("early member");
+  expect(result).toContain("late member");
   rt.state.idle = true;
   await rt.settled();
   expect(rt.h.messages).toEqual([]);

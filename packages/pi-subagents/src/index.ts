@@ -642,6 +642,7 @@ export default function subagents(pi: ExtensionAPI) {
   let live = false;
   let lifetime = new AbortController();
   let sessionCtx: ExtensionContext | undefined;
+  let boundSessionKey: string | undefined;
   const safely = (fn: () => void) => {
     if (!live) return;
     try {
@@ -667,6 +668,8 @@ export default function subagents(pi: ExtensionAPI) {
    */
   const consumedResults = new Set<string>();
   const owedResults: OwedResult[] = [];
+  /** Completed call membership survives quiet transcript delivery for later explicit reads. */
+  const completedCalls = new Map<string, OwedResult>();
   /** Async calls whose result is still owed (call id to label): what a turn's end waits for when pi-bg is absent. */
   const pendingCalls = new Map<string, string>();
   /** Calls whose result pi-bg's turn-end wait delivered (bg:external-consumed). */
@@ -681,24 +684,31 @@ export default function subagents(pi: ExtensionAPI) {
     safely(() => pi.events.emit("bg:external", { id, label, state, settle: true, ...(result !== undefined ? { summary: state, result } : {}) }));
   const deliverResult = (content: string, details?: unknown, runs?: Run[], mode?: Details["mode"], note?: string, callId?: string) => {
     if (!live || (callId && consumedCalls.has(callId))) return;
-    owedResults.push({ content, details, runs, mode, ...(note ? { note } : {}), ...(callId ? { callId } : {}) });
+    const item = { content, details, runs, mode, ...(note ? { note } : {}), ...(callId ? { callId } : {}) };
+    if (callId) completedCalls.set(callId, item);
+    owedResults.push(item);
     flushResults(sessionCtx);
   };
   /** Takes the unread owed results as one `subagent-result` message, marking their runs read. */
-  const takeOwed = () => {
+  const takeOwed = (consume = true) => {
     const items = owedResults.splice(0).flatMap((item) => {
       if (!item.runs) return [item];
       const unread = item.runs.filter((run) => !consumedResults.has(run.id));
-      return unread.length ? [{ ...item, runs: unread, content: `${finishedHeadline(item.mode, unread)}\n\n${unread.map(resultText).join("\n\n---\n\n")}${item.note ? `\n\n${item.note}` : ""}`, details: { mode: item.mode, runs: unread.map((run) => view(run, true)) } }] : [];
+      if (!unread.length && !item.note) return [];
+      const content = [unread.length ? `${finishedHeadline(item.mode, unread)}\n\n${unread.map(resultText).join("\n\n---\n\n")}` : undefined, item.note].filter(Boolean).join("\n\n");
+      return [{ ...item, runs: unread, content, details: { mode: item.mode, runs: unread.map((run) => view(run, true)) } }];
     });
     if (!items.length) return undefined;
-    for (const item of items) for (const run of item.runs ?? []) consumedResults.add(run.id);
+    if (consume) for (const item of items) {
+      for (const run of item.runs ?? []) consumedResults.add(run.id);
+      if (item.callId) safely(() => pi.events.emit("bg:external-consumed", { id: item.callId }));
+    }
     return finalReport({ customType: "subagent-result", content: items.map((i) => i.content).join("\n\n---\n\n"), display: true, details: (items.length === 1 ? items[0]?.details : { batches: items.map((i) => i.details) }) as object | undefined }, randomUUID());
   };
-  const flushResults = (c: Pick<ExtensionContext, "isIdle"> | undefined) => {
-    if (!live || holdFlush || !owedResults.length || c?.isIdle?.() === false) return;
-    const message = takeOwed();
-    if (message) safely(() => pi.sendMessage(message, { triggerTurn: true, deliverAs: "followUp" }));
+  const flushResults = (c: ExtensionContext | undefined) => {
+    if (!live || !c || !sessionCtx || sessionKey(c.sessionManager) !== boundSessionKey || sessionKey(sessionCtx.sessionManager) !== boundSessionKey || holdFlush || !owedResults.length || c.isIdle?.() === false) return;
+    const message = takeOwed(false);
+    if (message) safely(() => pi.sendMessage(message, { triggerTurn: false }));
   };
   const lowerIndicator = (c: ExtensionContext) => {
     if (!indicatorRaised) return;
@@ -802,10 +812,25 @@ export default function subagents(pi: ExtensionAPI) {
     flushResults(c);
     scheduleAutoView();
   });
+  const refreshOwedExternal = (id: string) => {
+    for (const item of completedCalls.values()) {
+      if (!item.callId || !item.runs?.some((run) => run.id === id)) continue;
+      const unread = item.runs.filter((run) => !consumedResults.has(run.id));
+      const text = [unread.length ? `${finishedHeadline(item.mode, unread)}\n\n${unread.map(resultText).join("\n\n---\n\n")}` : undefined, item.note].filter(Boolean).join("\n\n") || undefined;
+      callExternal(item.callId, callLabel(item.mode ?? "single", item.runs.map(runLabel)), item.runs.every((run) => run.state.status === "done") ? "done" : "failed", text);
+      if (!text) completedCalls.delete(item.callId);
+    }
+  };
   pi.events.on("bg:external-consumed", (data) => {
     const id = (data as { id?: unknown } | undefined)?.id;
     if (typeof id === "string" && id.startsWith("subagent-call:")) {
       consumedCalls.add(id);
+      const members = completedCalls.get(id)?.runs ?? [];
+      completedCalls.delete(id);
+      for (const run of members) {
+        consumedResults.add(run.id);
+        safely(() => pi.events.emit("bg:external-consumed", { id: `subagent:${run.id}` }));
+      }
       for (let i = owedResults.length - 1; i >= 0; i--) {
         const item = owedResults[i] as OwedResult;
         if (item.callId !== id) continue;
@@ -816,7 +841,10 @@ export default function subagents(pi: ExtensionAPI) {
     }
     if (typeof id !== "string" || !id.startsWith("subagent:")) return;
     const run = runs.get(id.slice("subagent:".length));
-    if (run && run.state.status !== "running") consumedResults.add(run.id);
+    if (run && run.state.status !== "running") {
+      consumedResults.add(run.id);
+      refreshOwedExternal(run.id);
+    }
   });
 
   /** Async runs as outside work pi-bg's bg_wait can wait on; nothing listens without pi-bg. */
@@ -831,7 +859,7 @@ export default function subagents(pi: ExtensionAPI) {
         id: `subagent:${run.id}`,
         label: `${runLabel(run)} · ${run.agent}`,
         state: !done ? "running" : run.state.status === "done" ? "done" : "failed",
-        ...(done ? { summary: `${run.state.status} after ${elapsed}s${chain && chain.step < chain.of ? after : ""}`, result: resultText(run) } : {}),
+        ...(done ? { summary: `${run.state.status} after ${elapsed}s${chain && chain.step < chain.of ? after : ""}`, ...(!consumedResults.has(run.id) ? { result: resultText(run) } : {}) } : {}),
       }),
     );
   };
@@ -1224,7 +1252,7 @@ export default function subagents(pi: ExtensionAPI) {
     for (const run of runs.values()) if (run.child && run.state.status === "running" && !taken.has(run.id)) calls.push({ mode: "single", runs: [run], notStarted: 0 });
     for (const run of runs.values()) unbindRun(run);
     for (const call of calls) for (const run of call.runs) runs.delete(run.id);
-    park(key, { calls, owed: owedResults.splice(0), consumed: [...consumedResults] });
+    park(key, { calls, owed: owedResults.splice(0), consumed: [...consumedResults], completed: [...completedCalls.values()] });
   };
 
   /** Takes over a call the previous runtime of this session parked: its runs are ours, and so is its result message. */
@@ -1265,8 +1293,9 @@ export default function subagents(pi: ExtensionAPI) {
         } else callExternal(callId, callName, "failed");
         return;
       }
-      const text = `${finishedHeadline(call.mode, call.runs)}\n\n${call.runs.map(resultText).join("\n\n---\n\n")}${note ? `\n\n${note}` : ""}`;
-      deliverResult(text, { mode: call.mode, runs: call.runs.map((r) => view(r, true)) }, call.runs, call.mode, note, callId);
+      const unread = call.runs.filter((run) => !consumedResults.has(run.id));
+      const text = unread.length ? `${finishedHeadline(call.mode, unread)}\n\n${unread.map(resultText).join("\n\n---\n\n")}${note ? `\n\n${note}` : ""}` : note ? `Subagent ${call.mode}: ${note.slice(1, -1)}` : undefined;
+      if (text) deliverResult(text, unread.length ? { mode: call.mode, runs: unread.map((r) => view(r, true)) } : undefined, unread.length ? unread : undefined, call.mode, note, callId);
       callExternal(callId, callName, call.runs.every((r) => r.state.status === "done") ? "done" : "failed", text);
     });
   };
@@ -1275,6 +1304,13 @@ export default function subagents(pi: ExtensionAPI) {
   const adoptParcel = (parcel: Parcel) => {
     for (const id of parcel.consumed) consumedResults.add(id);
     owedResults.push(...parcel.owed);
+    for (const item of parcel.completed ?? parcel.owed) if (item.callId) {
+      completedCalls.set(item.callId, item);
+      const number = /^subagent-call:(\d+)$/u.exec(item.callId);
+      if (number) holdCount = Math.max(holdCount, Number(number[1]));
+      if (item.runs?.length) refreshOwedExternal(item.runs[0]!.id);
+      else callExternal(item.callId, callLabel(item.mode ?? "single", []), "failed", item.content);
+    }
     for (const call of parcel.calls) adoptCall(call);
   };
 
@@ -1318,6 +1354,7 @@ export default function subagents(pi: ExtensionAPI) {
     preparing.clear();
     live = true;
     sessionCtx = ctx;
+    boundSessionKey = sessionKey(ctx.sessionManager);
     config = loadConfig("pi-subagents", DEFAULT_CONFIG, ctx.cwd);
     // The guidelines are part of the tool's registration: a project's `delegation` re-registers it.
     if (delegationOf(config) !== registeredDelegation) registerSubagentTool(delegationOf(config));
@@ -1411,12 +1448,14 @@ export default function subagents(pi: ExtensionAPI) {
     safely(() => pi.events.emit(ACTIVITY_GONE, { id: ownSource.id }));
     live = false;
     owedResults.length = 0;
+    completedCalls.clear();
     consumedResults.clear();
     pendingCalls.clear();
     consumedCalls.clear();
     settleWaiting = false;
     indicatorRaised = false;
     sessionCtx = undefined;
+    boundSessionKey = undefined;
     boundUI = undefined;
     // The UI may already be gone; each part still lets go of its timers and listeners.
     for (const part of [widget, fleet]) {
@@ -1492,7 +1531,11 @@ export default function subagents(pi: ExtensionAPI) {
           }
           const note = interruptedNote(run);
           if (action === "result") {
-            if (found.live && run.state.status !== "running") consumedResults.add(run.id);
+            if (run.state.status !== "running") {
+              consumedResults.add(run.id);
+              refreshOwedExternal(run.id);
+              safely(() => pi.events.emit("bg:external-consumed", { id: `subagent:${run.id}` }));
+            }
             const output = savedOutput(run);
             const provenance = run.source?.model === "default" ? ` · ${run.model} (parent) · ${run.thinking}` : "";
             const text = `[${runLabel(run)} · ${run.agent}${provenance} · ${run.state.status}]\n\n${truncateOutput(output || "(no output yet)", run.outputPath)}${run.note ? `\n\n${run.note}` : ""}${note ? `\n\n${note}` : ""}`;
@@ -1693,11 +1736,11 @@ export default function subagents(pi: ExtensionAPI) {
               activeCalls.delete(active);
               pendingCalls.delete(callId);
               safely(() => pi.events.emit("herdr:background", { active: false, id: hold }));
-              const text = list.filter(Boolean).map(resultText).join("\n\n---\n\n");
               if (owner.signal.aborted) return;
-              const content = `${finishedHeadline(mode, list.filter(Boolean))}\n\n${text}`;
-              deliverResult(content, { mode, runs: list.filter(Boolean).map((r) => view(r, true)) }, list.filter(Boolean), mode, undefined, callId);
-              callExternal(callId, callName, list.filter(Boolean).every((r) => r.state.status === "done") ? "done" : "failed", content);
+              const unread = list.filter((run) => run && !consumedResults.has(run.id));
+              const content = unread.length ? `${finishedHeadline(mode, unread)}\n\n${unread.map(resultText).join("\n\n---\n\n")}` : undefined;
+              if (content) deliverResult(content, { mode, runs: unread.map((r) => view(r, true)) }, unread, mode, undefined, callId);
+              callExternal(callId, callName, list.every((r) => r.state.status === "done") ? "done" : "failed", content);
             })
             .catch((error: unknown) => {
               backgroundCount--;
@@ -1807,23 +1850,32 @@ export default function subagents(pi: ExtensionAPI) {
         // Every run is exactly two clipped rows, so the block never changes height or reflows
         // while runs progress: identity left and stats flush right, then what the run is doing
         // (or ended with) below. Only expanded output wraps.
-        const rows: Row[] = [];
-        for (const r of d.runs) {
-          rows.push({
-            left: `${icon(r.status)} ${theme.fg("accent", runLabel(r))}${sep}${r.agent}${sep}${shortModel(r.model)}${modelSourceMark(r.source, theme)}${r.note ? theme.fg("dim", ` (${r.note})`) : ""}${sep}${r.thinking}`,
-            right: [formatElapsed(r.seconds * 1000), `${r.turns} turns`, ...(r.cost ? [`$${r.cost.toFixed(3)}`] : []), r.id],
-          });
-          const detail = r.error
-            ? theme.fg("error", flat(r.error))
-            : r.status === "running"
-              ? theme.fg("dim", flat(r.activity ?? "starting…"))
-              : theme.fg("dim", flat(r.output?.split("\n").find((l) => l.trim()) ?? r.task));
-          rows.push({ left: `  ${theme.fg("muted", "↳")} ${detail}` });
-          if (expanded && r.output) rows.push({ left: "", markdown: r.output.split("\n").slice(0, 40).join("\n"), indent: 4 });
-        }
-        const body = new RowsText(rows, (text) => theme.fg("dim", text));
-        if (!expanded) return body;
-        return new Block(theme, () => ({ tone: runsTone(d.runs), title: "Subagent", body, expanded: true }));
+        const buildBody = () => {
+          const rows: Row[] = [];
+          for (const evidence of d.runs) {
+            const liveRun = evidence.status === "running" ? runs.get(evidence.id) : undefined;
+            const r = liveRun ? view(liveRun, true) : evidence;
+            rows.push({
+              left: `${icon(r.status)} ${theme.fg("accent", runLabel(r))}${sep}${r.agent}${sep}${shortModel(r.model)}${modelSourceMark(r.source, theme)}${r.note ? theme.fg("dim", ` (${r.note})`) : ""}${sep}${r.thinking}`,
+              right: [formatElapsed(r.seconds * 1000), `${r.turns} turns`, ...(r.cost ? [`$${r.cost.toFixed(3)}`] : []), r.id],
+            });
+            const detail = r.error
+              ? theme.fg("error", flat(r.error))
+              : r.status === "running"
+                ? theme.fg("dim", flat(r.activity ?? "starting…"))
+                : theme.fg("dim", flat(r.output?.split("\n").find((l) => l.trim()) ?? r.task));
+            rows.push({ left: `  ${theme.fg("muted", "↳")} ${detail}` });
+            if (expanded && r.output) rows.push({ left: "", markdown: r.output.split("\n").slice(0, 40).join("\n"), indent: 4 });
+          }
+          return new RowsText(rows, (text) => theme.fg("dim", text));
+        };
+        return {
+          invalidate() {},
+          render(width: number) {
+            const body = buildBody();
+            return expanded ? new Block(theme, () => ({ tone: runsTone(d.runs), title: "Subagent", body, expanded: true })).render(width) : body.render(width);
+          },
+        };
       },
     });
     runTool = subagentTool.execute;
@@ -1835,7 +1887,12 @@ export default function subagents(pi: ExtensionAPI) {
     const d = message.details;
     const runs = d?.runs ?? d?.batches?.flatMap((b) => b.runs ?? []) ?? [];
     const text = typeof message.content === "string" ? message.content : message.content.map((p) => (p.type === "text" ? p.text : "")).join("\n");
-    return messageView(theme, message, options, { tone: runsTone(runs), title: text.trim().split("\n")[0] || "Subagent result" });
+    const title = text.trim().split("\n")[0] || "Subagent result";
+    if (!options.expanded) {
+      const summary = runs.length > 1 ? runs.map((run) => `${runLabel(run)} · ${run.status} · ${formatElapsed(run.seconds * 1000)}`).join("; ") : title;
+      return new RowLine(theme, () => ({ tone: runsTone(runs), title: summary }));
+    }
+    return messageView(theme, message, options, { tone: runsTone(runs), title });
   });
   // status and result only read run records; run, steer, stop and resume start or control agents.
   declareReadOnlyCalls(pi.events, "subagent", subagentCallReadOnly);

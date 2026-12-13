@@ -7,7 +7,7 @@ import path from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
 import { Child } from "../src/child.ts";
 import { transcriptWriter } from "../src/conversation.ts";
-import { ADOPT_TIMEOUT_MS, adopt, isParked } from "../src/handoff.ts";
+import { ADOPT_TIMEOUT_MS, adopt, isParked, park } from "../src/handoff.ts";
 import subagents, { RESUME_FOOTER, RESUME_HEADING, recordedRun, recordedStatus, resumeTask } from "../src/index.ts";
 import { harness } from "./harness.ts";
 import { fakeUI } from "./ui-helpers.ts";
@@ -63,20 +63,37 @@ function session() {
     } }, on: () => () => undefined };
     subagents(h.pi);
     const ui = fakeUI();
-    const ctx = h.ctx({ cwd, ui, model: { provider: "p", id: "m" }, isIdle: () => true, sessionManager });
+    const state = { idle: true };
+    const ctx = h.ctx({ cwd, ui, model: { provider: "p", id: "m" }, isIdle: () => state.idle, sessionManager });
     await h.emit("session_start", { type: "session_start", reason: "startup" }, ctx);
     const run = (params: any, signal?: AbortSignal) => tool.execute("call", params, signal, undefined, ctx);
     const shutdown = async (reason?: string) => {
       await h.emit("session_shutdown", { type: "session_shutdown", ...(reason ? { reason } : {}) }, ctx);
       ended = true;
     };
-    return { h, ctx, ui, run, shutdown, stale, events, tool };
+    return { h, ctx, ui, run, shutdown, stale, events, tool, state };
   }
   return { agentDir, cwd, file, entries, children, stop, records, runtime };
 }
 
 const healthNotice = (at = Date.now()): System1Notice => ({ version: 1, at, kind: "provider_failed", waterfall: ["jev"], backend: "jev", code: "rate_limited" });
 const childNotice = (child: Child, notice: System1Notice) => (child as any).onLine(JSON.stringify({ type: "extension_ui_request", id: "notice-1", method: "notify", message: encodeSystem1Notice(notice) }));
+
+test("quietly delivered call membership survives reload and is cleared on explicit read", async () => {
+  const s = session();
+  const first = await s.runtime();
+  const started = await first.run({ ...explicit, task: "quiet reload", async: true });
+  (s.children[0] as any).finish("done");
+  await tick();
+  expect(first.h.messages).toHaveLength(1);
+  await first.shutdown("reload");
+  const second = await s.runtime();
+  const calls = () => second.events.filter((event) => event.name === "bg:external" && event.data.id.startsWith("subagent-call:"));
+  expect(calls().at(-1)?.data.result).toContain("quiet reload");
+  await second.run({ action: "result", id: started.details.runs[0].id });
+  expect(calls().at(-1)?.data.result).toBeUndefined();
+  await second.shutdown("quit");
+});
 
 test("RPC notices queued during reload flush only to the adopter, bounded to the newest eight", async () => {
   const s = session();
@@ -260,6 +277,57 @@ test("a parallel call keeps its unread members together across a reload and note
   await second.shutdown("quit");
 });
 
+test("reload preserves the queued warning without republishing consumed members", async () => {
+  const s = session();
+  const first = await s.runtime();
+  writeProjectConfig(s.cwd, "pi-subagents.json", { concurrency: 1 });
+  await first.run({ tasks: ["first member", "second member", "third member"].map((task) => ({ ...explicit, task })), async: true });
+  (s.children[0] as any).finish("done");
+  await vi.waitFor(() => expect(s.children).toHaveLength(2));
+  const firstId = s.entries.find((e) => e.customType === "subagents:run" && e.data.task === "first member")!.data.id;
+  await first.run({ action: "result", id: firstId });
+  await first.shutdown("reload");
+  const second = await s.runtime();
+  const publications = second.events.filter((e) => e.name === "bg:external" && e.data.id === `subagent:${firstId}`);
+  expect(publications.length).toBeGreaterThan(0);
+  expect(publications.every((e) => e.data.result === undefined)).toBe(true);
+  (s.children[1] as any).finish("done");
+  const secondId = s.entries.find((e) => e.customType === "subagents:run" && e.data.task === "second member")!.data.id;
+  await second.run({ action: "result", id: secondId });
+  await tick();
+  await macrotask();
+  expect(second.h.messages).toHaveLength(1);
+  expect(second.h.messages[0].message.content).toContain("1 queued task never started: the session reloaded first.");
+  expect(second.h.messages[0].message.content).not.toContain("first member");
+  expect(second.h.messages[0].message.content).not.toContain("second member");
+  expect(second.events.some((e) => e.name === "bg:external" && e.data.id.startsWith("subagent-call:") && e.data.result?.includes("1 queued task never started"))).toBe(true);
+  await second.shutdown("quit");
+});
+
+test("reading the last completed member before delivery preserves the queued warning once", async () => {
+  const s = session();
+  const first = await s.runtime();
+  writeProjectConfig(s.cwd, "pi-subagents.json", { concurrency: 1 });
+  await first.run({ tasks: ["started", "queued"].map((task) => ({ ...explicit, task })), async: true });
+  await first.shutdown("reload");
+  const second = await s.runtime();
+  second.state.idle = false;
+  (s.children[0] as any).finish("done");
+  await tick();
+  await macrotask();
+  expect(second.h.messages).toHaveLength(0);
+  const id = s.entries.find((e) => e.customType === "subagents:run" && e.data.task === "started")!.data.id;
+  await second.run({ action: "result", id });
+  const call = second.events.filter((e) => e.name === "bg:external" && e.data.id.startsWith("subagent-call:")).at(-1)!.data;
+  expect(call.result).toBe("[1 queued task never started: the session reloaded first.]");
+  second.state.idle = true;
+  await second.h.emit("agent_settled", {}, second.ctx);
+  await second.h.emit("agent_settled", {}, second.ctx);
+  expect(second.h.messages).toHaveLength(1);
+  expect(second.h.messages[0].message.content).toBe(call.result);
+  await second.shutdown("quit");
+});
+
 test.each([["new", "stopped: session replaced (/new)"], ["resume", "stopped: session replaced (/resume)"], ["fork", "stopped: session replaced (/fork)"], ["quit", "stopped: pi quit"]])("a %s shutdown stops running children after recording that it did", async (reason, error) => {
   const s = session();
   const first = await s.runtime();
@@ -290,6 +358,21 @@ function oldRun(s: ReturnType<typeof session>, over: Record<string, unknown> = {
   s.entries.push({ customType: "subagents:run", data });
   return data as typeof data & { id: string; outputPath: string };
 }
+
+test("reading a restored completed record suppresses its parked owed result", async () => {
+  const s = session();
+  const record = oldRun(s, { status: "done" });
+  writeFileSync(record.outputPath, "Restored output");
+  const run = recordedRun({ ...record, status: "done" })!;
+  park(s.file, { calls: [], consumed: [], owed: [{ content: "old report", details: undefined, runs: [run], mode: "single" }] });
+  const next = await s.runtime();
+  const result = await next.run({ action: "result", id: record.id });
+  expect(result.content[0].text).toContain("Restored output");
+  expect(next.events).toContainEqual({ name: "bg:external-consumed", data: { id: `subagent:${record.id}` } });
+  await macrotask();
+  expect(next.h.messages).toEqual([]);
+  await next.shutdown("quit");
+});
 
 test("a record still saying running that no runtime owns reads as lost; status, result, steer and stop on recorded runs", async () => {
   const s = session();

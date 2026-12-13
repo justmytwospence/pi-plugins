@@ -8,7 +8,7 @@ import subagents from "../src/index.ts";
 import { FAMILY_CHANNEL, type FamilyService, type PreparedAgent } from "../src/family-contract.ts";
 import { SUBAGENT_ENV_CHANNEL } from "../src/child.ts";
 import { harness } from "./harness.ts";
-import { fakeUI, normalFocus } from "./ui-helpers.ts";
+import { fakeUI, normalFocus, plain } from "./ui-helpers.ts";
 import { projectConfigFile } from "../src/project-config.ts";
 
 /** Write a plugin setting where the plugin reads it: this project's directory under ~/.pi/agent/projects. */
@@ -912,6 +912,20 @@ test.each(["before queue", "after queue"])("reading a completed result %s suppre
   x.ctx.isIdle = () => true;
   await x.h.emit("agent_settled", {}, x.ctx);
   expect(x.h.messages).toHaveLength(0);
+  await x.shutdown();
+});
+
+test("the original async row renders live completion without changing its evidence", async () => {
+  const x = await setup();
+  x.ctx.isIdle = () => false;
+  const launch = await x.run({ ...explicit, task: "live row", async: true });
+  const tool = x.tools.get("subagent");
+  const row = tool.renderResult(launch, { expanded: false }, plain);
+  expect(launch.details.runs[0].status).toBe("running");
+  (x.children[0] as any).finish("failed", "visible blocker");
+  await tick();
+  expect(row.render(160).join("\n")).toContain("visible blocker");
+  expect(launch.details.runs[0].status).toBe("running");
   await x.shutdown();
 });
 

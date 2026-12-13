@@ -1,12 +1,15 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, beforeAll, expect, test, vi } from "vitest";
+import { initTheme } from "@earendil-works/pi-coding-agent";
+import { plain } from "./ui-helpers.ts";
 import subagents from "../src/index.ts";
 import { setPiInvocation } from "../src/child.ts";
 import { readTranscriptCheckpoint } from "../src/transcript-contract.ts";
 import { harness } from "./harness.ts";
 
+beforeAll(() => initTheme("dark"));
 afterEach(() => { setPiInvocation(undefined); vi.unstubAllEnvs(); });
 
 const checkpoint = (record: any) => readTranscriptCheckpoint(JSON.parse(JSON.stringify(record)).details);
@@ -22,6 +25,22 @@ async function setup(fixture: string) {
   await h.emit("session_start", { type: "session_start" }, ctx);
   return { h, ctx, run: (id: string, params: object) => tool.execute(id, params, undefined, undefined, ctx) };
 }
+
+test("completion cards show only the status line until expanded", () => {
+  const h = harness();
+  let render: any;
+  h.pi.registerMessageRenderer = (name: string, fn: any) => { if (name === "subagent-result") render = fn; };
+  subagents(h.pi);
+  const message = { content: 'Subagent "Audit" failed after 3s:\n\n[Audit · reviewer · provider/model · high · failed]\n\nFull failure details', details: { runs: [{ status: "failed" }] }, timestamp: Date.now() };
+  const theme = { ...plain, bg: (_color: string, text: string) => text };
+  const compact = render(message, { expanded: false }, theme).render(120);
+  expect(compact).toHaveLength(1);
+  expect(compact[0]).toContain('Subagent "Audit" failed after 3s');
+  expect(compact.join("\n")).not.toContain("provider/model");
+  const expanded = render(message, { expanded: true }, theme).render(120).join("\n");
+  expect(expanded).toContain("Full failure details");
+  expect(expanded).toContain("provider/model");
+});
 
 test("foreground and retrieved results persist reports while status remains plain", async () => {
   const { h, ctx, run } = await setup("fake-pi.mjs");
