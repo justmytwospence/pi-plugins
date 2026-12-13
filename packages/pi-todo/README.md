@@ -12,15 +12,23 @@ pi -e ./packages/pi-todo/index.ts
 
 For a persistent local install, use `pi install /absolute/path/to/packages/pi-todo`. Do not enable the upstream and suite copies together.
 
-## Widget
+## Execution memory
 
-`ctrl+shift+t` collapses or expands the widget. The collapsed view is one heading plus a blank spacer, for example:
+Use `todo` when outstanding requirements, handoffs, or parallel work are hard to retain; straightforward work needs no todo calls. Batch related changes with `apply`:
 
-```text
-● Todos (1/3)  ctrl+shift+t to expand
+```ts
+todo({ action: "apply", goal: "Ship the parser", criteria: ["Tests pass"], items: [{ subject: "Implement parser" }, { subject: "Verify tests", after: [1] }] })
 ```
 
-Expanded tasks retain the configurable row budget, status glyphs, dependencies, and overflow summary. Completed tasks hide on the next agent turn. `/todos` prints the full list grouped by status. The tool also works without an interactive UI.
+An item without an `id` is added; an item with an `id` patches it. IDs in dependencies may refer to existing or earlier added items. The example assumes an empty list with next ID 1; use returned IDs otherwise. `list` shows the execution view and `get` shows item details. See [the tool reference](docs/tool-schema.md) for validation and legacy actions.
+
+An approved plan can seed milestones when pi-plan-mode is present and the plan is eligible. Optional links to background jobs, subagents, or PiFi sessions are attribution, not launches or automatic acceptance: the parent reviews returned work and records evidence. PiFi session IDs are added manually from the existing dispatch workflow; no PiFi core change is required. Completing a checklist does not certify its acceptance criteria.
+
+## Widget
+
+New objectives created with `apply` or an approved plan start collapsed when the toggle is enabled; legacy lists retain their existing behavior. `ctrl+shift+t` collapses or expands the widget. The collapsed heading shows progress and the active or first ready item, or a blocker when nothing is actionable. With the toggle disabled, new objectives start expanded.
+
+Expanded tasks retain the configurable row budget, status glyphs, dependencies, and overflow summary. Completed tasks hide on the next agent turn. `/todos` shows the full execution view. The tool also works without an interactive UI.
 
 ## Config
 

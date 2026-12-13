@@ -1,4 +1,5 @@
 import type { Task, TaskAction, TaskMutationParams, TaskStatus } from "../tool/types.ts";
+import { applyExecution, executionReadinessError, linkedCompletionError, type ExecutionIdentity } from "./execution.ts";
 import { isTransitionValid } from "./invariants.ts";
 import type { TaskState } from "./state.ts";
 import { detectCycle } from "./task-graph.ts";
@@ -13,6 +14,7 @@ import { detectCycle } from "./task-graph.ts";
  * `op.kind === "error"` without a side-channel boolean.
  */
 export type Op =
+	| { kind: "apply"; created: number[]; changed: number[] }
 	| { kind: "create"; taskId: number }
 	| { kind: "update"; id: number; fromStatus: TaskStatus; toStatus: TaskStatus; changed: boolean }
 	| { kind: "delete"; id: number; subject: string }
@@ -73,8 +75,10 @@ function taskChanged(before: Task, after: Task): boolean {
  * dangling/deleted blockedBy, self-block, cycles). Decision: validation stays
  * in-reducer.
  */
-export function applyTaskMutation(state: TaskState, action: TaskAction, params: TaskMutationParams): ApplyResult {
+export function applyTaskMutation(state: TaskState, action: TaskAction, params: TaskMutationParams, identity?: ExecutionIdentity): ApplyResult {
 	switch (action) {
+		case "apply":
+			return identity ? applyExecution(state, params, identity) : errorResult(state, "apply requires objective identity");
 		case "create": {
 			if (!params.subject?.trim()) {
 				return errorResult(state, "subject required for create");
@@ -99,7 +103,7 @@ export function applyTaskMutation(state: TaskState, action: TaskAction, params: 
 
 			const newTasks = [...state.tasks, newTask];
 			return {
-				state: { tasks: newTasks, nextId: state.nextId + 1 },
+				state: { ...state, tasks: newTasks, nextId: state.nextId + 1 },
 				op: { kind: "create", taskId: newTask.id },
 			};
 		}
@@ -173,8 +177,14 @@ export function applyTaskMutation(state: TaskState, action: TaskAction, params: 
 
 			const newTasks = [...state.tasks];
 			newTasks[idx] = updated;
+			if (state.execution) {
+				const linked = linkedCompletionError(current, updated, identity?.lookup);
+				if (linked) return errorResult(state, linked);
+				const readiness = executionReadinessError(newTasks, state.tasks);
+				if (readiness) return errorResult(state, readiness);
+			}
 			return {
-				state: { tasks: newTasks, nextId: state.nextId },
+				state: { ...state, tasks: newTasks, nextId: state.nextId },
 				op: {
 					kind: "update",
 					id: updated.id,
@@ -213,7 +223,7 @@ export function applyTaskMutation(state: TaskState, action: TaskAction, params: 
 			const newTasks = [...state.tasks];
 			newTasks[idx] = updated;
 			return {
-				state: { tasks: newTasks, nextId: state.nextId },
+				state: { ...state, tasks: newTasks, nextId: state.nextId },
 				op: { kind: "delete", id: updated.id, subject: updated.subject },
 			};
 		}

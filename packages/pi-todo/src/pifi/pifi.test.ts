@@ -87,6 +87,35 @@ describe("todo pifi adapter", () => {
   });
 });
 
+describe("execution entries", () => {
+  it("renders seed and view entries with the same projection as tool details and restores without effects", () => {
+    const { ctx, contributions } = makeCtx(true, ["ui.nodes.v2", "adapter.trackers.v1"]);
+    const tasks = [{ id: 1, subject: "Build", status: "pending", viewStatus: "waiting" }, { id: 2, subject: "Review", status: "in_progress", viewStatus: "review" }];
+    adapter.onEntry({ type: "custom", customType: "pi-todo:seed:v2", data: { tasks, nextId: 3 } }, ctx);
+    const seed = structuredClone(contributions);
+    expect(seed.at(-1)?.value).toMatchObject({ tracker: { count: "0/2", status: "idle" }, mobileFallback: "[ ] Build (waiting)\n[~] Review (review)" });
+    contributions.length = 0;
+    adapter.onEntry({ type: "custom", customType: "pi-todo:view:v2", data: { tasks, execution: {} } }, ctx);
+    expect(contributions).toEqual(seed);
+    contributions.length = 0;
+    adapter.onToolEnd({ ...end("todo", {}), details: { tasks, execution: {} } }, ctx);
+    expect(contributions).toEqual(seed);
+    contributions.length = 0;
+    adapter.onRestore(ctx);
+    expect(contributions).toEqual(seed);
+    adapter.onEntry({ type: "custom", customType: "pi-todo:view:v2", data: { tasks: [] } }, ctx);
+    expect(contributions.at(-1)).toEqual({ id: "todo-tracker", value: null });
+  });
+
+  it("ignores unrelated, malformed and failed updates", () => {
+    const { ctx, panels } = makeCtx();
+    adapter.onEntry({ type: "custom", customType: "unknown", data: { tasks: [] } }, ctx);
+    adapter.onEntry({ type: "custom", customType: "pi-todo:view:v2", data: { tasks: null } }, ctx);
+    adapter.onToolEnd({ ...end("todo", {}), isError: true, details: { tasks: [] } }, ctx);
+    expect(panels).toEqual([]);
+  });
+});
+
 describe("contract v2", () => {
   const V2 = ["tool.views.v1", "ui.nodes.v2", "adapter.trackers.v1", "interaction.kinds.v1"];
   const tasks = [

@@ -12,14 +12,15 @@
  * continue to import from `./todo.js`.
  */
 
+import { randomUUID } from "node:crypto";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { appendReport, registerReportRenderer } from "./src/transcript-style.ts";
 import { loadConfig, validateGuidanceFields } from "./config.ts";
 import { formatStatusLabel, t } from "./state/i18n-bridge.ts";
-import { selectTasksByStatus, selectTodoCounts, selectVisibleTasks } from "./state/selectors.ts";
+import { selectTasksByStatus, selectTodoCounts, selectVisibleTasks, type WorkLookup } from "./state/selectors.ts";
 import { applyTaskMutation } from "./state/state-reducer.ts";
 import { commitState, getRenderState, getState, sid } from "./state/store.ts";
-import { buildToolResult } from "./tool/response-envelope.ts";
+import { buildToolResult, executionReport } from "./tool/response-envelope.ts";
 import {
 	COMMAND_NAME,
 	ERR_REQUIRES_INTERACTIVE,
@@ -53,29 +54,31 @@ export { TOOL_NAME } from "./tool/types.ts";
 // Tool registration
 // ---------------------------------------------------------------------------
 
-export const DEFAULT_PROMPT_SNIPPET = "Manage a task list to track multi-step progress";
+export const DEFAULT_PROMPT_SNIPPET = "Optional execution memory for long or parallel work";
 export const DEFAULT_PROMPT_GUIDELINES: string[] = [
-	"Use `todo` for complex work with 3+ steps, when the user gives you a list of tasks, or immediately after receiving new instructions to capture requirements. Skip it for single trivial tasks and purely conversational requests.",
-	"When starting a task from the todo list, mark it in_progress BEFORE beginning work. Mark it completed IMMEDIATELY when done — never batch completions. Exactly one task in_progress at a time.",
-	"Never mark a task completed if tests are failing, the implementation is partial, or you hit unresolved errors — keep it in_progress and create a new task for the blocker instead.",
+	"Use todo only when requirements, handoffs or parallel work are hard to retain. Reuse an approved checklist. Batch related changes with apply; skip routine progress bookkeeping.",
+	"Keep acceptance, decisions and blockers short. Work on ready items while waiting. Review returned work and verify requirements before claiming completion.",
 ];
 
-export function registerTodoTool(pi: ExtensionAPI): void {
+export function registerTodoTool(pi: ExtensionAPI, work?: (sessionId: string) => WorkLookup): void {
 	const guidance = validateGuidanceFields(loadConfig().guidance);
 	pi.registerTool({
 		name: TOOL_NAME,
 		label: TOOL_LABEL,
 		description:
-			"Manage a task list for tracking multi-step progress. Actions: create (new task), update (change status/fields/dependencies), list (all tasks, optionally filtered by status), get (single task details), delete (tombstone), clear (reset all). Status: pending → in_progress → completed, plus deleted tombstone (list hides deleted unless includeDeleted). Change status with update, the task id and the target status, e.g. {\"action\":\"update\",\"id\":3,\"status\":\"in_progress\",\"activeForm\":\"writing tests\"}; an update without a mutable field is rejected. Subject: short and imperative; description: long-form detail. blockedBy dependencies reject cycles.",
+			"Track an objective, milestones and readiness. Apply batches: an item with no ID adds it; an ID patches it. List shows actionable work; get shows one item. Legacy single-item actions remain available.",
 		promptSnippet: guidance.promptSnippet ?? DEFAULT_PROMPT_SNIPPET,
 		promptGuidelines: guidance.promptGuidelines ?? DEFAULT_PROMPT_GUIDELINES,
 		parameters: TodoParamsSchema,
 		renderShell: "self",
 
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-			const result = applyTaskMutation(getState(sid(ctx)), params.action, params as TaskMutationParams);
-			commitState(sid(ctx), result.state);
-			return buildToolResult(params.action, params as TaskMutationParams, result.state, result.op);
+			const sessionId = sid(ctx);
+			const lookup = work?.(sessionId);
+			const input = params as TaskMutationParams;
+			const result = applyTaskMutation(getState(sessionId), params.action, input, { id: randomUUID(), sessionId, lookup });
+			if (result.op.kind !== "error" && result.op.kind !== "list" && result.op.kind !== "get") commitState(sessionId, result.state);
+			return buildToolResult(params.action, input, result.state, result.op, lookup);
 		},
 
 		// renderCall reflects the FOREGROUND slot, not the calling session's. Pi's
@@ -100,7 +103,7 @@ export function registerTodoTool(pi: ExtensionAPI): void {
 // /todos slash command
 // ---------------------------------------------------------------------------
 
-export function registerTodosCommand(pi: ExtensionAPI): void {
+export function registerTodosCommand(pi: ExtensionAPI, work?: (sessionId: string) => WorkLookup): void {
 	registerReportRenderer(pi);
 	pi.registerCommand(COMMAND_NAME, {
 		description: "Show all todos on the current branch, grouped by status",
@@ -109,7 +112,13 @@ export function registerTodosCommand(pi: ExtensionAPI): void {
 				ctx.ui.notify(t("command.requires_interactive", ERR_REQUIRES_INTERACTIVE), "error");
 				return;
 			}
-			const state = getState(sid(ctx));
+			const sessionId = sid(ctx);
+			const state = getState(sessionId);
+			if (state.execution) {
+				const inherited = state.execution.originSession !== sessionId ? "Inherited reference\n" : "";
+				appendReport(pi, "Todos", inherited + executionReport(state, work?.(sessionId)));
+				return;
+			}
 			const visible = selectVisibleTasks(state);
 			if (visible.length === 0) {
 				ctx.ui.notify(t("command.no_todos", MSG_NO_TODOS), "info");

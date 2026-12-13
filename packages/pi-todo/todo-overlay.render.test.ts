@@ -68,6 +68,12 @@ afterEach(() => {
 });
 
 describe("TodoOverlay — heading", () => {
+	it("keeps execution memory compact until expanded and surfaces a blocker when nothing is ready", async () => {
+		const { widget, overlay } = await setup([{ action: "apply", goal: "Work", items: [{ subject: "Depends", blocked: "Waiting for input" }] }]);
+		for (const width of [46, 120, 180]) expect(widget.render(width)).toEqual([" ● Todos (0/1) · Waiting for input", ""]);
+		overlay.toggleCollapse();
+		expect(widget.render(120).join("\n")).toContain("Depends");
+	});
 	it("includes 'Todos (completed/total)' count", async () => {
 		const { widget } = await setup([
 			{ action: "create", subject: "a" },

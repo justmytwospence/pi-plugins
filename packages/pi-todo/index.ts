@@ -19,16 +19,21 @@
  * correctly after upgrade.
  */
 
-import type { ExtensionAPI, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import type { KeyId } from "@earendil-works/pi-tui";
 import { COLLAPSE_KEY_OFF, resolveCollapseKey } from "./config.ts";
 import { I18N_NAMESPACE } from "./state/i18n-bridge.ts";
-import { replayFromBranch } from "./state/replay.ts";
+import { checkpoint, placeCheckpoint, projectReceipts, type CheckpointAnchor } from "./state/context.ts";
+import { seedFromPlan, type Seed } from "./state/plan.ts";
+import { isInherited, replayFromBranch } from "./state/replay.ts";
+import { executionView, type WorkLookup } from "./state/selectors.ts";
+import { indexWorkHistory, lookupWork, recordWorkFact, type WorkIndex } from "./state/work.ts";
 import {
 	clearActiveRenderSession,
 	evictSession,
 	getActiveRenderSession,
 	getRenderState,
+	getState,
 	replaceState,
 	setActiveRenderSession,
 	sid,
@@ -130,6 +135,82 @@ export default function (pi: ExtensionAPI, importOverlay: TodoOverlayImporter = 
 	const loadTodoOverlay = makeTodoOverlayLoader(importOverlay);
 	let uiCtx: ExtensionUIContext | undefined;
 	let lifecycleGeneration = 0;
+	const contexts = new Map<string, ExtensionContext>();
+	const anchors = new Map<string, CheckpointAnchor[]>();
+	const recover = new Set<string>();
+	const pendingSeeds = new Map<string, string>();
+	const facts = new Map<string, WorkIndex>();
+	const scanned = new Set<string>();
+	const ANCHOR = "pi-todo:anchor:v2";
+
+	const lookup = (id: string): WorkLookup => (link) => {
+		if (isInherited(getState(id), id)) return "unconfirmed";
+		if (!scanned.has(id)) {
+			try {
+				const branch = contexts.get(id)?.sessionManager.getBranch();
+				if (branch) {
+					let index = indexWorkHistory(branch, id);
+					for (const fact of facts.get(id)?.values() ?? []) if (fact.source === "live") index = recordWorkFact(index, fact, id);
+					facts.set(id, index);
+					scanned.add(id);
+				}
+			} catch (e) { if (!isStaleCtxError(e)) throw e; }
+		}
+		const fact = lookupWork(facts.get(id) ?? new Map(), link);
+		if (!fact || fact.unconfirmed) return "unconfirmed";
+		if (fact.status === "done") return "review";
+		if (fact.status === "running" && fact.kind === "service" && fact.ready) return "available";
+		if (fact.status === "running" || fact.status === "queued") return "delegated";
+		return "failed";
+	};
+	const view = (id: string) => executionView(getState(id), lookup(id));
+	const restoreAuxiliary = (id: string, ctx: ExtensionContext) => {
+		contexts.set(id, ctx);
+		facts.delete(id);
+		scanned.delete(id);
+		const restored: CheckpointAnchor[] = [];
+		for (const entry of ctx.sessionManager.getBranch()) {
+			if (entry.type !== "custom" || entry.customType !== ANCHOR) continue;
+			const a = entry.data as Partial<CheckpointAnchor> | undefined;
+			if (typeof a?.text === "string" && a.text.length <= 1200 && typeof a.count === "number" && typeof a.timestamp === "number" && (a.ts === undefined || typeof a.ts === "number")) {
+				restored.push({ text: a.text, count: a.count, timestamp: a.timestamp, ts: a.ts });
+			}
+		}
+		anchors.set(id, restored);
+	};
+
+	pi.events?.on?.("execution:plan:v1", (raw: unknown) => {
+		const data = raw as Partial<{ sessionId: string; plan: string; planFile: string; reply: (seed: Seed) => void }> | undefined;
+		if (typeof data?.sessionId !== "string" || !contexts.has(data.sessionId) || typeof data.plan !== "string" || typeof data.planFile !== "string" || typeof data.reply !== "function") return;
+		const seed = seedFromPlan(data.plan, data.planFile, data.sessionId, getState(data.sessionId));
+		if (seed?.entry.data.execution) {
+			pendingSeeds.set(data.sessionId, seed.entry.data.execution.id);
+			data.reply(seed);
+		}
+	});
+	pi.events?.on?.("execution:query:v1", (raw: unknown) => {
+		const data = raw as Partial<{ sessionId: string; reply: (snapshot: unknown) => void }> | undefined;
+		if (typeof data?.sessionId !== "string" || typeof data.reply !== "function" || !contexts.has(data.sessionId)) return;
+		const id = data.sessionId;
+		const objective = getState(id).execution;
+		data.reply(structuredClone({ goal: objective?.goal, criteria: objective?.criteria, inherited: isInherited(getState(id), id),
+			items: view(id).slice(0, 32).map(({ task, status, waiting }) => ({ id: task.id, subject: task.subject.slice(0, 200), status, waiting, blocked: task.blocked, evidence: task.evidence, links: task.links })) }));
+	});
+	pi.events?.on?.("execution:work:v1", (raw: unknown) => {
+		const data = raw as { sessionId?: unknown; id?: unknown; producer?: unknown } | undefined;
+		if (typeof data?.sessionId !== "string" || !contexts.has(data.sessionId) || typeof data.id !== "string" || (data.producer !== "bg" && data.producer !== "subagent")) return;
+		const id = data.sessionId;
+		const link = `${data.producer}:${data.id}`;
+		const state = getState(id);
+		const linked = !isInherited(state, id) && state.tasks.some((task) => task.links?.includes(link));
+		const before = linked ? lookup(id)(link) : undefined;
+		facts.set(id, recordWorkFact(facts.get(id) ?? new Map(), raw, id));
+		if (!linked || before === lookup(id)(link)) return;
+		try {
+			pi.appendEntry("pi-todo:view:v2", { tasks: view(id).map(({ task, status }) => ({ id: task.id, subject: task.subject, status: task.status, viewStatus: status })), execution: state.execution && { goal: state.execution.goal } });
+		} catch (e) { if (!isStaleCtxError(e)) throw e; }
+		if (id === getActiveRenderSession()) void updateTodoOverlay().catch((err) => { if (!isStaleCtxError(err)) console.warn(formatError(err)); });
+	});
 
 	async function updateTodoOverlay(
 		resetCompletedDisplayState = false,
@@ -141,7 +222,7 @@ export default function (pi: ExtensionAPI, importOverlay: TodoOverlayImporter = 
 		const { TodoOverlay } = await loadTodoOverlay();
 		if (generation !== lifecycleGeneration || !uiCtx) return;
 
-		todoOverlay ??= new TodoOverlay();
+		todoOverlay ??= new TodoOverlay(() => lookup(getActiveRenderSession()));
 		todoOverlay.setSuppressed?.(blocked > 0);
 		todoOverlay.setUICtx(uiCtx);
 		if (resetCompletedDisplayState) todoOverlay.resetCompletedDisplayState();
@@ -157,8 +238,35 @@ export default function (pi: ExtensionAPI, importOverlay: TodoOverlayImporter = 
 		todoOverlay?.setSuppressed?.(blocked > 0);
 	});
 
-	registerTodoTool(pi);
-	registerTodosCommand(pi);
+	registerTodoTool(pi, lookup);
+	registerTodosCommand(pi, lookup);
+
+	pi.on("context", (event, ctx) => {
+		const id = sid(ctx);
+		const messages = projectReceipts(event.messages);
+		const state = getState(id);
+		const pending = recover.delete(id) && !isInherited(state, id)
+			? checkpoint(state, { unreviewed: view(id).filter((row) => row.status === "review").map((row) => row.task.id), actionable: view(id).filter((row) => row.status === "ready" || row.status === "active").map((row) => row.task.id) }) : undefined;
+		const old = anchors.get(id) ?? [];
+		if (!pending && !old.length) return { messages };
+		const placed = placeCheckpoint(messages, old, pending ? { text: pending, timestamp: Date.now() } : undefined);
+		if (pending) {
+			const anchor = placed.anchors.at(-1);
+			if (anchor) try { pi.appendEntry(ANCHOR, anchor); } catch (e) { if (!isStaleCtxError(e)) throw e; }
+		}
+		anchors.set(id, placed.anchors);
+		return { messages: placed.messages };
+	});
+	pi.on("turn_start", async (_event, ctx) => {
+		const id = sid(ctx);
+		if (!pendingSeeds.has(id)) return;
+		const seed = pendingSeeds.get(id);
+		pendingSeeds.delete(id);
+		const state = replayFromBranch(ctx);
+		if (state.execution?.id !== seed) return;
+		replaceState(id, state);
+		if (id === getActiveRenderSession()) await updateTodoOverlay(true);
+	});
 
 	// Collapse/expand hotkey for the todo overlay. The key is resolved once at
 	// factory scope from config (register-once contract: a config change needs
@@ -188,12 +296,17 @@ export default function (pi: ExtensionAPI, importOverlay: TodoOverlayImporter = 
 	// bugs and must propagate. The render is sid-gated so a child never refreshes the
 	// foreground overlay.
 	const replayAndRefresh = async (
-		ctx: Parameters<typeof sid>[0] & Parameters<typeof replayFromBranch>[0],
+		ctx: ExtensionContext,
+		compacting = false,
 	): Promise<void> => {
 		let isForeground = false;
 		try {
 			const id = sid(ctx);
 			replaceState(id, replayFromBranch(ctx));
+			if (compacting) {
+				contexts.set(id, ctx);
+				anchors.delete(id);
+			} else restoreAuxiliary(id, ctx);
 			isForeground = id === getActiveRenderSession();
 		} catch (e) {
 			if (!isStaleCtxError(e)) throw e;
@@ -201,12 +314,14 @@ export default function (pi: ExtensionAPI, importOverlay: TodoOverlayImporter = 
 		if (isForeground) await updateTodoOverlay(true);
 	};
 
-	pi.on("session_start", async (_event, ctx) => {
+	pi.on("session_start", async (event, ctx) => {
 		let id: string;
 		try {
 			id = sid(ctx);
 			// Every session replays into its OWN data slot (Phase 1 isolation).
 			replaceState(id, replayFromBranch(ctx));
+			restoreAuxiliary(id, ctx);
+			if (event?.reason === "resume" || event?.reason === "startup") recover.add(id);
 		} catch (e) {
 			// Parity with compact/tree/shutdown: session_start is the fresh-ctx event
 			// so the stale risk is low, but a stale/throwing ctx has nothing to bind —
@@ -226,11 +341,17 @@ export default function (pi: ExtensionAPI, importOverlay: TodoOverlayImporter = 
 		await updateTodoOverlay(true, generation);
 	});
 
-	pi.on("session_compact", async (_event, ctx) => {
-		await replayAndRefresh(ctx);
+	pi.on("session_compact", async (event, ctx) => {
+		await replayAndRefresh(ctx, true);
+		try {
+			const id = sid(ctx);
+			const details = event?.compactionEntry?.details as { planMode?: unknown } | undefined;
+			if (!details?.planMode) recover.add(id);
+		} catch (e) { if (!isStaleCtxError(e)) throw e; }
 	});
 
 	pi.on("session_tree", async (_event, ctx) => {
+		try { pendingSeeds.delete(sid(ctx)); recover.delete(sid(ctx)); } catch (e) { if (!isStaleCtxError(e)) throw e; }
 		await replayAndRefresh(ctx);
 	});
 
@@ -247,6 +368,12 @@ export default function (pi: ExtensionAPI, importOverlay: TodoOverlayImporter = 
 		}
 		// The shutting-down session's own data slot is always evicted.
 		evictSession(s);
+		contexts.delete(s);
+		anchors.delete(s);
+		recover.delete(s);
+		pendingSeeds.delete(s);
+		facts.delete(s);
+		scanned.delete(s);
 		// Overlay teardown is sid-gated: a child shutdown (distinct sid) must not
 		// dispose the foreground's overlay. Only the foreground's own shutdown
 		// (or an unknown/stale sid) tears it down and clears the pointer.

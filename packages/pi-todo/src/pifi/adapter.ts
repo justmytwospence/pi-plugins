@@ -15,6 +15,7 @@ import type {
   ToolEndEvent,
   ToolInfo,
   ToolViewData,
+  SessionEntryInfo,
   UINode,
 } from "./contract.ts";
 
@@ -54,8 +55,10 @@ export function todoItems(tasks: unknown[]): TodoItem[] {
       (o.done === true || o.completed === true ? "completed" : "pending");
     if (status === "deleted") continue;
     const active = pick(o, ["activeForm"]);
+    const title = pick(o, ["title", "subject", "content", "text", "description"]) ?? "(untitled)";
+    const qualifier = pick(o, ["viewStatus"])?.replace(/[\x00-\x1f\x7f]/g, " ").trim().slice(0, 80);
     out.push({
-      title: pick(o, ["title", "subject", "content", "text", "description"]) ?? "(untitled)",
+      title: qualifier ? `${title} (${qualifier})` : title,
       status,
       ...(active ? { active } : {}),
     });
@@ -170,9 +173,14 @@ export function renderTodo(ctx: AdapterContext): void {
 
 const tasksOf = (tool: { details?: unknown; result?: unknown }): unknown[] | undefined => {
   const details = (tool.details ?? (tool.result as { details?: unknown } | null | undefined)?.details) as
-    | { tasks?: unknown }
+    | { tasks?: unknown; displayStatuses?: Record<string, unknown> }
     | undefined;
-  return Array.isArray(details?.tasks) ? details.tasks : undefined;
+  if (!Array.isArray(details?.tasks)) return undefined;
+  if (!details.displayStatuses || typeof details.displayStatuses !== "object") return details.tasks;
+  return details.tasks.map((task: unknown) => {
+    if (!task || typeof task !== "object" || typeof (task as { id?: unknown }).id !== "number") return task;
+    return { ...task, viewStatus: details.displayStatuses?.[(task as { id: number }).id] };
+  });
 };
 
 const VERBS: Record<string, [string, string]> = {
@@ -181,6 +189,7 @@ const VERBS: Record<string, [string, string]> = {
   get: ["Read todo", "Reading todo"],
   delete: ["Deleted todo", "Deleting todo"],
   clear: ["Cleared todos", "Clearing todos"],
+  apply: ["Updated work", "Updating work"],
 };
 const STATUS_VERBS: Record<string, [string, string]> = {
   in_progress: ["Started todo", "Starting todo"],
@@ -219,8 +228,16 @@ export default {
   onRestore: renderTodo,
   toolView: todoView,
 
+  onEntry(entry: SessionEntryInfo, ctx: AdapterContext): void {
+    if (entry.type !== "custom" || (entry.customType !== "pi-todo:seed:v2" && entry.customType !== "pi-todo:view:v2")) return;
+    const data = entry.data;
+    if (!data || typeof data !== "object" || !Array.isArray((data as { tasks?: unknown }).tasks)) return;
+    ctx.state.set("items", todoItems((data as { tasks: unknown[] }).tasks));
+    renderTodo(ctx);
+  },
+
   onToolEnd(e: ToolEndEvent, ctx: AdapterContext): void {
-    if (e.name !== TOOL_NAME) return;
+    if (e.name !== TOOL_NAME || e.isError) return;
     const tasks = tasksOf(e);
     if (!tasks) return;
     ctx.state.set("items", todoItems(tasks));

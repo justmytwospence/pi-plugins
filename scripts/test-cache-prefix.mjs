@@ -225,10 +225,21 @@ try {
   assertExtends(third, changed, 'a mode change');
   assert(guidance(changed).at(-1)?.includes('approvals **auto**'), 'the newest guidance snapshot states the live approval mode');
 
+  script.push({ id: 'cache-todo-seed', name: 'todo', args: { action: 'apply', goal: 'Cache test', items: [{ subject: 'First' }, { subject: 'Second' }] } });
+  const [todoStart, todoReceipt] = await ask('Track the work.', 2);
+  assertExtends(changed, todoStart, 'open an objective');
+  assertExtends(todoStart, todoReceipt, 'batch receipt');
+  assert(blocks(todoReceipt).some(block => block.includes('Added #1, #2.')), 'receipt reaches the model');
+  assert(!blocks(todoReceipt).some(block => block.includes('Todo list (')), 'checklist is not duplicated into model context');
+  script.push({ id: 'cache-todo-finish', name: 'todo', args: { action: 'apply', items: [{ id: 1, status: 'completed' }] } });
+  const [transition, transitionReceipt] = await ask('Complete the first item.', 2);
+  assertExtends(todoReceipt, transition, 'next todo change');
+  assertExtends(transition, transitionReceipt, 'updated receipt');
+
   // Saved anchors keep a reload from moving the snapshot.
   await withDeadline(session.reload(), 'reload');
   const [reloaded] = await ask('After reload.', 1);
-  assertExtends(changed, reloaded, 'a reload');
+  assertExtends(transitionReceipt, reloaded, 'a reload');
   assert(guidance(reloaded).at(-1)?.includes('approvals **auto**'), 'the snapshot survives a reload');
 
   assert.deepEqual(errors, [], 'no extension reported an error');

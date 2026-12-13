@@ -41,6 +41,7 @@ export const STATUS_COLOR: Record<TaskStatus, "dim" | "warning" | "success" | "m
  * `›` get, `☰` list, `∅` clear..
  */
 export const ACTION_GLYPH: Record<TaskAction, string> = {
+	apply: "·",
 	create: "+",
 	update: "→",
 	delete: "×",
@@ -128,7 +129,7 @@ export function renderTodoCall(
 	} else if (args.action === "list" && args.status) {
 		subject = formatStatusLabel(args.status);
 	}
-	const detail = `${args.action}${subject ? ` ${subject}` : ""}`;
+	const detail = args.action === "apply" ? "Updated work" : `${args.action}${subject ? ` ${subject}` : ""}`;
 	return new Row(theme, () => ({
 		tone: toneOfTool(context ?? {}, context?.lastComponent !== undefined),
 		title: "Todo",

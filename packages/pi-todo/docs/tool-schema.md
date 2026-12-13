@@ -1,13 +1,34 @@
 # `todo` tool reference
 
-Complete parameter schema, status machine, response envelope, and error strings
-for the `todo` tool registered by
+Reference for the suite's `todo` tool, adapted from
 [`@juicesharp/rpiv-todo`](https://www.npmjs.com/package/@juicesharp/rpiv-todo).
+
+## Execution batches
+
+`apply` changes an objective atomically. It accepts optional `goal`, `criteria`, `items`, `note`, and `supersede`. Each item accepts `id`, `subject`, `status`, `after`, `blocked`, `evidence`, and `links`. An item without an ID adds a task; one with an ID patches it. IDs are positive integers; additions receive IDs in order and may refer to existing or earlier additions. Do not mix batch and legacy fields.
+
+```ts
+todo({ action: "apply", goal: "Ship parser", criteria: ["Tests pass"], items: [{ subject: "Implement parser" }, { subject: "Run tests", after: [1] }] })
+todo({ action: "apply", items: [{ id: 1, status: "completed", evidence: "Parser implemented" }] })
+```
+
+This example assumes a fresh list with next ID 1. Use returned IDs on existing lists. `after` replaces prerequisites (`[]` clears them); an empty `blocked` clears the reason and `links: []` detaches links. Criteria append uniquely, and notes retain the latest four unique entries. A deliberately dropped item uses `deleted` with evidence explaining the drop.
+
+A goal with initial items starts a new objective when the current work is empty or finished. Replacing unfinished work requires `supersede` with a reason. Without a goal, a batch patches the current objective; the first batch can adopt open legacy tasks. IDs remain monotonic across objectives except after legacy `clear`.
+
+Validation is all-or-nothing, including ID allocation. Duplicate patches, missing or deleted prerequisites, self-dependencies, cycles, unknown fields, nulls, blank labels and empty transactions are rejected. Readiness is checked against the final batch: blocked items or items waiting on unfinished prerequisites cannot start or complete. Blocking an active item returns it to pending. Completed work cannot be reopened; add a corrective item instead. Legacy writes to execution objectives also respect readiness.
+
+Goal and subject are limited to 200 characters; note, blocker, evidence and each criterion to 400. A batch allows at most 12 criteria, 32 items and 8 links per item. Nonempty strings are trimmed.
+
+Links use exact `bg:<id>`, `subagent:<id>`, or `pifi:<sessionId>` references. PiFi IDs are manually recorded from the existing dispatch workflow; no peer polling or PiFi core changes are needed. A worker returning is not acceptance: the parent reviews its work and records evidence. Known running or failed links cannot be completed until resolved or detached with an explanation. Missing runs are unknown, not successful. Links never launch work or automatically mark it done. Finishing the checklist does not establish that acceptance criteria passed.
+
+Successful batches return a bounded receipt and snapshot; `list` gives the current execution view and `get` exposes dependencies, evidence and links. Rejected batches return an error without committing changes.
 
 ## Actions
 
 | Action | Required params | What it does |
 | --- | --- | --- |
+| `apply` | A nonempty transaction | Adds or patches an objective and its items atomically. |
 | `create` | `subject` | Adds a task in `pending`, assigns the next id. |
 | `update` | `id` + at least one mutable field | Changes status, fields, or dependencies. |
 | `list` | — | Returns all tasks, optionally filtered by `status`. |
@@ -15,7 +36,9 @@ for the `todo` tool registered by
 | `delete` | `id` | Tombstones the task (`status: "deleted"`); it is not removed. |
 | `clear` | — | Drops every task and resets the id counter to `1`. |
 
-## Parameters
+## Legacy parameters
+
+The following actions remain available for existing lists and integrations.
 
 ```ts
 todo({
@@ -144,9 +167,4 @@ carries the bare message. Task state is unchanged.
 
 ## Prompt guidance
 
-The tool ships a `promptSnippet` and eight `promptGuidelines` bullets telling the
-model when to open a list, to keep exactly one task `in_progress`, to mark work
-completed immediately rather than in batches, never to complete a task with
-failing tests, and the literal `update {id, status}` call shape for changing a
-task's status. Both are overridable — see
-[configuration.md](./configuration.md#guidance).
+Built-in guidance favors todo only for work that is hard to retain, reuse of approved checklists, batched updates and review of returned work. It does not require a status call to start work or exactly one active item. Both guidance fields are overridable; see [configuration.md](./configuration.md#guidance).

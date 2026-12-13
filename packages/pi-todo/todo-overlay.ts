@@ -16,9 +16,10 @@ import type { ExtensionUIContext, Theme } from "@earendil-works/pi-coding-agent"
 import { type TUI, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { COLLAPSE_KEY_OFF, getMaxWidgetLines, resolveCollapseKey } from "./config.ts";
 import { formatStatusLabel, t } from "./state/i18n-bridge.ts";
-import { selectHasActive, selectOverlayLayout, selectShowTaskIds, selectTodoCounts } from "./state/selectors.ts";
+import { executionView, selectHasActive, selectOverlayLayout, selectShowTaskIds, selectTodoCounts, type WorkLookup } from "./state/selectors.ts";
 import { getRenderState } from "./state/store.ts";
 import { formatOverlayTaskLine } from "./view/format.ts";
+import { sanitizeTerminalText } from "./tool/sanitize.ts";
 
 const WIDGET_KEY = "rpiv-todos";
 
@@ -37,7 +38,13 @@ export class TodoOverlay {
 	private completedTaskIdsPendingHide = new Set<number>();
 	private hiddenCompletedTaskIds = new Set<number>();
 	private lastNextId: number | undefined;
-	private collapsed = false;
+	private collapsed: boolean | undefined;
+
+	constructor(private readonly work?: () => WorkLookup) {}
+
+	private isCollapsed(): boolean {
+		return this.collapsed ?? (!!getRenderState().execution && resolveCollapseKey() !== COLLAPSE_KEY_OFF);
+	}
 	/** The user expanded the panel while every task is complete (which collapses it by itself). */
 	private expandedWhenAllDone = false;
 	private suppressed = false;
@@ -116,12 +123,12 @@ export class TodoOverlay {
 	toggleCollapse(): void {
 		if (this.allDone) {
 			// Fully completed lists start collapsed; the shortcut opens or closes them.
-			const open = this.collapsed || !this.expandedWhenAllDone;
+			const open = this.isCollapsed() || !this.expandedWhenAllDone;
 			this.collapsed = false;
 			this.expandedWhenAllDone = open;
 			if (!open) this.collapsed = true;
 		} else {
-			this.collapsed = !this.collapsed;
+			this.collapsed = !this.isCollapsed();
 		}
 		// Forced full redraw on the collapsed↔expanded height step, mirroring the
 		// lane-dock's requestRender(shapeChanged); distinct from the non-forced
@@ -264,7 +271,7 @@ export class TodoOverlay {
 		const overlayState = { tasks: overlayTasks, nextId: snapshot.nextId };
 		this.allDone = overlayTasks.every((task) => task.status === "completed");
 		if (!this.allDone) this.expandedWhenAllDone = false;
-		const collapsed = this.allDone ? this.collapsed || !this.expandedWhenAllDone : this.collapsed;
+		const collapsed = this.allDone ? this.isCollapsed() || !this.expandedWhenAllDone : this.isCollapsed();
 		if (collapsed && this.allDone) {
 			// Collapsed, but still hides after the user's next message.
 			for (const task of overlayTasks) {
@@ -289,6 +296,13 @@ export class TodoOverlay {
 		// (rebinding still needs /reload). "off" can occur after collapsing and
 		// editing config, so show a static localized label rather than a fake key.
 		if (collapsed) {
+			if (getRenderState().execution) {
+				const rows = executionView(getRenderState(), this.work?.());
+				const current = rows.find((row) => row.status === "active") ?? rows.find((row) => row.status === "ready");
+				const unresolved = rows.find((row) => row.status !== "done");
+				const detail = current?.task.subject ?? (unresolved && (unresolved.task.blocked ?? `${unresolved.status}: ${unresolved.task.subject}`));
+				return this.withTrailingSpacer([truncate(heading + (detail ? ` · ${sanitizeTerminalText(detail)}` : ""))]);
+			}
 			const key = resolveCollapseKey();
 			const hint =
 				key === COLLAPSE_KEY_OFF

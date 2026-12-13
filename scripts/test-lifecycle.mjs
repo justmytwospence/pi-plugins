@@ -31,14 +31,18 @@ try {
     settingsManager: SettingsManager.inMemory({ cacheWarming: 'off' }),
     resourceLoaderOptions: { noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true, extensionFactories: factories } });
   ({ session } = await createAgentSessionFromServices({ services, sessionManager: SessionManager.inMemory(dir), model: models.getModel('anthropic', 'claude-opus-4-5'), thinkingLevel: 'off', tools: ['todo', 'subagent'] }));
-  let createdTodo = false;
+  const todoCalls = [
+    { action: 'create', subject: 'Check suite-owned todos' },
+    { action: 'apply', items: [{ id: 1, status: 'completed' }, { subject: 'Persist after reload' }] },
+  ];
+  let todoCall = 0;
   session.agent.streamFunction = model => {
     const stream = createAssistantMessageEventStream();
-    const content = createdTodo
-      ? [{ type: 'text', text: 'Local test response.' }]
-      : [{ type: 'toolCall', id: 'local-todo', name: 'todo', arguments: { action: 'create', subject: 'Check suite-owned todos' } }];
-    const reason = createdTodo ? 'stop' : 'toolUse';
-    createdTodo = true;
+    const args = todoCalls[todoCall++];
+    const content = args
+      ? [{ type: 'toolCall', id: `local-todo-${todoCall}`, name: 'todo', arguments: args }]
+      : [{ type: 'text', text: 'Local test response.' }];
+    const reason = args ? 'toolUse' : 'stop';
     const message = { role: 'assistant', content, api: model.api, provider: model.provider, model: model.id,
       usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, stopReason: reason, timestamp: Date.now() };
     queueMicrotask(() => { stream.push({ type: 'done', reason, message }); stream.end(message); });
@@ -51,9 +55,11 @@ try {
   pi.sendMessage({ customType: 'test:background', content: 'Background task completed.', display: false }, { triggerTurn: true });
   await Promise.race([settled, new Promise((_, reject) => { const timer = setTimeout(() => reject(new Error('Custom run did not settle')), 5000); timer.unref(); })]);
   assert.deepEqual(errors, []);
-  const todoResult = session.state.messages.find(message => message.role === 'toolResult' && message.toolName === 'todo');
-  assert(todoResult, 'the native session executed the suite-owned todo tool');
-  assert.equal(todoResult.isError, false, JSON.stringify(todoResult.content));
+  const todoResults = session.state.messages.filter(message => message.role === 'toolResult' && message.toolName === 'todo');
+  assert.equal(todoResults.length, 2, 'the native session executed both legacy and batch todo');
+  for (const result of todoResults) assert.equal(result.isError, false, JSON.stringify(result.content));
+  assert.equal(todoResults[1].details.execution.goal, 'Check suite-owned todos');
+  assert.equal(todoResults[1].details.tasks[0].status, 'completed');
   const { getTodos } = await jiti.import('../packages/pi-todo/state/store.ts');
   assert.equal(getTodos(session.sessionManager.getSessionId())[0]?.subject, 'Check suite-owned todos');
   assert.deepEqual(starts.map(s => s.type), ['user', 'custom']);

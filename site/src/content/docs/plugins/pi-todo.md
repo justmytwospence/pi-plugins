@@ -29,10 +29,19 @@ This component imports [`@juicesharp/rpiv-todo`](https://github.com/juicesharp/r
 
 ## Manage logical tasks
 
-The agent uses `todo` to create and update the list. `/todos` displays the full non-deleted list grouped into pending, in-progress and completed tasks, independently of the widget's row budget or completed-row hiding. It reports an empty list when there are no todos; without a UI, the command reports that interactive mode is required. The tool itself remains usable without the widget.
+Use `todo` when outstanding requirements, handoffs or parallel work are hard to retain; straightforward work needs no todo calls. `/todos` shows the full non-deleted execution view, including criteria, readiness, blockers, links and evidence, independently of the widget's row budget. It requires an interactive UI; the tool does not.
+
+```ts
+todo({ action: "apply", goal: "Ship parser", criteria: ["Tests pass"], items: [{ subject: "Implement parser" }, { subject: "Run tests", after: [1] }] })
+```
+
+This example assumes a fresh list with next ID 1. An item without `id` adds a task; one with `id` patches it. Use returned IDs on existing lists. `apply` accepts optional `goal`, `criteria`, `items`, `note` and `supersede`; each item accepts `id`, `subject`, `status`, `after`, `blocked`, `evidence` and `links`. `after` replaces prerequisites, `[]` clears them; an empty `blocked` clears the reason and `links: []` detaches links. Criteria append uniquely. Dropping an item requires evidence.
+
+A batch is atomic: invalid dependencies, cycles, duplicate patches or invalid readiness reject the entire change. A new goal with initial items replaces finished work; replacing unfinished work requires a `supersede` reason. Without a goal, `apply` updates the current objective and can adopt open legacy tasks. A completed item cannot be reopened; add corrective work instead. Completing the checklist does not prove its criteria passed.
 
 | Tool action | Required fields | Behavior |
 | --- | --- | --- |
+| `apply` | A nonempty transaction | Atomically adds or patches an objective and its items. |
 | `create` | `subject` | Creates a pending task and assigns an id; optional `blockedBy` records initial dependencies. |
 | `update` | `id` and a mutable field | Sets `status`, subject, description, `activeForm`, owner, metadata or dependency changes. |
 | `list` | None | Lists tasks; optional `status` filters and `includeDeleted: true` includes tombstones. |
@@ -44,22 +53,22 @@ A `create`, `update` or `delete` result ends with the whole non-deleted list (`-
 
 Status values are `pending`, `in_progress`, `completed` and `deleted`. Completed tasks cannot return to in-progress; deleted tasks are terminal. Use `addBlockedBy` and `removeBlockedBy` for additive dependency updates rather than resending the whole set. Unknown or deleted dependencies, self-dependencies and cycles are rejected without changing state. Metadata merges by key; an update value of `null` removes that key.
 
-Built-in model guidance asks for a list on complex work, exactly one task in progress, and immediate status updates—not batched completions or completion while tests fail. `activeForm` is a present-continuous label such as `writing tests`; it is not the status field.
+Built-in guidance favors reusing an approved checklist and batching related changes, not routine status bookkeeping or exactly one active item. `activeForm` is a legacy present-continuous label such as `writing tests`; it is not the status field.
 
-Logical todos describe intended work. [pi-bg](/plugins/pi-bg/)'s `/tasks` lists actual process/session activity and has owner-specific stop controls. Neither view automatically creates, completes or stops entries in the other.
+An eligible approved plan can seed milestones when pi-plan-mode is present. Optional exact links `bg:<id>`, `subagent:<id>` and `pifi:<sessionId>` attribute work without launching it. PiFi session IDs are recorded manually from the existing dispatch workflow; no PiFi core changes or peer polling are involved. Returned work needs parent review and evidence before completion; missing runs are unknown, not successful. A ready service does not certify a feature. [pi-bg](/plugins/pi-bg/)'s `/tasks` lists actual process activity; neither view automatically completes or stops the other.
 
 ## Widget and collapse behavior
 
-The widget appears above the prompt only while overlay-visible tasks exist. The expanded layout retains the upstream heading, tree rows, status glyphs, active-form labels and dependency indicators. Long lines are truncated safely to the available terminal width.
+The widget appears above the prompt only while overlay-visible tasks exist. Objectives created with `apply` or an approved plan start collapsed when the toggle is enabled; legacy lists retain their existing behavior. With the toggle disabled, new objectives start expanded. The expanded layout retains the upstream heading, tree rows, status glyphs, active-form labels and dependency indicators. Long lines are truncated safely to the available terminal width.
 
 **Collapsed example** (English UI, default key):
 
 ```text
-● Todos (2/5)  ctrl+shift+t to expand
+● Todos (2/5) · Run tests  ctrl+shift+t to expand
 
 ```
 
-The heading and configured-key hint share **one content row**, followed by the usual blank spacer. This saves one row compared with the upstream two-line collapsed view; the expanded layout is unchanged. Narrow widths truncate the combined line without overrunning the terminal. The heading uses a dim `○` when no visible task is active. If `collapseKey` is set to `"off"` while already collapsed, the hint becomes a static `collapsed` label instead of advertising a disabled key.
+The heading shows the active or first ready title, or a blocker when nothing is actionable. The heading and configured-key hint share **one content row**, followed by the usual blank spacer. Narrow widths truncate the combined line without overrunning the terminal. The heading uses a dim `○` when no visible task is active. If `collapseKey` is set to `"off"` while already collapsed, the hint becomes a static `collapsed` label instead of advertising a disabled key.
 
 The expanded widget's `maxWidgetLines` budget includes the heading and any overflow summary, but excludes the trailing spacer: the default `12` uses up to 13 terminal rows. Overflow drops completed rows before truncating unfinished work and shows a `+N more` summary. Pi's tool-output expansion (stock Ctrl+O) temporarily shows all task rows; it does not replace the dedicated collapse toggle.
 
@@ -84,8 +93,8 @@ An example global or project configuration:
   "guidance": {
     "promptSnippet": "Use todo to track multi-step work.",
     "promptGuidelines": [
-      "Keep exactly one task in progress.",
-      "Mark work completed only after its checks pass."
+      "Batch related changes when tracking work.",
+      "Review returned work and verify outstanding requirements."
     ]
   }
 }
@@ -107,7 +116,9 @@ If you choose `"collapseKey": "ctrl+t"`, first move or disable Pi's `app.thinkin
 
 ## Persistence and boundaries
 
-Each tool result includes the complete task snapshot and next id in `details`. On session start/resume, reload, compaction and session-tree changes, the last matching `todo` result on the active branch rebuilds the list. Pi's session storage supplies persistence; there is no separate todo database or task-file write. Existing upstream session snapshots remain replayable because the tool identity and details format stay unchanged.
+Successful mutations store snapshots in Pi session history; approved-plan seeds can also be stored as session entries. Replay restores the latest valid snapshot on the active branch, including existing upstream snapshots. There is no separate todo database or task-file write. A fork's inherited objective is reference-only until adopted or replaced locally.
+
+After actual compaction or explicit resume with open work, a bounded checkpoint helps recover the objective, criteria and outstanding work. Checkpoints are anchored in the request history to preserve prompt-cache prefixes; reload alone does not add a fresh reminder. Stored history remains authoritative, and `list` supplies the full view.
 
 State is partitioned by session id. A detached or child session cannot overwrite or repaint the foreground session's checklist, and its shutdown does not dispose that widget. Compaction and branch replay preserve logical task state, not running subprocesses or a guarantee of restoring UI collapse state.
 

@@ -1,5 +1,8 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
+import { Value } from "typebox/value";
+import type { TSchema } from "typebox";
+import { projectReceipts } from "./state/context.ts";
 import { Row } from "./src/transcript-style.ts";
 import { createMockCtx, createMockPi, makeTheme } from "./test/fixtures.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -34,21 +37,49 @@ describe("registerTodoTool — registration shape", () => {
 		const tool = captured.tools.get("todo")!;
 		expect(tool.name).toBe("todo");
 		expect(tool.label).toBe("Todo");
-		expect(tool.promptSnippet).toContain("task list");
+		expect(tool.promptSnippet).toContain("execution memory");
 		expect(Array.isArray(tool.promptGuidelines)).toBe(true);
 		expect((tool.promptGuidelines as string[]).length).toBeGreaterThan(0);
 	});
 
-	it("exposes a typebox parameters schema declaring the six actions", () => {
+	it("exposes the batch and six legacy actions", () => {
 		const { tool } = setup();
 		const raw = JSON.stringify(tool.parameters);
-		for (const action of ["create", "update", "list", "get", "delete", "clear"]) {
+		for (const action of ["apply", "create", "update", "list", "get", "delete", "clear"]) {
 			expect(raw).toContain(action);
 		}
+		// Measured before batching, with the same JSON serialization and default config.
+		expect(JSON.stringify([tool.parameters, tool.promptSnippet, tool.promptGuidelines, tool.description]).length).toBeLessThanOrEqual(2814);
 	});
 });
 
 describe("registerTodoTool — execute mutates module state", () => {
+	it("finishes five outcomes with six batched calls instead of fifteen legacy calls", async () => {
+		const { tool } = setup();
+		const titles = ["Define contract", "Store schedules", "Execute schedules", "Integrate clients", "Verify recovery"];
+		const batch = [{ action: "apply", goal: "Schedule jobs", items: titles.map((subject) => ({ subject })) }, ...titles.map((_, i) => ({ action: "apply", items: [{ id: i + 1, status: "completed" }] }))];
+		const legacy = [...titles.map((subject) => ({ action: "create", subject })), ...titles.flatMap((_, i) => ["in_progress", "completed"].map((status) => ({ action: "update", id: i + 1, status })))];
+		const run = async (calls: Record<string, unknown>[]) => {
+			let chars = 0;
+			let details: TaskDetails | undefined;
+			for (const args of calls) {
+				expect(Value.Check(tool.parameters as TSchema, args)).toBe(true);
+				const result = await call(tool, args);
+				details = result?.details as TaskDetails;
+				expect(details.error).toBeUndefined();
+				const [projected] = projectReceipts([{ ...result, role: "toolResult", toolName: "todo" }]);
+				chars += JSON.stringify(projected?.content).length;
+			}
+			return { chars, tasks: details?.tasks };
+		};
+		const compact = await run(batch);
+		__resetState();
+		const old = await run(legacy);
+		expect(batch).toHaveLength(6);
+		expect(legacy).toHaveLength(15);
+		expect(compact.tasks).toEqual(old.tasks);
+		expect(compact.chars).toBeLessThan(old.chars);
+	});
 	it("create → list returns the seeded row", async () => {
 		const { tool } = setup();
 		const r1 = await call(tool, { action: "create", subject: "first" });

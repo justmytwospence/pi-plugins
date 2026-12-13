@@ -25,7 +25,30 @@ export const MSG_NO_TODOS = "No todos yet. Ask the agent to add some!";
 
 export type TaskStatus = "pending" | "in_progress" | "completed" | "deleted";
 
-export type TaskAction = "create" | "update" | "list" | "get" | "delete" | "clear";
+export type TaskAction = "create" | "update" | "list" | "get" | "delete" | "clear" | "apply";
+
+export interface Change {
+	id?: number;
+	subject?: string;
+	status?: TaskStatus;
+	after?: number[];
+	blocked?: string;
+	evidence?: string;
+	links?: string[];
+}
+
+export interface Execution {
+	version: 2;
+	id: string;
+	goal: string;
+	criteria: string[];
+	notes: string[];
+	source: "agent" | "plan";
+	originSession: string;
+	planFile?: string;
+	planKey?: string;
+	supersededBecause?: string;
+}
 
 export interface Task {
 	id: number;
@@ -34,6 +57,9 @@ export interface Task {
 	activeForm?: string;
 	status: TaskStatus;
 	blockedBy?: number[];
+	blocked?: string;
+	evidence?: string;
+	links?: string[];
 	owner?: string;
 	metadata?: Record<string, unknown>;
 }
@@ -49,6 +75,9 @@ export interface TaskDetails {
 	params: Record<string, unknown>;
 	tasks: Task[];
 	nextId: number;
+	execution?: Execution;
+	receipt?: { version: 2; text: string };
+	displayStatuses?: Record<number, string>;
 	error?: string;
 }
 
@@ -70,6 +99,11 @@ export interface TaskMutationParams {
 	metadata?: Record<string, unknown>;
 	id?: number;
 	includeDeleted?: boolean;
+	goal?: string;
+	criteria?: string[];
+	items?: Change[];
+	note?: string;
+	supersede?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -78,7 +112,20 @@ export interface TaskMutationParams {
 // ---------------------------------------------------------------------------
 
 export const TodoParamsSchema = Type.Object({
-	action: StringEnum(["create", "update", "list", "get", "delete", "clear"] as const),
+	action: StringEnum(["create", "update", "list", "get", "delete", "clear", "apply"] as const),
+	goal: Type.Optional(Type.String({ description: "Objective for this batch" })),
+	criteria: Type.Optional(Type.Array(Type.String())),
+	items: Type.Optional(Type.Array(Type.Object({
+		id: Type.Optional(Type.Number()),
+		subject: Type.Optional(Type.String()),
+		status: Type.Optional(StringEnum(["pending", "in_progress", "completed", "deleted"] as const)),
+		after: Type.Optional(Type.Array(Type.Number())),
+		blocked: Type.Optional(Type.String()),
+		evidence: Type.Optional(Type.String()),
+		links: Type.Optional(Type.Array(Type.String())),
+	}, { additionalProperties: false }))),
+	note: Type.Optional(Type.String()),
+	supersede: Type.Optional(Type.String()),
 	subject: Type.Optional(Type.String({ description: "Task subject line (required for create)" })),
 	description: Type.Optional(Type.String({ description: "Long-form task description" })),
 	activeForm: Type.Optional(

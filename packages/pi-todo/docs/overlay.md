@@ -17,10 +17,7 @@ The widget is mounted above the Pi editor under the key `rpiv-todos`.
 | Disposed | On the foreground session's shutdown. A child session shutting down leaves the overlay alone. |
 
 Task state is partitioned by session id, so parallel sessions cannot read or
-overwrite each other's lists. Nothing is written to disk: on session start,
-compaction, and session-tree changes, the list is rebuilt by walking the branch
-and taking the last `todo` tool result's snapshot, which replaces the whole list
-(last-write-wins).
+overwrite each other's lists. There is no separate task-state file: session history stores snapshots, and replay restores the latest valid snapshot on the active branch. A fork's inherited work is reference-only until adopted or replaced.
 
 ## Anatomy of a row
 
@@ -76,9 +73,7 @@ session resets that tracking, so a fresh session shows the full list again.
 
 ## Collapsing
 
-Press `ctrl+shift+t` to collapse the panel to two lines — the heading plus a dim
-`└─ ctrl+shift+t to expand` hint — and again to expand it. The hint always shows
-the currently configured key.
+Objectives created with `apply` or an approved plan start collapsed when the toggle is enabled; legacy lists retain their existing behavior. The collapsed heading shows progress and the active or first ready title, or a blocker if nothing is actionable, plus the configured key hint and a blank spacer. Press `ctrl+shift+t` to expand or collapse it. With the toggle disabled, new objectives start expanded.
 
 Rebind or disable the shortcut with the `collapseKey` option; see
 [configuration.md](./configuration.md#collapsekey). If the shortcut is set to
@@ -87,8 +82,7 @@ label rather than advertising an unbindable key.
 
 ## `/todos`
 
-`/todos` prints the whole list grouped by status, independent of the overlay's
-row budget and auto-hiding:
+`/todos` shows the full list independently of the overlay's row budget and auto-hiding. Execution objectives also show acceptance criteria, readiness, blockers, links and evidence. For example, a legacy list can appear as:
 
 ```
 2/7 completed · 1 in progress · 4 pending

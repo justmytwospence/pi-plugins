@@ -6,7 +6,7 @@ reads, where the file lives, and exactly what happens when a value is wrong.
 
 ## Where the file lives
 
-The config file is optional. It is resolved in this order:
+The config file is optional. The global file is `~/.pi/agent/pi-todo.json` (or `$PI_CODING_AGENT_DIR/pi-todo.json`); project `pi-todo.json` in the project settings directory overrides it. When the global file is absent, the legacy base is resolved in this order:
 
 1. `$XDG_CONFIG_HOME/rpiv-todo/config.json` — used when `XDG_CONFIG_HOME` is set
    to an absolute path. A bare `~` or a leading `~/` is expanded first; a `~user`
@@ -19,10 +19,7 @@ The config file is optional. It is resolved in this order:
    malformed, you get a warning and defaults — it does **not** quietly read the
    legacy file instead.
 
-Both files missing means every default applies. Malformed JSON prints a
-`rpiv-config: invalid JSON at …` warning and is treated as `{}`. A JSON array or
-a non-object value (`null`, a string, a number, a boolean) is silently treated as
-`{}` — no warning.
+A present global file wins over legacy files even if malformed. Missing files use defaults. Malformed JSON warns and is treated as `{}`; a JSON array or other non-object value is treated as `{}`.
 
 `rpiv-todo` never writes this file — you create and edit it yourself, and the
 extension only reads it.
@@ -77,7 +74,7 @@ Examples: `alt+o`, `ctrl+shift+t`, `super+alt+f5`.
   default. The grammar is checked strictly on purpose: Pi takes the last `+`-part
   as the base key and ignores unknown parts, so a typo like `ctr+]` would
   otherwise capture every bare `]` keypress globally.
-- `"off"` disables the feature — no shortcut is registered at all.
+- `"off"` disables the shortcut. New execution objectives start expanded when the toggle is disabled; otherwise they start collapsed. Legacy lists retain their existing behavior.
 - The binding is resolved **once at extension load**. After editing this value,
   run `/reload` to rebind; until you do, the old key stays active even though the
   collapsed panel's hint text (which is resolved per render) already shows the
@@ -87,8 +84,7 @@ Examples: `alt+o`, `ctrl+shift+t`, `super+alt+f5`.
 
 `guidance.promptSnippet` (string) and `guidance.promptGuidelines` (array of
 strings) replace the prompt copy the `todo` tool advertises to the model. Both
-are absent by default, in which case the built-in snippet and the eight built-in
-guideline bullets are used.
+are absent by default, in which case the built-in guidance favors selective use and batched changes rather than routine status bookkeeping.
 
 - `promptSnippet` must be a non-empty string; an empty string or a wrong type
   falls back to the default.
@@ -101,10 +97,11 @@ guideline bullets are used.
 
 | Variable | Effect |
 | --- | --- |
-| `XDG_CONFIG_HOME` | Relocates the config directory, as described above. |
+| `PI_CODING_AGENT_DIR` | Relocates the global Pi agent configuration directory. |
+| `XDG_CONFIG_HOME` | Relocates the legacy config directory, as described above. |
 | `HOME` | Anchors `~/.config` when `XDG_CONFIG_HOME` does not apply. |
 
-`rpiv-todo` reads no environment variables of its own. If you have
+If you have
 [`@juicesharp/rpiv-i18n`](https://www.npmjs.com/package/@juicesharp/rpiv-i18n)
 installed, that package has its own locale configuration and its own env-var
 chain — see its README.

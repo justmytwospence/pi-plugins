@@ -1,3 +1,4 @@
+import { executionView, type WorkLookup } from "../state/selectors.ts";
 import type { TaskState } from "../state/state.ts";
 import type { Op } from "../state/state-reducer.ts";
 import { deriveBlocks } from "../state/task-graph.ts";
@@ -32,6 +33,9 @@ function formatGetLines(task: Task, state: TaskState): string {
 		lines.push(`  blocks: ${blocks.map((id) => `#${id}`).join(", ")}`);
 	}
 	if (task.owner) lines.push(`  owner: ${sanitizeTerminalText(task.owner)}`);
+	if (task.blocked) lines.push(`  blocker: ${sanitizeTerminalText(task.blocked)}`);
+	if (task.evidence) lines.push(`  evidence: ${sanitizeTerminalText(task.evidence)}`);
+	if (task.links?.length) lines.push(`  links: ${task.links.map(sanitizeTerminalText).join(", ")}`);
 	return lines.join("\n");
 }
 
@@ -41,8 +45,35 @@ function formatGetLines(task: Task, state: TaskState): string {
  * The strings on each branch are byte-equivalent to pre-refactor `todo.ts`
  * reducer output.
  */
-export function formatContent(op: Op, state: TaskState): string {
+export function executionReport(state: TaskState, lookup?: WorkLookup): string {
+	const objective = state.execution;
+	const lines = objective ? [`Objective: ${sanitizeTerminalText(objective.goal)}`] : [];
+	for (const criterion of objective?.criteria ?? []) lines.push(`Acceptance: ${sanitizeTerminalText(criterion)}`);
+	for (const note of objective?.notes ?? []) lines.push(`Decision: ${sanitizeTerminalText(note)}`);
+	for (const { task, status, waiting } of executionView(state, lookup)) {
+		lines.push(`[${status}] #${task.id} ${sanitizeTerminalText(task.subject)}`);
+		if (waiting.length) lines.push(`  waiting on ${waiting.map((id) => `#${id}`).join(", ")}`);
+		if (task.blocked) lines.push(`  blocker: ${sanitizeTerminalText(task.blocked)}`);
+		if (task.links?.length) lines.push(`  links: ${task.links.map(sanitizeTerminalText).join(", ")}`);
+		if (task.evidence) lines.push(`  evidence: ${sanitizeTerminalText(task.evidence)}`);
+	}
+	return lines.join("\n") || "No tasks";
+}
+
+export function formatContent(op: Op, state: TaskState, lookup?: WorkLookup): string {
 	switch (op.kind) {
+		case "apply": {
+			const view = executionView(state, lookup);
+			const ids = (items: number[]) => items.slice(0, 8).map((id) => `#${id}`).join(", ") + (items.length > 8 ? ` +${items.length - 8}` : "");
+			const facts = (status: string) => ids(view.filter((item) => item.status === status).map((item) => item.task.id));
+			const parts = [op.created.length && `Added ${ids(op.created)}.`, op.changed.length && `Updated ${ids(op.changed)}.`,
+				facts("ready") && `Ready: ${facts("ready")}.`, facts("review") && `Review: ${facts("review")}.`,
+				facts("failed") && `Failed: ${facts("failed")}.`, facts("blocked") && `Blocked: ${facts("blocked")}.`,
+				facts("waiting") && `Waiting: ${facts("waiting")}.`,
+				view.length > 0 && view.every((row) => row.status === "done") && "Reconcile acceptance criteria before claiming completion."];
+			const receipt = parts.filter(Boolean).join(" ") || "Updated execution context.";
+			return receipt.length > 400 ? `${receipt.slice(0, 397)}...` : receipt;
+		}
 		case "create": {
 			const t = state.tasks.find((x) => x.id === op.taskId);
 			// Defensive — `op.taskId` always resolves on success path.
@@ -61,6 +92,7 @@ export function formatContent(op: Op, state: TaskState): string {
 		case "clear":
 			return `Cleared ${op.count} tasks`;
 		case "list": {
+			if (state.execution && !op.includeDeleted && !op.statusFilter) return executionReport(state, lookup);
 			let view = state.tasks;
 			if (!op.includeDeleted) view = view.filter((t) => t.status !== "deleted");
 			if (op.statusFilter) view = view.filter((t) => t.status === op.statusFilter);
@@ -112,16 +144,20 @@ export function buildToolResult(
 	params: TaskMutationParams,
 	state: TaskState,
 	op: Op,
-): { content: Array<{ type: "text"; text: string }>; details: TaskDetails } {
-	const summary = formatContent(op, state);
-	const checklist = op.kind === "create" || op.kind === "update" || op.kind === "delete" ? formatChecklist(state) : null;
+	lookup?: WorkLookup,
+): { content: Array<{ type: "text"; text: string }>; details: TaskDetails; isError?: true } {
+	const summary = formatContent(op, state, lookup);
+	const mutation = op.kind === "apply" || op.kind === "create" || op.kind === "update" || op.kind === "delete";
+	const checklist = mutation ? formatChecklist(state) : null;
 	const text = checklist ? `${summary}\n\n${checklist}` : summary;
 	const details: TaskDetails = {
 		action,
 		params: params as Record<string, unknown>,
 		tasks: state.tasks,
 		nextId: state.nextId,
+		...(state.execution ? { execution: state.execution, displayStatuses: Object.fromEntries(executionView(state, lookup).map(({ task, status }) => [task.id, status])) } : {}),
+		...(mutation && state.execution ? { receipt: { version: 2 as const, text: summary } } : {}),
 		...(op.kind === "error" ? { error: op.message } : {}),
 	};
-	return { content: [{ type: "text", text }], details };
+	return { content: [{ type: "text", text }], details, ...(action === "apply" && op.kind === "error" ? { isError: true as const } : {}) };
 }

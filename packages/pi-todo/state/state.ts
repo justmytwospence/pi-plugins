@@ -1,4 +1,4 @@
-import type { Task } from "../tool/types.ts";
+import type { Execution, Task } from "../tool/types.ts";
 
 /**
  * Canonical state for the todo tool. Single source of truth — both the reducer
@@ -13,6 +13,7 @@ import type { Task } from "../tool/types.ts";
 export interface TaskState {
 	tasks: Task[];
 	nextId: number;
+	execution?: Execution;
 }
 
 export const EMPTY_STATE: TaskState = { tasks: [], nextId: 1 };

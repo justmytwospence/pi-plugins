@@ -104,3 +104,25 @@ export function selectHasActive(state: TaskState): boolean {
 }
 
 export const ACTIVE_STATUSES: ReadonlySet<TaskStatus> = new Set(["pending", "in_progress"]);
+
+export type WorkStatus = "delegated" | "available" | "review" | "failed" | "unconfirmed";
+export type ExecutionStatus = WorkStatus | "done" | "active" | "ready" | "waiting" | "blocked";
+export type WorkLookup = (link: string) => WorkStatus;
+
+export function executionView(state: TaskState, lookup: WorkLookup = () => "unconfirmed") {
+	const open = new Set(state.tasks.filter((task) => ACTIVE_STATUSES.has(task.status)).map((task) => task.id));
+	return selectVisibleTasks(state).map((task) => {
+		const waiting = task.blockedBy?.filter((id) => open.has(id)) ?? [];
+		const work = task.links?.map(lookup) ?? [];
+		const status: ExecutionStatus = task.status === "completed" ? "done"
+			: task.blocked ? "blocked"
+			: work.includes("failed") ? "failed"
+			: waiting.length ? "waiting"
+			: work.includes("delegated") ? "delegated"
+			: work.includes("unconfirmed") ? "unconfirmed"
+			: work.includes("review") ? "review"
+			: work.includes("available") ? "available"
+			: task.status === "in_progress" ? "active" : "ready";
+		return { task, status, waiting };
+	});
+}
