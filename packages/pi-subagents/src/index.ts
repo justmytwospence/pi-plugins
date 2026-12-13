@@ -977,7 +977,13 @@ export default function subagents(pi: ExtensionAPI) {
 
   /** Saves the run's state as a `subagents:run` entry; `ending` overrides how it ended (a run a session end stops). */
   const record = (run: Run, ending?: { status: RunView["status"]; error: string }) => {
-    safely(() => pi.appendEntry(RUN_ENTRY, { ...view(run), ...ending, outputPath: run.outputPath, async: run.async, cwd: run.cwd }));
+    safely(() => {
+      pi.appendEntry(RUN_ENTRY, { ...view(run), ...ending, outputPath: run.outputPath, async: run.async, cwd: run.cwd });
+      const sessionId = sessionCtx?.sessionManager.getSessionId();
+      if (sessionId) safely(() => pi.events.emit("execution:work:v1", {
+        sessionId, producer: "subagent", id: run.id, status: ending?.status ?? run.state.status,
+      }));
+    });
   };
 
   /** The latest record of each of this session's runs that is not live (from before a reload, or a resumed session), by id. */

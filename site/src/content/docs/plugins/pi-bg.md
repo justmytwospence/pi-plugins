@@ -188,6 +188,8 @@ There is no JSON settings file. Logs normally live at `~/.pi/agent/bg/<session>/
 
 ## Optional integrations and limitations
 
+After recording a task transition, this plugin optionally emits `execution:work:v1` on the local event bus with the session ID, producer, full run ID and status, kind, readiness and available exit code. The fact contains no command, task text, output or paths. It is observational only: it does not change wake-ups, result delivery or acceptance, and works without a listener. Existing PiFi views remain unchanged.
+
 `/tasks` combines every offered activity source: pi-bg tasks, subagent runs, followed notebooks, planners/scouts and Herdr children, according to enabled plugins. FleetView can host their pills, or pi-bg can aggregate them without FleetView. Double-`x` delegates to the owner only when the entry can be stopped; a Herdr-child stop interrupts an awaited turn and **never closes the pane**.
 
 With pi-subagents, the prompt UI is shared. `bg_wait` can await `subagent:<id>` and returns its bounded result directly, suppressing a duplicate completion message. With pi-marimo, notebook runs become waitable as `marimo:<path>`, and an already-ready server can wait for its active cells rather than immediately returning. With pi-herdr, every reply it awaits (from a Herdr child, or from any agent sent to with `await_reply`) is waitable as `herdr:<name>`, and a reply `bg_wait` hands over is not delivered again as a message.

@@ -679,6 +679,11 @@ export default function piBg(pi: ExtensionAPI) {
     recordedTenth.set(t.id, key);
     try {
       pi.appendEntry(TASK_ENTRY, taskRecord(t));
+      const sessionId = ctx?.sessionManager.getSessionId();
+      if (sessionId) emit("execution:work:v1", {
+        sessionId, producer: "bg", id: t.id, status: t.status, kind: t.kind, ready: t.ready,
+        ...(t.exitCode !== undefined ? { exitCode: t.exitCode } : {}),
+      });
     } catch {
       // No session to record in: remote hosts just miss this change.
     }

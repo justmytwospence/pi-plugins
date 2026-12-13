@@ -95,6 +95,21 @@ test("quietly delivered call membership survives reload and is cleared on explic
   await second.shutdown("quit");
 });
 
+test("work facts contain only run identity and status, without changing result delivery", async () => {
+  const s = session();
+  const runtime = await s.runtime();
+  const started = await runtime.run({ ...explicit, task: "private task", async: true });
+  const id = started.details.runs[0].id;
+  (s.children[0] as any).finish("done");
+  await tick();
+  const facts = runtime.events.filter((e) => e.name === "execution:work:v1").map((e) => e.data);
+  expect(facts).toContainEqual({ sessionId: runtime.ctx.sessionManager.getSessionId(), producer: "subagent", id, status: "done" });
+  expect(facts.every((fact) => Object.keys(fact).sort().join(",") === "id,producer,sessionId,status")).toBe(true);
+  expect(JSON.stringify(facts)).not.toContain("private task");
+  expect(runtime.h.messages).toHaveLength(1);
+  await runtime.shutdown("quit");
+});
+
 test("RPC notices queued during reload flush only to the adopter, bounded to the newest eight", async () => {
   const s = session();
   const first = await s.runtime();

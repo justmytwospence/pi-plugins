@@ -47,6 +47,20 @@ async function load(session?: { id: string; hasUI?: boolean }) {
 }
 
 describe("pi-bg", () => {
+  it("publishes private-free work facts without changing job delivery", async () => {
+    const x = await load({ id: "session-facts" });
+    (x.pi as any).appendEntry = () => {};
+    await x.call("bg_run", { command: "printf secret; exit 3", kind: "job", name: "private" });
+    const facts = x.emitted.filter((e) => e.channel === "execution:work:v1").map((e) => e.data);
+    const id = facts[0]?.id;
+    expect(id).toBeTruthy();
+    expect(facts).toContainEqual({ sessionId: "session-facts", producer: "bg", id, status: "failed", kind: "job", ready: false, exitCode: 3 });
+    for (const fact of facts) {
+      expect(Object.keys(fact).every((key) => ["sessionId", "producer", "id", "status", "kind", "ready", "exitCode"].includes(key))).toBe(true);
+      expect(JSON.stringify(fact)).not.toMatch(/secret|private/);
+    }
+    await x.shutdown();
+  });
   it("requires cooperative declarations on managed finite jobs", async () => {
     const x = await load();
     const submit = (params: object) => x.call("bg_run", { command: "true", kind: "job", ...params });
