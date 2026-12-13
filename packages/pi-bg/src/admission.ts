@@ -3,9 +3,9 @@ import fs from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { nativeLock, openPrivate, prepareDirectory, tryLock, validId, type Lock, type OpenFile } from "./admission-files.ts";
 import { Headroom, hostCapacity, SAMPLE_MS, type HeadroomOptions } from "./headroom.ts";
-import { createPermit, parsePermit, PermitScanner } from "./permits.ts";
+import { createPermit, parseActive, parsePermit, PermitScanner } from "./permits.ts";
 import { live, MAX_TICKETS, pruneQueue, readQueue, RENEW_MS, validDemand, writeQueue, type QueueState } from "./queue-state.ts";
-import { canFit, choose, formatReason, type Decision, type Demand, type Load, type Ticket } from "./scheduling.ts";
+import { canFit, choose, formatReason, nominee, type ActivePermit, type Decision, type Demand, type Load, type Ticket } from "./scheduling.ts";
 
 export interface Claim {
   /** Duplicate into the job's descriptor 3; do not close or unlock it directly. */
@@ -55,6 +55,17 @@ const sameLease = (a: Ticket, b: Ticket) => a.id === b.id && a.joined === b.join
   && a.demand.load === b.demand.load && a.demand.workers === b.demand.workers;
 const fresh = (decision: Pick<Decision, "sampledAt">, now: number) => now >= decision.sampledAt && now - decision.sampledAt < SAMPLE_MS;
 const sameActive = (a: string[], b: string[]) => a.length === b.length && a.every((name, i) => name === b[i]);
+
+function snapshotNominee({ tickets, decision }: QueueState, now: number): string | undefined {
+  if (!decision || !fresh(decision, now)) return;
+  const active: ActivePermit[] = [];
+  for (const name of decision.active) {
+    const permit = parseActive(name);
+    if (!permit) return;
+    active.push(permit);
+  }
+  return nominee(tickets, active, decision, now);
+}
 
 /** Coordinates opt-in finite jobs, with kernel lock lifetimes owned by open descriptors. */
 export class Admission {
@@ -115,10 +126,7 @@ export class Admission {
         if (leading && !due(initial)) return;
         if (!leading) reset();
         const nomination = leading ? undefined : state.decision;
-        if (!leading) {
-          if (nomination?.winner !== id) return;
-          if (!fresh(nomination, initial)) { discard(state); return; }
-        }
+        if (!leading && (!nomination || snapshotNominee(state, initial) !== id)) return;
 
         const active = await this.#permits.active(dir, uid, lock, signal, initial);
         if (active.some(({ name }) => parsePermit(name)?.id === id)) throw new Error("Duplicate live heavy-job permit");
@@ -133,15 +141,15 @@ export class Admission {
             discard(state);
             return;
           }
-          // Always reread memory. The ordinary empty-host bulk fallback still allows unknown
-          // or warning memory, but never critical memory or an expansion on incomplete evidence.
+          // Always reread memory. Unknown readings still allow the first bulk fallback
+          // on an empty host, but warning and critical readings block all starts.
           const memory = await policy.readMemory(signal);
           const cap = hostCapacity(availableParallelism);
           const capacity = cap.cpu <= nomination.capacity.cpu ? cap : nomination.capacity;
           verifiedCapacity = cap.cpu;
           decision = choose(state.tickets, active, { sampledAt: nomination.sampledAt, cpuState: nomination.cpuState,
             intervals: nomination.intervals, memory, capacity, ...(lastBulkLaunch !== undefined ? { lastBulkLaunch } : {}) }, this.#now());
-          if (decision.winner !== id) { discard(state); return; }
+          if (nominee(state.tickets, active, decision, this.#now()) !== id) { discard(state); return; }
         } else {
           if (lastEvaluation !== undefined && sampledAt < lastEvaluation) policy.reset();
           lastEvaluation = sampledAt;
@@ -161,7 +169,7 @@ export class Admission {
         permit = await createPermit(dir, uid, lock, signal, id, { ...demand, load: effectiveLoad });
         const now = this.#now();
         if (!fresh(decision, now) || !live(ticket, now) || hostCapacity(availableParallelism).cpu < verifiedCapacity
-          || choose(state.tickets, active, decision, now).winner !== id) {
+          || nominee(state.tickets, active, choose(state.tickets, active, decision, now), now) !== id) {
           discard(state);
           return;
         }
@@ -191,7 +199,7 @@ export class Admission {
         if (!lead) reset();
         const needsLock = !owns(entry) || state.tickets.some((ticket) => !live(ticket, now))
           || now - entry.renewed >= RENEW_MS || (lead && due(now))
-          || (state.decision?.winner === id && fresh(state.decision, now));
+          || snapshotNominee(state, now) === id;
         let view = state;
         let contention = false;
         if (needsLock) {

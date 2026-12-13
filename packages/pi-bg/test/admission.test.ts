@@ -128,25 +128,28 @@ describe("adaptive admission", () => {
     expect(fs.readFileSync(file, "utf8")).toBe("preserved");
   });
 
-  it("samples behind two legacy holders and admits the unknown head and narrow follower sequentially", async () => {
+  it("backfills a narrow follower behind two legacy holders, then admits the head after release", async () => {
     const f = fake(), controller = new AbortController();
     f.active("slot-1.lock"); f.active("slot-2.lock");
-    const claims: Claim[] = [], times: number[] = [];
+    const claims: Claim[] = [], times: number[] = [], order: number[] = [];
     const start = (demand: Demand, n: number) => new Admission(f.options).acquire(controller.signal, quiet, demand, id(n))
-      .then((claim) => { claims.push(claim); times.push(f.now()); claim.releaseAdmission(); });
+      .then((claim) => { claims.push(claim); times.push(f.now()); order.push(n); claim.releaseAdmission(); });
     const tasks = [start(bulk, 1), start({ load: "bulk", workers: 1 }, 2)];
     const done = Promise.allSettled(tasks);
     try {
       await flush();
+      for (let i = 0; i < 100 && claims.length < 1; i++) await f.step(250);
+      expect(order).toEqual([2]);
+      expect(f.queue().decision?.winner).toBeUndefined();
+      f.busy.delete("slot-1.lock");
       for (let i = 0; i < 100 && claims.length < 2; i++) await f.step(250);
+      expect(order).toEqual([2, 1]);
       expect(claims.map((claim) => claim.effectiveLoad)).toEqual(["bulk", "bulk"]);
       expect(f.reads()).toBeGreaterThanOrEqual(3);
       expect(times[1] - times[0]).toBeGreaterThanOrEqual(4_000);
       expect(f.queue().tickets).toEqual([]);
-      for (const name of ["slot-1.lock", "slot-2.lock"]) {
-        expect(f.busy.has(name)).toBe(true);
-        expect(fs.existsSync(path.join(f.directory, name))).toBe(true);
-      }
+      expect(f.busy.has("slot-2.lock")).toBe(true);
+      for (const name of ["slot-1.lock", "slot-2.lock"]) expect(fs.existsSync(path.join(f.directory, name))).toBe(true);
     } finally {
       controller.abort(); for (const claim of claims) release(claim); await done;
     }
@@ -154,12 +157,12 @@ describe("adaptive admission", () => {
 
   it("recovers from saturation with one evaluator and staggers multiple bulk waiters", async () => {
     const f = fake(), controller = new AbortController();
-    f.active("slot-1.lock"); f.active("slot-2.lock");
+    f.active("slot-1.lock");
     let busy = 100;
     const reads: number[] = [], claims: Claim[] = [], times: number[] = [];
     const tasks = Array.from({ length: 3 }, (_, i) => {
       const headroom = { now: f.now, read: () => { reads.push(i); return healthy(f.now(), busy); } };
-      return new Admission({ ...f.options, headroom }).acquire(controller.signal, quiet, bulk, id(i + 1))
+      return new Admission({ ...f.options, headroom }).acquire(controller.signal, quiet, { load: "bulk", workers: 1 }, id(i + 1))
         .then((claim) => { claims.push(claim); times.push(f.now()); claim.releaseAdmission(); });
     });
     const done = Promise.allSettled(tasks);
@@ -173,7 +176,7 @@ describe("adaptive admission", () => {
       expect(claims).toHaveLength(3);
       expect(times[1] - times[0]).toBeGreaterThanOrEqual(4_000);
       expect(times[2] - times[1]).toBeGreaterThanOrEqual(4_000);
-      expect(f.busy.has("slot-1.lock") && f.busy.has("slot-2.lock")).toBe(true);
+      expect(f.busy.has("slot-1.lock")).toBe(true);
     } finally {
       controller.abort(); for (const claim of claims) release(claim); await done;
     }
@@ -221,9 +224,9 @@ describe("adaptive admission", () => {
       expect(first, JSON.stringify(f.queue())).toBeDefined();
       expect(f.now() - begin).toBeLessThanOrEqual(8_000);
       first!.releaseAdmission();
-      await f.steps(3);
+      for (let i = 0; i < 32 && !reasons.includes("bounded: CPU busy"); i++) await f.step(250);
       expect(second).toBeUndefined();
-      expect(reasons).toContain("bounded: Small-job lane in use");
+      expect(reasons).toContain("bounded: CPU busy");
       expect(f.queue().tickets.map(({ id }) => id)).toEqual([id(1), id(3)]);
       first!.releaseSlot();
       for (let i = 0; i < 32 && !second; i++) await f.step(250);
@@ -235,6 +238,27 @@ describe("adaptive admission", () => {
       await Promise.all([aDone, bDone]);
     }
     expect(await headDone).toMatchObject({ name: "AbortError" });
+  });
+
+  it("shares two small units across sessions and requires release for a third", async () => {
+    const f = fake(), controller = new AbortController();
+    const claims: Claim[] = [], order: number[] = [];
+    const pending = Array.from({ length: 3 }, (_, i) => new Admission(f.options)
+      .acquire(controller.signal, quiet, bounded, id(i + 1))
+      .then((claim) => { claims.push(claim); order.push(i); claim.releaseAdmission(); }));
+    const done = Promise.allSettled(pending);
+    try {
+      await flush();
+      for (let i = 0; i < 64 && claims.length < 2; i++) await f.step(250);
+      await f.steps(5);
+      expect(order).toEqual([0, 1]);
+      expect(f.queue().tickets.map(({ id }) => id)).toEqual([id(3)]);
+      claims[0].releaseSlot();
+      for (let i = 0; i < 64 && claims.length < 3; i++) await f.step(250);
+      expect(order).toEqual([0, 1, 2]);
+    } finally {
+      controller.abort(); for (const claim of claims) release(claim); await done;
+    }
   });
 
   it("checks each newly seen job even with an owner heartbeat; only verified jobs can be retained by it", async () => {
@@ -346,7 +370,7 @@ describe("adaptive admission", () => {
     const state = f.queue();
     const decision = choose(state.tickets, [{ name: permit(8), load: "bulk" }], {
       capacity: capacity(18), sampledAt: begin, cpuState: "valid", memory: "healthy",
-      intervals: [{ busy: 100, healthy: true }, { busy: 100, healthy: true }], lastBulkLaunch: begin,
+      intervals: [{ busy: 80, healthy: true }, { busy: 80, healthy: true }], lastBulkLaunch: begin,
     }, begin);
     expect(decision.winner).toBe(id(2));
     writeQueue(f.directory, uid, { ...state, decision });
@@ -365,6 +389,52 @@ describe("adaptive admission", () => {
       if (change !== "stale") expect(f.queue().decision).toBeUndefined();
     }
     controller.abort(); await done;
+  });
+
+  it.each(["memory", "age", "stale", "occupancy", "capacity", "cooldown", "cancel", "valid"] as const)("rechecks backfill %s under the lock", async (change) => {
+    const f = fake(), controller = new AbortController(), first = new AbortController();
+    const begin = f.now(), launched = begin - 4_000, old = change === "age" ? begin - 58_500 : begin;
+    const head = { id: id(1), joined: old, renewed: begin, demand: bulk };
+    const narrow: Demand = { load: "bulk", workers: 1 };
+    const incumbent = { name: permit(8), load: "bulk" as const };
+    f.active(incumbent.name);
+    fs.writeFileSync(path.join(f.directory, "last-admission"), `${launched}\n`, { mode: 0o600 });
+    writeQueue(f.directory, uid, { version: 2, tickets: [head] });
+    let reads = 0;
+    f.options.headroom = { read: () => {
+      reads++;
+      if (change === "age") f.advance(500);
+      return { ...healthy(f.now()), memory: change === "memory" ? linux(0, 5) : linux(0, 0) };
+    } };
+    const claims: Claim[] = [], order: number[] = [];
+    const start = (n: number, signal: AbortSignal) => new Admission(f.options).acquire(signal, quiet, narrow, id(n))
+      .then((claim) => { claims.push(claim); order.push(n); claim.releaseAdmission(); });
+    const a = start(2, first.signal);
+    await flush();
+    const done = Promise.allSettled([a, start(3, controller.signal)]);
+    try {
+      await flush();
+      const state = f.queue();
+      expect(state.tickets.map(({ id }) => id)).toEqual([id(1), id(2), id(3)]);
+      const decision = choose(state.tickets, [incumbent], {
+        capacity: capacity(18), sampledAt: begin, cpuState: "valid", memory: "healthy",
+        intervals: [{ busy: 85, healthy: true }, { busy: 85, healthy: true }], lastBulkLaunch: launched,
+      }, begin);
+      expect(decision.winner).toBeUndefined();
+      expect(decision.ranks[id(1)].reason).toBe("cpu-busy");
+      writeQueue(f.directory, uid, { ...state, decision });
+      if (change === "occupancy") f.active(permit(9, "bulk-1"));
+      if (change === "capacity") f.cores(2);
+      if (change === "cooldown") fs.writeFileSync(path.join(f.directory, "last-admission"), `${begin}\n`);
+      if (change === "cancel") first.abort();
+      await f.step(change === "stale" ? 2_000 : 1_000);
+      expect(order).toEqual(change === "valid" ? [2] : []);
+      expect(reads).toBe(["memory", "age", "capacity", "valid"].includes(change) ? 1 : 0);
+      expect(f.queue().tickets.some(({ id: value }) => value === id(3))).toBe(true);
+      if (change === "valid") expect(fs.readFileSync(path.join(f.directory, "last-admission"), "utf8")).toBe(`${begin + 1_000}\n`);
+    } finally {
+      first.abort(); controller.abort(); for (const claim of claims) release(claim); await done;
+    }
   });
 
   it("fails closed on a helper error and preserves the error across unregister and reload", async () => {
@@ -489,8 +559,7 @@ describe.skipIf(!unix || process.env.PI_TEST_FULL !== "1")("native admission loc
   });
 
   it("lets two capped shells overlap, but neither a third nor a cancelled sentinel starts", async () => {
-    let busy = 30;
-    const admission = new Admission(nativeOptions(fixtureDir(), (now) => healthy(now, busy)));
+    const admission = new Admission(nativeOptions(fixtureDir(), (now) => healthy(now, 30)));
     const signal = AbortSignal.timeout(3_000), controller = new AbortController();
     const capped: Demand = { load: "bulk", workers: 8 };
     const first = await admission.acquire(signal, quiet, capped);
@@ -503,15 +572,13 @@ describe.skipIf(!unix || process.env.PI_TEST_FULL !== "1")("native admission loc
       two = holdSlot(second);
       await once(two, "spawn");
       expect(one.exitCode).toBeNull(); expect(two.exitCode).toBeNull();
-      busy = 100;
-      const held = nextReason((reason) => reason.includes("CPU busy"));
+      const held = nextReason((reason) => reason.includes("Bulk budget in use"));
       let sentinel = false;
       const pending = admission.acquire(AbortSignal.any([signal, controller.signal]), held.reason, capped).then((claim) => { sentinel = true; release(claim); });
       const rejection = expect(pending).rejects.toMatchObject({ name: "AbortError" });
       await Promise.race([held.reached, pending]);
       controller.abort(); await rejection;
       await stopShell(one); first.releaseSlot();
-      busy = 30;
       release(await admission.acquire(signal, quiet, capped));
       expect(sentinel).toBe(false);
     } finally {

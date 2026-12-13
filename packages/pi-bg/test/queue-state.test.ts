@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { capacity } from "../src/headroom.ts";
 import { LEASE_MS, live, pruneQueue, QUEUE_FILE, readQueue, writeQueue, type QueueState } from "../src/queue-state.ts";
-import { choose, type Ticket } from "../src/scheduling.ts";
+import { choose, nominee, type ActivePermit, type Ticket } from "../src/scheduling.ts";
 
 const collision = vi.hoisted(() => "00000000-0000-4000-8000-000000000999");
 vi.mock("node:crypto", async (importOriginal) => ({ ...await importOriginal<typeof import("node:crypto")>(), randomUUID: () => collision }));
@@ -26,7 +26,7 @@ function queue(): QueueState {
   const tickets = [ticket(3), ticket(2), ticket(1)];
   const decision = choose(tickets, [{ name: "slot-1.lock", load: "bulk" }], {
     capacity: capacity(18), sampledAt: now, cpuState: "valid", memory: "healthy",
-    intervals: [{ busy: 100, healthy: true }, { busy: 100, healthy: true }], lastBulkLaunch: now - 9_000,
+    intervals: [{ busy: 85, healthy: true }, { busy: 85, healthy: true }], lastBulkLaunch: now - 9_000,
   }, now);
   // Persisted decisions from older schedulers may still contain the legacy reason.
   decision.ranks[id(3)] = { load: "bulk", ahead: 0, reason: "bulk-budget" };
@@ -47,24 +47,29 @@ describe("queue-v2 state", () => {
     expect(fs.statSync(file).mode & 0o7777).toBe(0o600);
   });
 
-  it("round-trips a bulk head admitted alongside legacy holders without relaxing FIFO ranks", () => {
+  it("round-trips a backfill hint beside legacy holders without persisting a non-head winner", () => {
     const { dir } = fixture();
     const tickets: Ticket[] = [
       { id: id(1), demand: { load: "bulk" }, joined: now, renewed: now },
       { id: id(2), demand: { load: "bulk", workers: 1 }, joined: now, renewed: now },
     ];
-    const decision = choose(tickets, [
-      { name: "slot-1.lock", load: "bulk" }, { name: "slot-2.lock", load: "bulk" },
-    ], {
+    const active: ActivePermit[] = [{ name: "slot-1.lock", load: "bulk" }, { name: "slot-2.lock", load: "bulk" }];
+    const decision = choose(tickets, active, {
       capacity: capacity(18), sampledAt: now, cpuState: "valid", memory: "healthy",
       intervals: [{ busy: 30, healthy: true }, { busy: 30, healthy: true }], lastBulkLaunch: now - 4_000,
     }, now);
-    expect(decision.winner).toBe(id(1));
-    expect(decision.ranks[id(1)]).toEqual({ load: "bulk", ahead: 0 });
+    expect(decision.winner).toBeUndefined();
+    expect(decision.ranks[id(1)]).toEqual({ load: "bulk", ahead: 0, reason: "bulk-budget" });
     expect(decision.ranks[id(2)]).toEqual({ load: "bulk", ahead: 1, reason: "earlier-in-lane" });
     const state: QueueState = { version: 2, tickets, decision };
     writeQueue(dir, uid, state);
-    expect(readQueue(dir, uid)).toEqual(state);
+    const stored = readQueue(dir, uid);
+    expect(nominee(stored.tickets, active, stored.decision!, now)).toBe(id(2));
+    expect(stored).toEqual(state);
+    const legacyHead = choose(tickets, active.slice(0, 1), decision, now);
+    expect(legacyHead.winner).toBe(id(1));
+    writeQueue(dir, uid, { ...state, decision: legacyHead });
+    expect(readQueue(dir, uid).decision).toEqual(legacyHead);
   });
 
   it("drops every expired or future lease and invalidates only on changed membership", () => {
