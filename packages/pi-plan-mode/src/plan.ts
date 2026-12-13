@@ -2332,7 +2332,11 @@ export default async function plan(pi: ExtensionAPI, dependencies: PlanDependenc
     return seed;
   }
 
-  function commitExecutionSeed(ctx: ExtensionContext, plan: string, planFile: string | undefined): ExecutionSeed | undefined {
+  function commitExecutionSeed(
+    ctx: ExtensionContext,
+    plan: string,
+    planFile: string | undefined,
+  ): ExecutionSeed | undefined {
     const seed = prepareExecutionSeed(ctx, plan, planFile);
     if (!seed) return undefined;
     try {
