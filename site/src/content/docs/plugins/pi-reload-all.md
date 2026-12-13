@@ -29,8 +29,11 @@ Nothing is typed into other panes. Typing `/reload` with `herdr agent prompt` wo
    - a keystroke anywhere in the terminal within the last five seconds;
    - async subagents or plan-mode planner runs (their `herdr:background` and `herdr:working` holds), which a reload would abort; pi-bg jobs and awaited Herdr children survive a reload and do not delay it;
    - an open question or permission dialog, or any open overlay (todo list, pickers);
-   - anything that answers the `reload-all:probe` event with a hold: [pi-sidebar](/plugins/pi-sidebar/) does while it is open or replying.
-3. It then runs Pi's own reload, the same as `/reload`.
+   - anything that answers the `reload-all:probe` event with a hold: [pi-sidebar](/plugins/pi-sidebar/) does while it is open or replying;
+   - another native reload that has already started.
+3. It rechecks readiness and runs Pi's own reload, the same as `/reload`.
+
+The plugin works without PiFi. It cooperates with PiFi's automatic connector reload (or any other participant) through the optional `pi:reload-readiness:v1` event. The event carries a requester symbol and a `hold()` callback. Listeners ignore their own probes and call `hold()` synchronously to defer; late calls have no effect. A pending `/reload-all` takes precedence over an automatic connector update that has not started. If a native reload is already underway, that reload satisfies the pending request once the new runtime starts. Quitting does not count as reloading.
 
 The session that ran `/reload-all` reloads too, once it is safe. Its report, one line per machine with the number of Pi panes Herdr sees there, is kept in the transcript across that reload.
 
@@ -60,6 +63,6 @@ Anything else that writes the file triggers the same reload. For example, a pack
 
 ## Development
 
-The component's check runs typechecking and a [Node test file](https://github.com/justmytwospence/pi-plugins/blob/main/packages/pi-reload-all/test/reload.test.mjs) covering the request file, the remote shell write, freshness by local mtime, the wait for an idle, empty session, and the self-dispatched reload. It does not drive a live TUI.
+The component's check runs typechecking and a [Node test file](https://github.com/justmytwospence/pi-plugins/blob/main/packages/pi-reload-all/test/reload.test.mjs) covering the request file, the remote shell write, freshness by local mtime, the wait for an idle, empty session, the self-dispatched reload, and readiness and acknowledgement races with a simulated peer. It does not drive a live TUI.
 
 [GitHub source](https://github.com/justmytwospence/pi-plugins/tree/main/packages/pi-reload-all)

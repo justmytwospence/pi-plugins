@@ -4,10 +4,36 @@ import { mkdtempSync, readFileSync, rmSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import reloadAll, { countPi, parseMachines, PENDING_COMMAND, PROBE, signalMachines, waitUntilSafe } from '../src/index.ts';
+import reloadAll, { countPi, parseMachines, PENDING_COMMAND, PROBE, RELOAD_READINESS, signalMachines, waitUntilSafe } from '../src/index.ts';
+import { readAcks, writeAck } from '../src/acks.ts';
 import { FILE_NAME, isFresh, makeRequest, readRequest, remoteWriteCommand, writeRequest } from '../src/signal.ts';
 
 const tmp = () => mkdtempSync(join(tmpdir(), 'reload-all-'));
+
+function eventBus() {
+  const listeners = new Map();
+  return {
+    on: (name, fn) => listeners.set(name, [...(listeners.get(name) ?? []), fn]),
+    emit: (name, data) => (listeners.get(name) ?? []).forEach((fn) => fn(data)),
+  };
+}
+
+function probe(events) {
+  let held = false;
+  events.emit(RELOAD_READINESS, { requester: Symbol('peer'), hold: () => { held = true; } });
+  return held;
+}
+
+function tempAgentDir(t) {
+  const dir = tmp();
+  const prev = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = dir;
+  t.after(() => {
+    if (prev === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = prev;
+    rmSync(dir, { recursive: true });
+  });
+  return dir;
+}
 
 test('a request is written atomically and read back with its local mtime', () => {
   const dir = tmp();
@@ -102,7 +128,7 @@ test('waitUntilSafe gives up once the runtime is stale', async () => {
   assert.equal(ok, false);
 });
 
-test('a fresh request makes the session dispatch its own reload command once', async () => {
+test('a fresh request dispatches once and can be satisfied even before its command runs', async () => {
   const dir = tmp();
   const prev = process.env.PI_CODING_AGENT_DIR;
   process.env.PI_CODING_AGENT_DIR = dir;
@@ -110,37 +136,46 @@ test('a fresh request makes the session dispatch its own reload command once', a
   const commands = new Map();
   const sent = [];
   const statuses = [];
+  const events = eventBus();
   try {
     reloadAll({
-      on: (n, h) => handlers.set(n, h),
+      events, on: (n, h) => handlers.set(n, h),
       registerCommand: (n, c) => commands.set(n, c),
       registerEntryRenderer() {},
       appendEntry() {},
       sendUserMessage: (text, options) => sent.push([text, options]),
     }, { now: () => 0, sleep: async () => {}, exec: async () => { throw new Error('no herdr'); } });
     assert.ok(commands.has('reload-all') && commands.has(PENDING_COMMAND));
-    const ctx = { mode: 'tui', hasUI: true, ui: { setStatus: (k, v) => statuses.push([k, v]) } };
+    const ctx = { mode: 'tui', hasUI: true, cwd: '/x/pi-plugins', sessionManager: { getSessionId: () => 'sess' },
+      ui: { setStatus: (k, v) => statuses.push([k, v]) } };
     handlers.get('session_start')({}, ctx);
     const request = makeRequest();
     writeRequest(request, dir);
     for (let i = 0; i < 50 && !sent.length; i++) await new Promise((r) => setTimeout(r, 20));
     assert.deepEqual(sent, [[`/${PENDING_COMMAND} ${request.id}`, { expandPromptTemplates: true }]]);
     assert.deepEqual(statuses, [['reload-all', 'reload pending']]);
-    let reloaded = 0;
-    await commands.get(PENDING_COMMAND).handler('', { ...fakeCtx([{ idle: true }]), reload: async () => { reloaded++; } });
-    assert.equal(reloaded, 1);
-    handlers.get('session_shutdown')({}, ctx);
+    assert.equal(probe(events), true, 'a queued suite request already holds peers');
+    assert.equal(readAcks(request.id, dir)[0].state, 'pending');
+    handlers.get('session_shutdown')({ reason: 'reload' }, ctx);
+    await commands.get(PENDING_COMMAND).handler(request.id, { waitForIdle: () => assert.fail('stale command ran') });
+    assert.equal(probe(events), false, 'stale listener does not hold peers');
+    assert.equal(readAcks(request.id, dir)[0].state, 'reloading');
   } finally {
     if (prev === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = prev;
     rmSync(dir, { recursive: true });
   }
 });
 
-test('print and RPC sessions do not watch', () => {
+test('print and RPC sessions do not watch or hold the readiness probe', () => {
   const handlers = new Map();
-  reloadAll({ on: (n, h) => handlers.set(n, h), registerCommand() {}, registerEntryRenderer() {}, appendEntry() {}, sendUserMessage() { throw new Error('no'); } });
-  handlers.get('session_start')({}, { mode: 'rpc', hasUI: true, ui: {} });
-  handlers.get('session_shutdown')({}, {});
+  const events = eventBus();
+  reloadAll({ events, on: (n, h) => handlers.set(n, h), registerCommand() {}, registerEntryRenderer() {}, appendEntry() {}, sendUserMessage() { throw new Error('no'); } });
+  events.on(PROBE, ({ hold }) => hold('legacy hold'));
+  for (const mode of ['print', 'rpc']) {
+    handlers.get('session_start')({ reason: 'startup' }, { mode, hasUI: true, ui: {} });
+    assert.equal(probe(events), false);
+    handlers.get('session_shutdown')({ reason: 'quit' }, {});
+  }
 });
 
 test('/reload-all reports first, then reloads its own session once, and nothing after', async () => {
@@ -151,22 +186,24 @@ test('/reload-all reports first, then reloads its own session once, and nothing 
   const commands = new Map();
   const sent = [];
   const order = [];
+  const events = eventBus();
   let stale = false;
   const live = (name) => { assert.ok(!stale, `${name} used after reload`); };
   try {
     let release;
     const slow = new Promise((r) => { release = r; });
     reloadAll({
-      on: (n, h) => handlers.set(n, h),
+      events, on: (n, h) => handlers.set(n, h),
       registerCommand: (n, c) => commands.set(n, c),
       registerEntryRenderer() {},
       appendEntry: () => { live('pi.appendEntry'); order.push('report'); },
       sendUserMessage: (t) => sent.push(t),
     }, { now: () => 0, sleep: async () => {}, exec: async (file, args) => { if (args[0] === 'machine') { await slow; return '[]'; } throw new Error('no'); } });
     const ctx = { mode: 'tui', hasUI: true, sessionManager: { getBranch: () => [] }, ...fakeCtx([{ idle: true }]), ui: { setStatus() {}, getEditorText: () => '', notify() { live('notify'); } },
-      reload: async () => { live('reload'); order.push('reload'); handlers.get('session_shutdown')({}, ctx); stale = true; } };
+      reload: async () => { live('reload'); order.push('reload'); handlers.get('session_shutdown')({ reason: 'reload' }, ctx); stale = true; } };
     handlers.get('session_start')({}, ctx);
     const running = commands.get('reload-all').handler('', ctx);
+    assert.equal(probe(events), true, 'sending holds peers before a suite reload is pending');
     // The watcher sees the request while ssh/herdr calls are still out: it must not act.
     await new Promise((r) => setTimeout(r, 150));
     assert.deepEqual(sent, []);
@@ -179,17 +216,13 @@ test('/reload-all reports first, then reloads its own session once, and nothing 
   }
 });
 
-function harness({ now = () => 100_000 } = {}) {
+function harness({ now = () => 100_000, session, reason = 'startup' } = {}) {
   const handlers = new Map();
   const commands = new Map();
-  const listeners = new Map();
   const statuses = [];
   let input;
   let overlay = false;
-  const events = {
-    on: (name, fn) => listeners.set(name, [...(listeners.get(name) ?? []), fn]),
-    emit: (name, data) => (listeners.get(name) ?? []).forEach((fn) => fn(data)),
-  };
+  const events = eventBus();
   let clock = now();
   const deps = { now: () => clock, sleep: async () => { clock += 2_000; tick(); }, exec: async () => { throw new Error('no'); } };
   let tick = () => {};
@@ -202,15 +235,20 @@ function harness({ now = () => 100_000 } = {}) {
     onTerminalInput: (fn) => { input = fn; return () => { input = undefined; }; },
     setWidget: (_k, factory) => { if (typeof factory === 'function') factory({ hasOverlay: () => overlay }); },
   };
-  const ctx = { mode: 'tui', hasUI: true, ui, waitForIdle: async () => {}, isIdle: () => true, hasPendingMessages: () => false };
-  handlers.get('session_start')({}, ctx);
+  const ctx = { mode: 'tui', hasUI: true, cwd: '/x/pi-plugins', ui, waitForIdle: async () => {}, isIdle: () => true, hasPendingMessages: () => false,
+    sessionManager: session ? { getSessionId: () => session, getBranch: () => [] } : undefined };
+  handlers.get('session_start')({ reason }, ctx);
   return {
     events, statuses, ctx, commands,
-    shutdown: () => handlers.get('session_shutdown')({}, ctx),
+    shutdown: (reason = 'quit') => handlers.get('session_shutdown')({ reason }, ctx),
     type: () => input?.('x'),
     setOverlay: (v) => { overlay = v; },
     onTick: (fn) => { tick = fn; },
-    run: async () => { let reloaded = 0; await commands.get(PENDING_COMMAND).handler('', { ...ctx, reload: async () => { reloaded++; } }); return reloaded; },
+    run: async (id = '', reload = () => {}) => {
+      let reloaded = 0;
+      await commands.get(PENDING_COMMAND).handler(id, { ...ctx, reload: async () => { reloaded++; await reload(); } });
+      return reloaded;
+    },
   };
 }
 
@@ -270,12 +308,144 @@ test('a reload waits for typing, open overlays, questions and probe holds such a
   assert.deepEqual([...new Set(seen)], ['reload pending: typing', 'reload pending: a question', 'reload pending: an open dialog', 'reload pending: Sidebar is open']);
 });
 
+test('local holds reach other requesters, including legacy probe listeners, without recursion', (t) => {
+  const h = harness();
+  t.after(h.shutdown);
+  assert.equal(probe(h.events), false);
+  h.type();
+  assert.equal(probe(h.events), true);
+
+  const local = harness();
+  t.after(local.shutdown);
+  local.setOverlay(true);
+  assert.equal(probe(local.events), true);
+  local.setOverlay(false);
+  local.events.emit('herdr:blocked', { active: true });
+  assert.equal(probe(local.events), true);
+  local.events.emit('herdr:blocked', { active: false });
+  local.events.emit('herdr:working', { active: true, id: 'planner:1' });
+  assert.equal(probe(local.events), true);
+  local.events.emit('herdr:working', { active: false, id: 'planner:1' });
+  local.events.emit('herdr:background', { active: true, id: 'bg:1' });
+  assert.equal(probe(local.events), false, 'work that survives reload is not a hold');
+  let probes = 0;
+  local.events.on(PROBE, ({ hold }) => { probes++; hold('Sidebar is open'); });
+  const unexpectedHold = () => assert.fail('malformed probe should be ignored');
+  for (const data of [null, { hold: unexpectedHold }, { requester: 'peer', hold: unexpectedHold }, { requester: Symbol(), hold: true }]) {
+    local.events.emit(RELOAD_READINESS, data);
+  }
+  assert.equal(probe(local.events), true);
+  assert.equal(probes, 1);
+  local.shutdown();
+  assert.equal(probe(local.events), false);
+  assert.equal(probes, 1);
+});
+
+test('a pending suite reload wins over an idle peer and does not hold its own probes', async (t) => {
+  const h = harness();
+  t.after(h.shutdown);
+  let peerReloads = 0;
+  const tryPeer = () => { if (!probe(h.events)) peerReloads++; };
+  let legacyProbes = 0;
+  h.events.on(PROBE, () => { legacyProbes++; });
+  h.onTick(() => assert.fail('the suite must not hold itself'));
+  const running = h.run('', () => {
+    tryPeer(); // The suite is now in its native reload.
+    h.shutdown('reload');
+  });
+  tryPeer(); // The suite is pending, but has not called reload yet.
+  assert.equal(await running, 1);
+  assert.equal(peerReloads, 0);
+  assert.equal(legacyProbes, 2, 'one wait probe and one final probe, neither re-enters the legacy probe');
+});
+
+test('an already-reloading peer wins and one native reload satisfies all pending suite IDs', async (t) => {
+  const dir = tempAgentDir(t);
+  const h = harness({ session: 'sess' });
+  t.after(h.shutdown);
+  let peerReloads = 0;
+  const tryPeer = () => { if (!probe(h.events)) peerReloads++; };
+  h.events.on(RELOAD_READINESS, ({ hold }) => { if (peerReloads) hold(); });
+  tryPeer();
+  const first = h.run('first');
+  const second = h.run('second');
+  h.onTick(() => {
+    assert.equal(h.statuses.at(-1), 'reload pending: another reload');
+    for (const id of ['first', 'second']) assert.equal(readAcks(id, dir)[0].state, 'pending');
+    h.shutdown('reload');
+    for (const id of ['first', 'second']) assert.equal(readAcks(id, dir)[0].state, 'reloading');
+  });
+  assert.deepEqual(await Promise.all([first, second]), [0, 0]);
+  assert.equal(peerReloads, 1);
+  const replacement = harness({ session: 'sess', reason: 'reload' });
+  t.after(replacement.shutdown);
+  for (const id of ['first', 'second']) assert.equal(readAcks(id, dir)[0].state, 'reloaded');
+});
+
+test('readiness is checked again after waiting: a new hold defers, and a late hold is ignored', async (t) => {
+  const h = harness();
+  t.after(h.shutdown);
+  let savedHold;
+  let probing = 0;
+  let peerReloading = false;
+  let ticks = 0;
+  h.events.on(RELOAD_READINESS, ({ hold }) => {
+    savedHold?.(); // A callback from a previous emission can never hold this one.
+    savedHold = hold;
+    if (++probing === 1) queueMicrotask(() => { peerReloading = true; });
+    if (peerReloading) hold();
+  });
+  h.onTick(() => {
+    assert.equal(++ticks, 1);
+    assert.equal(h.statuses.at(-1), 'reload pending: another reload');
+    peerReloading = false;
+  });
+  assert.equal(await h.run(), 1);
+  assert.equal(probing, 4);
+  assert.equal(ticks, 1);
+});
+
+test('an emission failure defers without poisoning later probes', async (t) => {
+  const h = harness();
+  t.after(h.shutdown);
+  let fail = true;
+  h.events.on(RELOAD_READINESS, () => { if (fail) throw new Error('bus error'); });
+  h.onTick(() => { assert.equal(h.statuses.at(-1), 'reload pending: another reload'); fail = false; });
+  assert.equal(await h.run(), 1);
+});
+
+test('a quit in the wait-to-reload gap cancels the stale waiter without completing requests', async (t) => {
+  const dir = tempAgentDir(t);
+  const h = harness({ session: 'sess' });
+  writeAck('old', { session: 'sess', name: 'sess', state: 'reloading' }, dir);
+  h.events.on(RELOAD_READINESS, () => queueMicrotask(() => {
+    h.shutdown();
+    h.ctx.ui.getEditorText = () => assert.fail('stale waiter used the editor');
+  }));
+  assert.equal(await h.run('req'), 0);
+  const resumed = harness({ session: 'sess', reason: 'resume' });
+  t.after(resumed.shutdown);
+  assert.equal(readAcks('req', dir)[0].state, 'pending');
+  assert.equal(readAcks('old', dir)[0].state, 'reloading', 'a resume is not a reload confirmation');
+});
+
+test('skipped and rejected reloads fail their requests and release the readiness hold', async (t) => {
+  const dir = tempAgentDir(t);
+  const h = harness({ session: 'sess' });
+  t.after(h.shutdown);
+  assert.equal(await h.run('skipped'), 1);
+  assert.equal(readAcks('skipped', dir)[0].state, 'failed');
+  assert.equal(probe(h.events), false);
+  await assert.rejects(h.run('rejected', () => { throw new Error('reload failed'); }), /reload failed/);
+  assert.equal(readAcks('rejected', dir)[0].state, 'failed');
+  assert.equal(probe(h.events), false);
+});
+
 test('after its own reload the sender marks itself reloaded and resumes the live view', async () => {
   const dir = tmp();
   const prev = process.env.PI_CODING_AGENT_DIR;
   process.env.PI_CODING_AGENT_DIR = dir;
   try {
-    const { writeAck, readAcks } = await import('../src/acks.ts');
     writeAck('req', { session: 'sess', name: 'pi-plugins', state: 'reloading' }, dir);
     const handlers = new Map();
     const widgets = [];

@@ -28,6 +28,8 @@ const RECHECK_MS = 2_000;
 export const QUIET_MS = 5_000;
 /** Asked synchronously before a reload; any extension may call `hold(reason)` to wait. */
 export const PROBE = "reload-all:probe";
+/** Optional synchronous coordination with other native reload initiators. */
+export const RELOAD_READINESS = "pi:reload-readiness:v1";
 /** Holds that mean work a reload would abort. */
 const HOLD_CHANNELS = ["herdr:background", "herdr:working", "herdr:blocked"] as const;
 
@@ -94,9 +96,10 @@ export default function reloadAll(pi: ExtensionAPI, deps: Deps = defaultDeps): v
   const handled = new Set<string>();
   let watcher: FSWatcher | undefined;
   let poll: ReturnType<typeof setInterval> | undefined;
-  let pending = false;
+  const requester = Symbol("reload-all");
+  let pending: { requestIds: Set<string>; running: boolean } | undefined;
   /** /reload-all is running here: it reloads this session itself when done. */
-  let sending = false;
+  let sending = 0;
   let stale = false;
   let ctxRef: ExtensionContext | undefined;
   let lastInput = Number.NEGATIVE_INFINITY;
@@ -116,6 +119,15 @@ export default function reloadAll(pi: ExtensionAPI, deps: Deps = defaultDeps): v
     } catch {
       // progress is best effort
     }
+  };
+
+  const queueReload = (requestId?: string) => {
+    const attempt = pending ??= { requestIds: new Set<string>(), running: false };
+    if (requestId && !attempt.requestIds.has(requestId)) {
+      attempt.requestIds.add(requestId);
+      ack(requestId, "pending");
+    }
+    return attempt;
   };
 
   for (const channel of HOLD_CHANNELS) {
@@ -153,6 +165,26 @@ export default function reloadAll(pi: ExtensionAPI, deps: Deps = defaultDeps): v
     return reasons[0];
   };
 
+  pi.events?.on?.(RELOAD_READINESS, (data: unknown) => {
+    const probe = data as { requester?: unknown; hold?: unknown } | undefined;
+    if (!ctxRef || stale || typeof probe?.requester !== "symbol" || probe.requester === requester || typeof probe.hold !== "function") return;
+    // Only check local holds here. Emitting another readiness probe would recurse.
+    if ((pending || heldBy()) && !stale) probe.hold();
+  });
+
+  const peerHeld = (): boolean => {
+    let held = false;
+    let probing = true;
+    try {
+      pi.events?.emit?.(RELOAD_READINESS, { requester, hold: () => { if (probing) held = true; } });
+    } catch {
+      return true;
+    } finally {
+      probing = false;
+    }
+    return held;
+  };
+
   const rows = registerRowRun<ReportData>(pi, {
     anchorType: ENTRY,
     stateType: "reload-all:state",
@@ -171,18 +203,17 @@ export default function reloadAll(pi: ExtensionAPI, deps: Deps = defaultDeps): v
     const request = readRequest();
     if (!isFresh(request, startedAt, handled)) return;
     handled.add(request.id);
-    pending = true;
+    const attempt = queueReload(request.id);
     try {
       ctxRef.ui.setStatus(STATUS, "reload pending");
-      publishPending();
+      if (!stale) publishPending();
     } catch {
       // stale runtime
     }
-    ack(request.id, "pending");
-    pi.sendUserMessage(`/${PENDING_COMMAND} ${request.id}`, { expandPromptTemplates: true });
+    if (!stale && pending === attempt) pi.sendUserMessage(`/${PENDING_COMMAND} ${request.id}`, { expandPromptTemplates: true });
   };
 
-  pi.on("session_start", (_event, ctx) => {
+  pi.on("session_start", (event, ctx) => {
     if (ctx.mode !== "tui" || !ctx.hasUI) return;
     startedAt = deps.now();
     ctxRef = ctx;
@@ -196,8 +227,8 @@ export default function reloadAll(pi: ExtensionAPI, deps: Deps = defaultDeps): v
         // none
       }
       self = { session, name: name.trim() || basename(ctx.cwd) || session };
-      // This runtime is what a "reloading" report was waiting for.
-      markReloaded(session);
+      // A quit and later resume is not evidence of a native reload.
+      if (event.reason === "reload") markReloaded(session);
     } catch {
       self = undefined;
     }
@@ -233,8 +264,13 @@ export default function reloadAll(pi: ExtensionAPI, deps: Deps = defaultDeps): v
     }
   });
 
-  pi.on("session_shutdown", () => {
+  pi.on("session_shutdown", (event) => {
     stale = true;
+    // A native reload satisfies pending requests even if another initiator won the race.
+    if (event.reason === "reload" && pending) {
+      for (const requestId of pending.requestIds) ack(requestId, "reloading");
+    }
+    pending = undefined;
     clearPending();
     ctxRef = undefined;
     watcher?.close();
@@ -296,38 +332,56 @@ export default function reloadAll(pi: ExtensionAPI, deps: Deps = defaultDeps): v
     }
   };
 
-  /** Reloads this session once it is safe. Nothing may touch pi or ctx after ctx.reload(). */
+  /** Reloads this session once it is safe. Don't use the old runtime after reload shutdown. */
   const reloadWhenSafe = async (ctx: ExtensionCommandContext, requestId?: string) => {
-    pending = true;
+    if (stale) return;
+    const attempt = queueReload(requestId);
+    if (attempt.running) return;
+    attempt.running = true;
+    const isStale = () => stale || pending !== attempt;
     let shown = "";
     const held = () => {
-      const reason = heldBy();
+      const reason = heldBy() ?? (peerHeld() ? "another reload" : undefined);
       const text = reason ? `reload pending: ${reason}` : "reload pending";
-      if (text !== shown) {
+      if (!isStale() && text !== shown) {
         shown = text;
-        ack(requestId, "pending", reason);
+        for (const id of attempt.requestIds) ack(id, "pending", reason);
         try {
           ctx.ui.setStatus(STATUS, text);
-          publishPending(reason);
+          if (!isStale()) publishPending(reason);
         } catch {
           // stale runtime
         }
       }
       return !!reason;
     };
-    if (await waitUntilSafe(ctx, () => stale, deps, held)) {
-      ack(requestId, "reloading");
-      await ctx.reload();
-    }
-    if (stale) return;
-    ack(requestId, "failed", "Pi skipped the reload (compacting?)");
-    // Not reloaded (Pi skips it while compacting): accept the next request.
-    pending = false;
-    clearPending();
+    let failure = "Pi skipped the reload (compacting?)";
     try {
-      ctx.ui.setStatus(STATUS, undefined);
-    } catch {
-      // stale runtime
+      while (await waitUntilSafe(ctx, isStale, deps, held)) {
+        // The wait yielded: a peer or the terminal can have changed since the last probe.
+        const ready = readyNow(ctx, isStale, held);
+        if (ready === undefined) break;
+        if (ready) {
+          await ctx.reload();
+          break;
+        }
+        await deps.sleep(RECHECK_MS);
+        if (isStale()) break;
+      }
+    } catch (error) {
+      failure = "Pi failed to reload";
+      throw error;
+    } finally {
+      if (!isStale()) {
+        for (const id of attempt.requestIds) ack(id, "failed", failure);
+        pending = undefined;
+        clearPending();
+        try {
+          ctx.ui.setStatus(STATUS, undefined);
+        } catch {
+          // stale runtime
+        }
+      }
     }
   };
 
@@ -339,6 +393,7 @@ export default function reloadAll(pi: ExtensionAPI, deps: Deps = defaultDeps): v
   pi.registerCommand("reload-all", {
     description: "Reload every Pi session here and on Herdr's saved machines (--local: this machine only; stop: close the progress view)",
     handler: async (args, ctx) => {
+      if (stale) return;
       if (/^\s*stop\s*$/u.test(args)) {
         progress?.dismiss();
         progress = undefined;
@@ -347,13 +402,14 @@ export default function reloadAll(pi: ExtensionAPI, deps: Deps = defaultDeps): v
       const request = makeRequest();
       // This session's watcher must not reload it while the command still runs.
       handled.add(request.id);
-      sending = true;
+      sending++;
       let sent: { lines: string[]; track: Tracked };
       try {
         sent = await signal(ctx, args, request);
       } finally {
-        sending = false;
+        sending--;
       }
+      if (stale) return;
       if (ctx.mode !== "tui" || !ctx.hasUI) return ctx.ui.notify(sent.lines.join("\n"), "info");
       // The report and what to watch are kept as an entry: the reload rebuilds the chat, and the
       // next runtime resumes the live view from it.
@@ -387,7 +443,7 @@ export default function reloadAll(pi: ExtensionAPI, deps: Deps = defaultDeps): v
       }
     }
     const track: Tracked = { id: request.id, at: request.at, machines, ...(expected === undefined ? {} : { expected }) };
-    rows.append(ctx, { lines, track });
+    if (!stale) rows.append(ctx, { lines, track });
     return { lines, track };
   };
 }
@@ -399,20 +455,28 @@ export async function waitUntilSafe(
   deps: Pick<Deps, "sleep">,
   isHeld: () => boolean = () => false,
 ): Promise<boolean> {
-  for (;;) {
+  while (!isStale()) {
     await ctx.waitForIdle();
-    if (isStale()) return false;
-    let draft = "";
-    try {
-      draft = ctx.ui.getEditorText();
-    } catch {
-      return false;
-    }
-    // A queued follow-up can start another run right after idle.
-    if (!isHeld() && ctx.isIdle() && !ctx.hasPendingMessages() && !draft.trim()) return true;
+    const ready = readyNow(ctx, isStale, isHeld);
+    if (ready !== false) return ready === true;
     await deps.sleep(RECHECK_MS);
-    if (isStale()) return false;
   }
+  return false;
+}
+
+/** Undefined when safety can no longer be checked on this runtime. */
+function readyNow(ctx: ExtensionCommandContext, isStale: () => boolean, isHeld: () => boolean): boolean | undefined {
+  if (isStale()) return undefined;
+  const held = isHeld();
+  if (isStale()) return undefined;
+  let draft: string;
+  try {
+    draft = ctx.ui.getEditorText();
+  } catch {
+    return undefined;
+  }
+  // A queued follow-up can start another run right after idle.
+  return !held && ctx.isIdle() && !ctx.hasPendingMessages() && !draft.trim();
 }
 
 function countText(n: number | undefined): string {
