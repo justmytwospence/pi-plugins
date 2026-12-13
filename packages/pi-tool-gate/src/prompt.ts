@@ -82,6 +82,7 @@ export async function askApproval(
   fallbackTitle: string,
   createEditor?: EditorCreator,
   mirror?: { ui: RemoteUi; title: string; signal: AbortSignal },
+  signal?: AbortSignal,
 ): Promise<ApprovalAnswer | undefined> {
   const native = (signal?: AbortSignal) => {
     if (signal?.aborted) return Promise.resolve(undefined);
@@ -90,23 +91,37 @@ export async function askApproval(
       blockedOn("permission", fallbackTitle),
     );
   };
-  if (ctx.mode === "tui" && mirror) {
-    try {
-      const result = await raceRemote<ApprovalAnswer>(native, (signal) => askApprovalWithDialogs(mirror.ui, approval, mirror.title, signal), mirror.signal);
-      return mirror.signal.aborted ? undefined : result.value;
-    } catch {
-      return undefined;
+  const run = async (): Promise<ApprovalAnswer | undefined> => {
+    if (ctx.mode === "tui" && mirror) {
+      try {
+        const result = await raceRemote<ApprovalAnswer>(native, (signal) => askApprovalWithDialogs(mirror.ui, approval, mirror.title, signal), mirror.signal);
+        return mirror.signal.aborted ? undefined : result.value;
+      } catch {
+        return undefined;
+      }
     }
-  }
-  if (ctx.mode === "tui") {
-    try {
-      const answer = await native();
-      if (answer !== undefined) return answer;
-    } catch {
-      // Fall through to the plain dialog rather than lose the question.
+    if (ctx.mode === "tui") {
+      try {
+        const answer = await native(signal);
+        if (signal?.aborted || answer !== undefined) return answer;
+      } catch {
+        // Fall through to the plain dialog rather than lose the question.
+      }
     }
+    return askApprovalWithDialogs(ctx.ui, approval, fallbackTitle, signal);
+  };
+  if (!signal) return run();
+  if (signal.aborted) return undefined;
+  let onAbort: () => void = () => {};
+  const cancelled = new Promise<undefined>((resolve) => {
+    onAbort = () => resolve(undefined);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    return await Promise.race([run(), cancelled]);
+  } finally {
+    signal.removeEventListener("abort", onAbort);
   }
-  return askApprovalWithDialogs(ctx.ui, approval, fallbackTitle);
 }
 
 async function askApprovalWithDialogs(ui: Pick<RemoteUi, "select" | "input" | "editor">, approval: Approval, title: string, signal?: AbortSignal): Promise<ApprovalAnswer | undefined> {

@@ -29,7 +29,7 @@ const approval = (extra: Partial<Approval> = {}): Approval => ({
 });
 
 /** The dialog as Pi's terminal UI hosts it: drive it with keys, read what it draws, await its answer. */
-function open(a: Approval, width = 60, mirror?: { ui: RemoteUi; title: string; signal: AbortSignal }, order?: string[], createEditor?: EditorCreator) {
+function open(a: Approval, width = 60, mirror?: { ui: RemoteUi; title: string; signal: AbortSignal }, order?: string[], createEditor?: EditorCreator, signal?: AbortSignal) {
   let doneCount = 0;
   let plainCalls = 0;
   let dialog: { render(width: number): string[]; handleInput(data: string): void; focused: boolean } | undefined;
@@ -46,7 +46,7 @@ function open(a: Approval, width = 60, mirror?: { ui: RemoteUi; title: string; s
       editor: async () => { plainCalls++; return undefined; },
     },
   };
-  const answer = askApproval(ctx as never, a, "Allow?", createEditor, mirror) as Promise<ApprovalAnswer | undefined>;
+  const answer = askApproval(ctx as never, a, "Allow?", createEditor, mirror, signal) as Promise<ApprovalAnswer | undefined>;
   const screen = () => stripVTControlCharacters((dialog?.render(width) ?? []).join("\n"));
   const press = (...keys: string[]) => keys.forEach((k) => dialog?.handleInput(k));
   return { answer, screen, press, doneCount: () => doneCount, plainCalls: () => plainCalls };
@@ -69,6 +69,15 @@ test("a throwing embedded editor disposal still completes once", async () => {
   expect(await dialog.answer).toEqual({ choice: "Block" });
   expect(dispose).toHaveBeenCalledOnce();
   expect(dialog.doneCount()).toBe(1);
+});
+
+test("abort closes a native approval without a remote mirror", async () => {
+  const controller = new AbortController();
+  const dialog = open(approval(), 60, undefined, undefined, undefined, controller.signal);
+  controller.abort();
+  expect(await dialog.answer).toBeUndefined();
+  expect(dialog.doneCount()).toBe(1);
+  expect(dialog.plainCalls()).toBe(0);
 });
 
 describe("mirrored approvals", () => {

@@ -14,7 +14,8 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { readFileSync, realpathSync } from "node:fs";
 import { remoteUi } from "./pifi-remote.ts";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, ToolCallEvent } from "@earendil-works/pi-coding-agent";
+import { createShellGate } from "./shell-gate.ts";
 import { truncateToWidth } from "@earendil-works/pi-tui";
 import {
   alwaysAskBash,
@@ -1149,6 +1150,7 @@ export default function toolGate(pi: ExtensionAPI) {
     q: { tool: string; input: Record<string, unknown>; held?: string; agentCase?: string; note?: string; noUIReason: string; countHeadless?: boolean },
     offer: Offer | undefined,
   ): Promise<{ block?: boolean; reason?: string } | undefined> => {
+    if (ctx.signal?.aborted) return Promise.resolve({ block: true, reason: DECLINED });
     if (denyInsteadOfPrompting()) return Promise.resolve(promptingDenied(q.tool, q.held));
     // Classifier-unavailable's first refusal already accounts for a headless retry.
     if (ctx.hasUI || q.countHeadless !== false) {
@@ -1159,6 +1161,7 @@ export default function toolGate(pi: ExtensionAPI) {
     const epoch = revision;
     const run = async () => {
       if (decisionStale(epoch)) return staleResult();
+      if (ctx.signal?.aborted) return { block: true, reason: DECLINED };
       if (denyInsteadOfPrompting()) return promptingDenied(q.tool, q.held);
       let items = offer ? [...offer.items] : [];
       /** An edit that was not a rule, to show again with what is wrong with it. */
@@ -1204,7 +1207,7 @@ export default function toolGate(pi: ExtensionAPI) {
         const remote = ctx.mode === "tui" ? remoteUi(pi) : undefined;
         const remoteTitle = remote ? `${title}\nApproval reference: ${randomUUID()}` : undefined;
         const controller = remote ? new AbortController() : undefined;
-        const signal = controller ? (ctx.signal ? AbortSignal.any([controller.signal, ctx.signal]) : controller.signal) : undefined;
+        const signal = controller ? (ctx.signal ? AbortSignal.any([controller.signal, ctx.signal]) : controller.signal) : ctx.signal;
         if (signal?.aborted) return { block: true, reason: DECLINED };
         activeApprovalMirror = controller;
         // The same facts as data, for remote hosts that would otherwise parse the title (approval-entry.ts).
@@ -1236,6 +1239,7 @@ export default function toolGate(pi: ExtensionAPI) {
               title,
               editorFactory,
               remote && remoteTitle && signal ? { ui: remote, title: remoteTitle, signal } : undefined,
+              signal,
             ),
           );
         } finally {
@@ -1547,10 +1551,10 @@ export default function toolGate(pi: ExtensionAPI) {
     return { result: ask(ctx, { tool, input, held: why, agentCase, noUIReason: `tool-gate held this ${tool} call: it ${why}. There is no user to ask.` }, undefined) };
   };
 
-  pi.on("tool_call", async (event, ctx) => {
+  const decideTool = async (event: ToolCallEvent, ctx: ExtensionContext) => {
     const selectionKey = refreshSystem1Target().key;
     const epoch = revision;
-    const stale = () => decisionStale(epoch);
+    const stale = () => decisionStale(epoch) || !!ctx.signal?.aborted;
     let callUsage: ClassifierUsage | undefined;
     const recordUsage = (usage: ClassifierUsage) => { callUsage = addUsage(callUsage, usage); };
     const decide = async () => {
@@ -1770,7 +1774,16 @@ export default function toolGate(pi: ExtensionAPI) {
     // Publish usage only after authorization, so stale or blocked decisions cannot leave it behind.
     if (!result?.block && callUsage) pendingUsage.set(event.toolCallId, callUsage);
     return result;
+  };
+  const shellGate = createShellGate(decideTool, () => {
+    refreshSystem1Target();
+    return sessionReady && approval !== "bypassPermissions" ? revision : null;
   });
+  pi.events.on("pifi.shell-gate.v1", (data) => {
+    const query = data as { offer?: unknown } | undefined;
+    if (sessionReady && approval !== "bypassPermissions" && typeof query?.offer === "function") query.offer(shellGate.check);
+  });
+  pi.on("tool_call", shellGate.native);
 
   pi.on("tool_result", (event, ctx) => {
     // What a finished shell call downloaded, copied, moved or removed.
