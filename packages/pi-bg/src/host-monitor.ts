@@ -5,6 +5,7 @@ import { nativeLock, readPrivateJson, tryLock, type Lock, type OpenFile } from "
 import { busyPercent, memoryBand, readHost, type CpuTimes, type HostReading } from "./headroom.ts";
 import { readQueue } from "./queue-state.ts";
 import { REASONS } from "./scheduling.ts";
+import { recordSample } from "./scheduling-history.ts";
 import type { HostDecision } from "./host-view.ts";
 import { readProcesses, sampleGroups, type ProcessSample } from "./host-sample.ts";
 import { buildHostView, publishHostView, readHostView, validateHostView, type HostJob, type HostOwner, type HostView } from "./host-view.ts";
@@ -131,6 +132,7 @@ export class HostMonitor {
     const decision = path.basename(this.o.dir) === "activity-v1" ? latestDecision(path.dirname(this.o.dir), this.o.uid, now) : undefined;
     const view = buildHostView(owners, decision, { memory: band === "healthy" ? "normal" : band === "middle" ? "warning" : band, partial: usage.partial || owners.some(owner => owner.partial), ...(cpus.length ? { cpuCount: cpus.length } : {}), ...(pct !== undefined ? { busyPercent: pct } : {}), ...(pi !== undefined ? { piCores: Math.round(pi * 10) / 10 } : {}), ...(other !== undefined ? { otherCores: Math.round(other * 10) / 10 } : {}), groups: smoothed }, now);
     (this.o.publish ?? publishHostView)(view); this.o.onView?.(view);
+    try { recordSample(this.o.dir, this.o.uid, view); } catch { /* telemetry only */ }
   }
   stop(): void {
     this.controller?.abort(); this.controller = undefined;

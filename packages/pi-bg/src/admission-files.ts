@@ -8,7 +8,7 @@ export type Lock = (fd: number, signal: AbortSignal) => boolean | Promise<boolea
 
 export const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}";
 export const validId = (id: unknown): id is string => typeof id === "string" && new RegExp(`^${UUID}$`, "u").test(id);
-const allowed = new RegExp(`^(?:admission\\.lock|monitor\\.lock|slot-[12]\\.lock|last-admission|queue-v[12]\\.json|current\\.json|owner-${UUID}\\.json|permit-${UUID}-(?:bulk|bounded)-(?:all|[1-9][0-9]{0,4})\\.lock)$`, "i");
+const allowed = new RegExp(`^(?:admission\\.lock|monitor\\.lock|slot-[12]\\.lock|last-admission|queue-v[12]\\.json|job-[0-9]{4}\\.json|sample-[0-9]{4}\\.json|current\\.json|owner-${UUID}\\.json|permit-${UUID}-(?:bulk|bounded)-(?:all|[1-9][0-9]{0,4})\\.lock)$`, "i");
 function safeName(name: string): void {
   if (!allowed.test(name)) throw new Error("Invalid private file name");
 }

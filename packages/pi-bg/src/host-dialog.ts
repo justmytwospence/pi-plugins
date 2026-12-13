@@ -1,5 +1,6 @@
 import { matchesKey } from "@earendil-works/pi-tui";
 import type { HostView } from "./host-view.ts";
+import { loadBreakdown } from "./scheduling-history.ts";
 import { banner, bottom, row, rule } from "./frame.ts";
 import type { Theme } from "./dialog.ts";
 
@@ -80,8 +81,9 @@ export class HostQueueView {
         lines.push(`Waiting: ${j.reason ?? "unknown"} · ${position(j)}`);
         const earlier = v.jobs.slice(0, this.selected).filter((row) => row.state === "queued" && row.load === j.load);
         if (j.load === "bounded") {
-          const holder = v.jobs.find((row) => row.load === "bounded" && row.state !== "queued");
-          if (holder) lines.push(`Lane held by: ${holder.project} · ${holder.label}`);
+          const holders = v.jobs.filter((row) => row.load === "bounded" && row.state !== "queued");
+          for (const holder of holders.slice(0, 4)) lines.push(`Lane user: ${holder.project} · ${holder.label}`);
+          if (holders.length > 4) lines.push(`… and ${holders.length - 4} more reported`);
         }
         for (const row of earlier.slice(0, 4)) lines.push(`Earlier: ${row.project} · ${row.label}`);
         if (earlier.length > 4) lines.push(`… and ${earlier.length - 4} more reported`);
@@ -109,6 +111,11 @@ export class HostQueueView {
     if (fresh && v.budget && v.laneWidth) out.push(row(`Bulk sizing ${v.budget} workers · Small lane ${v.laneWidth}`, width, theme));
     if (fresh && v.partial) out.push(row("Partial coverage", width, theme));
     if (fresh) out.push(row(`Pi sessions ${cores(v.piCores)} · Other / unattributed ${cores(v.otherCores)}`, width, theme));
+    if (fresh && height >= 14) {
+      const { managed, outside } = loadBreakdown(v);
+      const value = (n: number | undefined) => width < 60 ? n === undefined ? "?" : n.toFixed(1) : cores(n);
+      out.push(row(`Managed ${value(managed)} · Outside ${value(outside)}`, width, theme));
+    }
     out.push(rule(width, theme));
     this.page = Math.max(1, height - out.length - 3);
     if (!this.details && fresh && selected) {

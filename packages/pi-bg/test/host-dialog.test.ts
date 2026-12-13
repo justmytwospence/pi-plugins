@@ -57,6 +57,21 @@ describe("host queue", () => {
     expect(future).not.toContain("Bulk sizing");
   });
 
+  it.each([46, 120, 180])("shows aggregate load and all lane users at %i columns", (width) => {
+    const host = new HostQueueView("own");
+    const base = view();
+    host.update({ ...base, jobs: [
+      { ...base.jobs[0]!, load: "bounded", project: "alpha", label: "First" },
+      { ...base.jobs[0]!, id: "c", load: "bounded", project: "beta", label: "Second" },
+      { ...base.jobs[1]!, load: "bounded" },
+    ] });
+    expect(render(host, width)).toContain(width < 60 ? "Managed 2.4 · Outside 15.2" : "Managed 2.4 cores · Outside 15.2 cores");
+    host.handleInput("\r");
+    expect(render(host, width)).toContain("Lane user: alpha · First");
+    expect(render(host, width)).toContain("Lane user: beta · Second");
+    expect(host.render(width, 13, theme, now).join("\n")).not.toContain("Managed");
+  });
+
   it("switches before dispatch and unsubscribes once on close", () => {
     const unsubscribe = vi.fn();
     const done = vi.fn();

@@ -5,6 +5,7 @@ import path from "node:path";
 import { test, vi } from "vitest";
 import { HostActivity, ownerKey, safeLabel, safeProject } from "../src/host-activity.ts";
 import type { Task } from "../src/registry.ts";
+import { readHistory } from "../src/scheduling-history.ts";
 import { buildHostView, validateHostView, type HostJob, type HostView } from "../src/host-view.ts";
 
 test("activity publishes only safe fields and removes its owner record", () => {
@@ -20,6 +21,22 @@ test("activity publishes only safe fields and removes its owner record", () => {
     assert.ok(!JSON.stringify(value).includes("secret"));
     activity.ended(task);
     assert.ok(!readdirSync(dir).includes(name));
+  } finally { activity.dispose(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("records a non-last ending once using task time and survives unsafe history", () => {
+  const dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), "pi-activity-")));
+  const activity = new HostActivity({ dir, now: () => 200_000, lock: () => false, publish: () => {} });
+  const task = { id: "a", activityId: "12345678-1234-4123-8123-123456789abc", kind: "job", cwd: dir, sessionId: "s", requestedAt: 90_000, startedAt: 95_000, endedAt: 100_000, status: "done", demand: { load: "bounded", workers: 1 } } as Task;
+  const other = { ...task, id: "b", activityId: "12345678-1234-4123-8123-123456789abd" };
+  try {
+    activity.track(task); activity.track(other); activity.ended(task); activity.ended(task);
+    const history = readHistory(dir, process.getuid!(), 200_000);
+    assert.equal(history.outcomes.length, 1); assert.equal(history.outcomes[0]?.endedAt, 100_000);
+    rmSync(path.join(dir, "history-v1"), { recursive: true });
+    mkdirSync(path.join(dir, "history-v1"), { mode: 0o755 });
+    activity.ended(other);
+    assert.equal(readdirSync(dir).filter(n => n.startsWith("owner-")).length, 0);
   } finally { activity.dispose(); rmSync(dir, { recursive: true, force: true }); }
 });
 

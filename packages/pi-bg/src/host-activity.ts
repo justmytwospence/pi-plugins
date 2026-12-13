@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { prepareDirectory, replacePrivateJson, type Lock } from "./admission-files.ts";
 import { HostMonitor } from "./host-monitor.ts";
+import { recordOutcome } from "./scheduling-history.ts";
 import { eta } from "./progress.ts";
 import { readHostView, type HostJob, type HostView } from "./host-view.ts";
 import type { Task } from "./registry.ts";
@@ -156,6 +157,7 @@ export class HostActivity {
   ended(task: Task): void {
     try {
       if (!task.activityId || !this.jobs.delete(task.activityId)) return;
+      try { recordOutcome(this.dir(), this.uid(), task); } catch { /* telemetry only */ }
       if (this.jobs.size) { this.write(); return; }
       if (this.delayed) clearTimeout(this.delayed); this.delayed = undefined;
       if (this.timer) clearInterval(this.timer); this.timer = undefined;
