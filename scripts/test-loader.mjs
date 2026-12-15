@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 // A supplied SDK module lets us validate against the actual installed Pi version.
-const { DefaultResourceLoader, SettingsManager } = await import(process.env.PI_TEST_SDK || '@earendil-works/pi-coding-agent');
+const { DefaultResourceLoader, ExtensionRunner, SessionManager, SettingsManager } = await import(process.env.PI_TEST_SDK || '@earendil-works/pi-coding-agent');
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const manifest = JSON.parse(readFileSync(resolve(root, 'package.json')));
 const plugins = manifest.pi.extensions.map(entry => ({ name: entry.split('/')[2] }));
@@ -52,6 +53,9 @@ async function load(packages, noSkills = true, reloads = 1) {
 try {
   const all = await load([root]);
   assert.equal(all.length, plugins.length);
+  const gateIndex = all.findIndex(e => e.path.endsWith('/packages/pi-tool-gate/src/index.ts'));
+  const guardIndex = all.findIndex(e => e.path.endsWith('/packages/pi-cache-guard/src/index.ts'));
+  assert.ok(gateIndex >= 0 && guardIndex > gateIndex, 'tool-gate result redaction runs before cache-guard');
   assert.deepEqual(all.map(e => e.path), manifest.pi.extensions.map(p => resolve(root, p)));
   assert.equal(all.filter(ownsCycles).length, 1, 'suite registers exactly one shared settings coordinator');
   assert.ok(cycleParticipants.has(plugins[all.findIndex(ownsCycles)].name), 'a participating plugin owns it');
@@ -100,6 +104,34 @@ try {
   assert.equal(none.skills.skills.length, 0);
   assert.equal((await load([{ source: root, extensions: [], skills: [], prompts: [], themes: [] }])).length, 0);
   console.log(`PASS ${all.length} extensions; no duplicate registrations; empty selection loads nothing`);
+
+  // Run a fresh headless Pi process with the managed opt-in and inspect the actual
+  // extension-runner chain, rather than simulating handlers with a local event loop.
+  const headless = String.raw`
+    import assert from 'node:assert/strict';
+    import { DefaultResourceLoader, ExtensionRunner, SessionManager, SettingsManager } from '@earendil-works/pi-coding-agent';
+    const root = process.env.PI_TEST_ROOT;
+    const loader = new DefaultResourceLoader({ cwd: root, agentDir: process.env.PI_CODING_AGENT_DIR, settingsManager: SettingsManager.inMemory({ packages: [root] }), noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true });
+    await loader.reload();
+    const loaded = loader.getExtensions();
+    assert.deepEqual(loaded.errors, []);
+    const runner = new ExtensionRunner(loaded.extensions.filter(e => e.path.includes('/packages/pi-tool-gate/') || e.path.includes('/packages/pi-cache-guard/')), loaded.runtime, root, SessionManager.inMemory(process.env.PI_CODING_AGENT_DIR), {});
+    const noopActions = new Proxy({}, { get: () => () => undefined });
+    runner.bindCore(noopActions, noopActions);
+    await runner.emit({ type: 'session_start', reason: 'startup' });
+    const canary = 'ghp_SYNTHETIC_HEADLESS_CANARY_123456789012345678';
+    const event = { type: 'tool_result', toolCallId: 'headless-canary', toolName: 'bash', input: { command: 'printf synthetic' }, content: [{ type: 'text', text: 'TOKEN=' + canary }], isError: false };
+    const patch = await runner.emitToolResult(event);
+    assert.ok(patch);
+    const result = { ...event, ...patch };
+    assert.ok(!JSON.stringify(result).includes(canary));
+    assert.ok(result.content[0].text.includes('[REDACTED]'));
+    console.log('PASS headless managed-policy result chain redacts before return');
+  `;
+  writeFileSync(resolve(temp, 'tool-gate.json'), JSON.stringify({ redactToolResults: true }));
+  const childEnv = { ...process.env, PI_CODING_AGENT_DIR: temp, PI_TEST_ROOT: root };
+  delete childEnv.PI_TEST_SDK;
+  execFileSync(process.execPath, ['--input-type=module', '-e', headless], { cwd: root, env: childEnv, stdio: 'inherit' });
 } finally {
   for (const [key, value] of Object.entries(originalEnv)) {
     if (value === undefined) delete process.env[key]; else process.env[key] = value;

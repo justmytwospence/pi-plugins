@@ -6,6 +6,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { DECISION_TYPE, leanContext } from "../src/context.ts";
 import { JEV_MODELS, askJev, probe, resolveJev } from "../src/jev.ts";
 import { SYSTEM1_CHANGED, resolveSystem1Target } from "../src/system1.ts";
+import { redactResult } from "../../pi-tool-gate/src/redact.ts";
 
 const settingFile = () => path.join(process.env.PI_CODING_AGENT_DIR!, "system1.json");
 const cacheFile = () => path.join(process.env.PI_CODING_AGENT_DIR!, "cache-guard.json");
@@ -129,6 +130,29 @@ test("large output is trimmed to the needed blocks and saved in full", async () 
 
   // Asking for the same thing again in the same turn returns it in full.
   expect(await emit("tool_result", toolResult("t2"))).toBeUndefined();
+  expect(reg.calls).toHaveLength(1);
+});
+
+test("cache guard only sees and saves the tool-gate-sanitized result", async () => {
+  const { reg, emit } = setup((questions, state) => {
+    expect(JSON.stringify(state)).not.toContain("ghp_SYNTHETIC_CANARY_123456789012345678");
+    return keepErrors(questions, state);
+  });
+  await emit("session_start", {});
+  const original = {
+    ...toolResult(),
+    content: [{ type: "text", text: `${big}\nTOKEN=ghp_SYNTHETIC_CANARY_123456789012345678` }],
+    details: { nested: { apiKey: "synthetic-api-canary-value" } },
+  };
+  const patch = redactResult(original as any);
+  expect(patch).toBeDefined();
+  const sanitized = { ...original, ...patch };
+  expect(JSON.stringify(sanitized)).not.toContain("ghp_SYNTHETIC_CANARY_123456789012345678");
+  const out: any = await emit("tool_result", sanitized);
+  expect(out.content[0].text).not.toContain("ghp_SYNTHETIC_CANARY_123456789012345678");
+  const full = /Full output: (\S+)/u.exec(out.content[0].text)?.[1] as string;
+  const saved = readFileSync(full, "utf8");
+  expect(saved).not.toContain("ghp_SYNTHETIC_CANARY_123456789012345678");
   expect(reg.calls).toHaveLength(1);
 });
 
