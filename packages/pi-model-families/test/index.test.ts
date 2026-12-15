@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -65,5 +65,19 @@ describe("pi-model-families", () => {
     const h = harness([undefined]);
     await h.commands.get("families")!.handler("", h.ctx);
     expect(h.emit).not.toHaveBeenCalled();
+  });
+  it("says how to add a hybrid when there is none", async () => {
+    const h = harness();
+    await h.commands.get("families")!.handler("hybrids", h.ctx);
+    expect(h.notify.mock.calls[0]![0]).toBe(`No hybrid families. Add one under "hybrids" in ${modelFamiliesPath()}.`);
+  });
+  it("switches a hybrid off and announces the change", async () => {
+    const members = [{ route: "openai", family: "sol", tiers: ["strong"] }];
+    writeFileSync(modelFamiliesPath(), JSON.stringify({ version: 1, hybrids: [{ id: "mix", name: "Mix", members }] }));
+    const h = harness(["Mix · on"]);
+    await h.commands.get("families")!.handler("hybrids", h.ctx);
+    expect(JSON.parse(readFileSync(modelFamiliesPath(), "utf8")).hybrids).toEqual([{ id: "mix", name: "Mix", enabled: false, members }]);
+    expect(h.emit).toHaveBeenCalledWith(MODEL_FAMILIES_CHANGED, {});
+    expect(h.notify.mock.calls[0]![0]).toContain("Mix is now off");
   });
 });

@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
-  BUILTIN_ROUTES, type ModelInfo, parentRoute, compareGeneration, confirmFamily, derivePairs, describeTable, familyOf, familyTable,
+  BUILTIN_ROUTES, type FamiliesFile, type ModelInfo, activeHybrid, exhaustedProviders, hybridBlocked, hybridTierModels, setHybridEnabled, parentRoute, compareGeneration, confirmFamily, derivePairs, describeTable, familyOf, familyTable,
   ignoreFamily, isIgnoredModel, loadFamilyTable, markSeen, modelFamiliesPath, parseId, readFamiliesFile, routeOf, tierModels, writeFamiliesFile,
 } from "../src/model-families.ts";
 
@@ -187,5 +187,93 @@ describe("file edits", () => {
     writeFamiliesFile(file);
     expect(JSON.parse(readFileSync(modelFamiliesPath(), "utf8"))).toEqual(file);
     expect(readFamiliesFile()).toEqual({ file });
+  });
+});
+
+const hybridFile: FamiliesFile = {
+  version: 1,
+  hybrids: [{
+    id: "astra-opus",
+    name: "Astra-Opus",
+    members: [
+      { route: "openai", family: "astra", tiers: ["premium"] },
+      { route: "anthropic", family: "opus", tiers: ["strong"] },
+      { route: "anthropic", family: "sonnet", tiers: ["balanced", "fast"] },
+    ],
+  }],
+};
+const mixedCatalog = [
+  ...catalog, m("openai", "gpt-6.3-astra", 8, 40), m("openai-codex", "gpt-6.2-astra", 8, 40), m("openai", "gpt-6.2-astra", 8, 40),
+];
+const hybridTable = () => familyTable(mixedCatalog, hybridFile);
+const write = (body: unknown) => writeFileSync(modelFamiliesPath(), JSON.stringify(body));
+
+describe("hybrid families", () => {
+  it("validates the hybrids list", () => {
+    write(hybridFile);
+    expect(readFamiliesFile().error).toBeUndefined();
+    const bad = (hybrids: unknown, message: string) => {
+      write({ version: 1, hybrids });
+      expect(readFamiliesFile().error).toBe(message);
+    };
+    const member = { route: "openai", family: "astra", tiers: ["premium"] };
+    bad("x", "hybrids must be a list");
+    bad([{ id: "a", members: [member] }, { id: "a", members: [member] }], "hybrids[1] needs a unique id");
+    bad([{ id: "a", members: [] }], "hybrids[0].members need route, family and tiers from fast, balanced, strong, premium");
+    bad([{ id: "a", members: [{ ...member, tiers: ["huge"] }] }], "hybrids[0].members need route, family and tiers from fast, balanced, strong, premium");
+    bad([{ id: "a", enabled: "yes", members: [member] }], "hybrids[0].enabled must be true or false");
+  });
+  it("resolves a default name and enabled", () => {
+    const table = familyTable(catalog, { version: 1, hybrids: [{ id: "astra-opus", members: hybridFile.hybrids![0]!.members }] });
+    expect(table.hybrids[0]).toMatchObject({ id: "astra-opus", name: "Astra-Opus", enabled: true });
+    expect(familyTable(catalog).hybrids).toEqual([]);
+  });
+  it("applies to its members only, while enabled and every provider has quota", () => {
+    const table = hybridTable();
+    for (const [provider, id] of [["openai", "gpt-6.3-astra"], ["openai-codex", "gpt-6.2-astra"], ["anthropic", "claude-opus-5-5"], ["anthropic", "claude-sonnet-5-5"]] as const)
+      expect(activeHybrid(table, provider, id)?.hybrid.id, id).toBe("astra-opus");
+    for (const [provider, id] of [["anthropic", "claude-fable-5-2"], ["openai", "gpt-6.1-sol"], ["google", "antigravity-claude-opus-5-5"]] as const)
+      expect(activeHybrid(table, provider, id), id).toBeUndefined();
+    expect(activeHybrid(familyTable(mixedCatalog, setHybridEnabled(hybridFile, "astra-opus", false)), "openai", "gpt-6.3-astra")).toBeUndefined();
+    for (const provider of ["anthropic", "openai"]) {
+      expect(activeHybrid(table, "openai", "gpt-6.3-astra", new Set([provider]))).toBeUndefined();
+      expect(hybridBlocked(table, table.hybrids[0]!, new Set([provider]))).toBe(true);
+    }
+    expect(hybridBlocked(table, table.hybrids[0]!, new Set(["google"]))).toBe(false);
+  });
+  it("reads exhausted rungs and their members", () => {
+    expect([...exhaustedProviders([
+      { provider: "openai", state: "available" },
+      { provider: "hybrid:x", state: "exhausted", members: [{ provider: "anthropic", state: "exhausted" }, { provider: "openai", state: "available" }] },
+      { provider: "google", state: "unknown" },
+    ])].sort()).toEqual(["anthropic", "hybrid:x"]);
+    expect(exhaustedProviders(undefined).size).toBe(0);
+  });
+  it("offers each tier's best model", () => {
+    const table = hybridTable();
+    const hybrid = table.hybrids[0]!;
+    const available = mixedCatalog;
+    expect(hybridTierModels(table, hybrid, available, "strong")).toEqual(["anthropic/claude-opus-5-5", "anthropic/claude-opus-4-8"]);
+    expect(hybridTierModels(table, hybrid, available, "fast")[0]).toBe("anthropic/claude-sonnet-5-5");
+    expect(hybridTierModels(table, hybrid, available, "balanced")[0]).toBe("anthropic/claude-sonnet-5-5");
+    expect(hybridTierModels(table, hybrid, available, "premium")[0]).toBe("openai/gpt-6.3-astra");
+    expect(hybridTierModels(table, hybrid, available, "premium", "openai-codex")[0]).toBe("openai-codex/gpt-6.2-astra");
+  });
+  it("puts the hybrid first in a parent's tiers and falls back to the route when a provider is exhausted", () => {
+    const table = hybridTable();
+    const parent = "openai/gpt-6.3-astra";
+    expect(tierModels(table, parent, mixedCatalog, "strong")[0]).toBe("anthropic/claude-opus-5-5");
+    expect(tierModels(table, parent, mixedCatalog, "strong").some((model) => model.startsWith("openai/gpt-6.1-sol"))).toBe(true);
+    const exhausted = new Set(["anthropic"]);
+    expect(tierModels(table, parent, mixedCatalog, "strong", exhausted)).toEqual(["openai/gpt-6.1-sol", "openai/gpt-6-sol"]);
+    expect(tierModels(table, parent, mixedCatalog, "fast", exhausted)).toEqual(["openai/gpt-6-luna"]);
+  });
+  it("toggles one hybrid and describes the table", () => {
+    expect(setHybridEnabled(hybridFile, "astra-opus", false).hybrids![0]!.enabled).toBe(false);
+    expect(setHybridEnabled(hybridFile, "nope", false)).toBe(hybridFile);
+    const text = describeTable(hybridTable());
+    expect(text).toContain("hybrid Astra-Opus (on)");
+    expect(text).toContain("  Astra on openai  premium");
+    expect(text).toContain("  Sonnet on anthropic  balanced, fast");
   });
 });

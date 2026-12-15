@@ -42,9 +42,33 @@ export interface RouteDef {
   ignore?: string[];
   pairs?: PairOverride[];
 }
+export interface HybridMember {
+  route: string;
+  family: string;
+  tiers: Tier[];
+}
+export interface HybridDef {
+  id: string;
+  name?: string;
+  enabled?: boolean;
+  members: HybridMember[];
+}
+export interface ResolvedHybrid {
+  id: string;
+  name: string;
+  enabled: boolean;
+  members: HybridMember[];
+}
+/** Waterfall rung states as far as hybrids read them (structural; no contract import). */
+export interface QuotaRung {
+  provider: string;
+  state: string;
+  members?: QuotaRung[];
+}
 export interface FamiliesFile {
   version: 1;
   routes?: Record<string, { add?: (FamilyDef & { before?: string })[]; ignore?: string[]; pairs?: PairOverride[] }>;
+  hybrids?: HybridDef[];
   seen?: Record<string, string[]>;
 }
 export interface ResolvedFamily {
@@ -68,6 +92,7 @@ export interface Discovery {
 }
 export interface FamilyTable {
   routes: TableRoute[];
+  hybrids: ResolvedHybrid[];
   discoveries: Discovery[];
   error?: string;
 }
@@ -289,6 +314,34 @@ function validateFile(value: unknown): string | undefined {
         return `routes.${route}.pairs needs planner and worker ids`;
     }
   }
+  if (file.hybrids !== undefined) {
+    if (!Array.isArray(file.hybrids)) return "hybrids must be a list";
+    const ids = new Set<string>();
+    for (const [i, entry] of (file.hybrids as Record<string, unknown>[]).entries()) {
+      if (!entry || typeof entry.id !== "string" || !entry.id || ids.has(entry.id))
+        return `hybrids[${i}] needs a unique id`;
+      ids.add(entry.id);
+      if (entry.name !== undefined && typeof entry.name !== "string") return `hybrids[${i}].name must be text`;
+      if (entry.enabled !== undefined && typeof entry.enabled !== "boolean")
+        return `hybrids[${i}].enabled must be true or false`;
+      const members = entry.members;
+      if (
+        !Array.isArray(members) ||
+        !members.length ||
+        !members.every((member) => {
+          const m = member as Record<string, unknown> | null;
+          return (
+            !!m &&
+            typeof m.route === "string" &&
+            typeof m.family === "string" &&
+            validTiers(m.tiers) &&
+            (m.tiers as Tier[]).length > 0
+          );
+        })
+      )
+        return `hybrids[${i}].members need route, family and tiers from ${TIERS.join(", ")}`;
+    }
+  }
   if (file.seen !== undefined) {
     if (!file.seen || typeof file.seen !== "object" || Array.isArray(file.seen)) return "seen must be an object";
     for (const [route, ids] of Object.entries(file.seen as Record<string, unknown>))
@@ -449,7 +502,13 @@ export function familyTable(
       });
     }
   }
-  return { routes: resolved, discoveries, ...(error ? { error } : {}) };
+  const hybrids: ResolvedHybrid[] = (file.hybrids ?? []).map((hybrid) => ({
+    id: hybrid.id,
+    name: hybrid.name ?? familyName(hybrid.id),
+    enabled: hybrid.enabled !== false,
+    members: hybrid.members.map((member) => ({ ...member, tiers: [...member.tiers] })),
+  }));
+  return { routes: resolved, hybrids, discoveries, ...(error ? { error } : {}) };
 }
 
 export function loadFamilyTable(catalog: readonly ModelInfo[]): FamilyTable {
@@ -457,12 +516,94 @@ export function loadFamilyTable(catalog: readonly ModelInfo[]): FamilyTable {
   return familyTable(catalog, file, error);
 }
 
-/** `provider/id` models offered for a tier on the parent's route, best first. */
+/** Providers with a rung (or a hybrid rung's member) the waterfall reports as exhausted. */
+export function exhaustedProviders(rungs: readonly QuotaRung[] | undefined): Set<string> {
+  const out = new Set<string>();
+  const visit = (rung: QuotaRung) => {
+    if (rung.state === "exhausted") out.add(rung.provider);
+    for (const member of rung.members ?? []) visit(member);
+  };
+  for (const rung of rungs ?? []) visit(rung);
+  return out;
+}
+
+/** Whether any provider of a member's route is exhausted: a hybrid needs every provider it spans. */
+export function hybridBlocked(table: FamilyTable, hybrid: ResolvedHybrid, exhausted: ReadonlySet<string>): boolean {
+  return hybrid.members.some((member) =>
+    table.routes.find((route) => route.id === member.route)?.providers.some((provider) => exhausted.has(provider)),
+  );
+}
+
+/** The enabled, unblocked hybrid a model belongs to, with the member it matches. */
+export function activeHybrid(
+  table: FamilyTable,
+  provider: string,
+  id: string,
+  exhausted: ReadonlySet<string> = new Set(),
+): { hybrid: ResolvedHybrid; member: HybridMember } | undefined {
+  const own = familyOf(table, provider, id);
+  if (!own) return undefined;
+  for (const hybrid of table.hybrids) {
+    if (!hybrid.enabled || hybridBlocked(table, hybrid, exhausted)) continue;
+    const member = hybrid.members.find((m) => m.route === own.route.id && m.family === own.family.id);
+    if (member) return { hybrid, member };
+  }
+  return undefined;
+}
+
+/** `provider/id` models a hybrid offers for a tier, best first. */
+export function hybridTierModels(
+  table: FamilyTable,
+  hybrid: ResolvedHybrid,
+  available: readonly { provider: string; id: string }[],
+  tier: Tier,
+  preferProvider?: string,
+): string[] {
+  const candidates: {
+    key: string;
+    id: string;
+    rank: number;
+    preferred: number;
+    generation: number[];
+    order: number;
+  }[] = [];
+  hybrid.members.forEach((member, rank) => {
+    if (!member.tiers.includes(tier)) return;
+    const route = table.routes.find((r) => r.id === member.route);
+    if (!route) return;
+    for (const model of available) {
+      if (!route.providers.includes(model.provider) || routeOf(table.routes, model.provider, model.id)?.id !== route.id)
+        continue;
+      const parsed = parseId(route, model.id);
+      if (!parsed || parsed.family !== member.family) continue;
+      candidates.push({
+        key: `${model.provider}/${model.id}`,
+        id: model.id,
+        rank,
+        preferred: model.provider === preferProvider ? 0 : 1,
+        generation: parsed.generation,
+        order: route.providers.indexOf(model.provider),
+      });
+    }
+  });
+  candidates.sort(
+    (a, b) =>
+      a.rank - b.rank ||
+      a.preferred - b.preferred ||
+      compareGeneration(b.generation, a.generation) ||
+      a.order - b.order ||
+      (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+  );
+  return [...new Set(candidates.map((candidate) => candidate.key))];
+}
+
+/** `provider/id` models offered for a tier, an enabled hybrid's first, then the parent's route's, best first. */
 export function tierModels(
   table: FamilyTable,
   parentModel: string,
   available: readonly { provider: string; id: string }[],
   tier: Tier,
+  exhausted: ReadonlySet<string> = new Set(),
 ): string[] {
   const slash = parentModel.indexOf("/");
   if (slash <= 0) return [];
@@ -483,7 +624,10 @@ export function tierModels(
     (a, b) =>
       a.rank - b.rank || compareGeneration(b.generation, a.generation) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
   );
-  return candidates.map((candidate) => `${provider}/${candidate.id}`);
+  const own = candidates.map((candidate) => `${provider}/${candidate.id}`);
+  const active = activeHybrid(table, provider, parentId, exhausted);
+  const mixed = active ? hybridTierModels(table, active.hybrid, available, tier, provider) : [];
+  return [...mixed, ...own.filter((model) => !mixed.includes(model))];
 }
 
 export function familyOf(
@@ -603,6 +747,11 @@ export function ignoreFamily(file: FamiliesFile, route: string, id: string): Fam
   return { ...file, routes: { ...file.routes, [route]: { ...rest, ...(add.length ? { add } : {}), ignore } } };
 }
 
+export function setHybridEnabled(file: FamiliesFile, id: string, enabled: boolean): FamiliesFile {
+  if (!file.hybrids?.some((hybrid) => hybrid.id === id)) return file;
+  return { ...file, hybrids: file.hybrids.map((hybrid) => (hybrid.id === id ? { ...hybrid, enabled } : hybrid)) };
+}
+
 export function markSeen(
   file: FamiliesFile,
   discoveries: readonly Pick<Discovery, "route" | "family">[],
@@ -624,6 +773,15 @@ export function describeTable(table: FamilyTable): string {
       lines.push(`  ${family.name}  ${family.tiers.join(", ") || "unrouted"}  ${family.source}${basis}`);
     }
     if (route.ignore?.length) lines.push(`  ignored: ${route.ignore.join(", ")}`);
+  }
+  for (const hybrid of table.hybrids) {
+    lines.push(`hybrid ${hybrid.name} (${hybrid.enabled ? "on" : "off"})`);
+    for (const member of hybrid.members) {
+      const name =
+        table.routes.find((route) => route.id === member.route)?.families.find((f) => f.id === member.family)?.name ??
+        familyName(member.family);
+      lines.push(`  ${name} on ${member.route}  ${member.tiers.join(", ")}`);
+    }
   }
   if (table.error) lines.push(`model-families.json: ${table.error}; using built-in families.`);
   return lines.join("\n");

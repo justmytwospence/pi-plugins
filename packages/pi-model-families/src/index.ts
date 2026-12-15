@@ -9,7 +9,9 @@ import {
   ignoreFamily,
   loadFamilyTable,
   markSeen,
+  modelFamiliesPath,
   readFamiliesFile,
+  setHybridEnabled,
   writeFamiliesFile,
 } from "./model-families.ts";
 
@@ -50,10 +52,36 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.registerCommand("families", {
-    description: "Model families: confirm or ignore new families, list routes",
-    getArgumentCompletions: (prefix: string) => ["list"].filter((v) => v.startsWith(prefix)).map((v) => ({ value: v, label: v })),
+    description: "Model families: confirm or ignore new families, switch hybrids, list routes",
+    getArgumentCompletions: (prefix: string) => ["list", "hybrids"].filter((v) => v.startsWith(prefix)).map((v) => ({ value: v, label: v })),
     handler: async (args: string, ctx: ExtensionContext) => {
       const table = loadFamilyTable(catalogOf(ctx));
+      if (args.trim() === "hybrids") {
+        if (!table.hybrids.length) {
+          ctx.ui.notify(`No hybrid families. Add one under "hybrids" in ${modelFamiliesPath()}.`, "info");
+          return;
+        }
+        if (!ctx.hasUI) {
+          ctx.ui.notify(describeTable(table), "info");
+          return;
+        }
+        const hybridLabel = (h: { name: string; enabled: boolean }) => `${h.name} · ${h.enabled ? "on" : "off"}`;
+        const picked = await ctx.ui.select("Hybrid families", table.hybrids.map(hybridLabel));
+        const hybrid = table.hybrids.find((h) => hybridLabel(h) === picked);
+        if (!hybrid) return;
+        try {
+          writeFamiliesFile(setHybridEnabled(readFamiliesFile().file, hybrid.id, !hybrid.enabled));
+        } catch (error) {
+          ctx.ui.notify(`Could not write model-families.json: ${message(error)}`, "error");
+          return;
+        }
+        pi.events.emit(MODEL_FAMILIES_CHANGED, {});
+        ctx.ui.notify(
+          `${hybrid.name} is now ${hybrid.enabled ? "off" : "on"}. Subagent picks, plan approval and the splash use it now; the waterfall from the next session.`,
+          "info",
+        );
+        return;
+      }
       if (args.trim() === "list" || !ctx.hasUI || !table.discoveries.length) {
         ctx.ui.notify(describeTable(table), "info");
         return;
