@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, it, vi } from "vitest";
 import modelWaterfall, { explicitModelArg } from "../src/index.ts";
 import { queryWaterfall, WATERFALL_CHANNEL } from "../src/waterfall-contract.ts";
@@ -38,6 +41,7 @@ const fixture = (available = structuredClone(models)) => {
   const output = [];
   const ctx = {
     modelRegistry: {
+      getAll() { return available; },
       find(provider, id) { return available.find(m => m.provider === provider && m.id === id); },
       isUsingOAuth(model) { return model.provider !== "muse-code"; },
       getApiKeyForProvider: vi.fn(async p => p === "muse-code" ? "muse-code-local" : googleCredential),
@@ -344,5 +348,73 @@ describe("session-start waterfall", () => {
   it("recognizes an explicit model argument", () => {
     for (const arg of ["--model", "-m", "--model=x", "--provider", "--provider=y"]) assert.equal(explicitModelArg(["node", "pi", arg]), true, arg);
     assert.equal(explicitModelArg(["node", "pi"]), false);
+  });
+});
+
+describe("hybrid waterfall rung", () => {
+  const hybridModels = () => [...structuredClone(models),
+    { provider: "openai", id: "gpt-6.3-astra", api: "openai-responses" },
+    { provider: "anthropic", id: "claude-sonnet-5-5", api: "anthropic-messages", reasoning: true, baseUrl: "https://api.anthropic.com" }];
+  const members = [
+    { route: "openai", family: "astra", tiers: ["premium"] },
+    { route: "anthropic", family: "opus", tiers: ["strong"] },
+    { route: "anthropic", family: "sonnet", tiers: ["balanced", "fast"] },
+  ];
+  let dir, previous;
+  beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "waterfall-hybrid-")); previous = process.env.PI_CODING_AGENT_DIR; process.env.PI_CODING_AGENT_DIR = dir; });
+  afterEach(() => { rmSync(dir, { recursive: true, force: true }); if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = previous; });
+  const families = (hybrid = {}) => writeFileSync(join(dir, "model-families.json"), JSON.stringify({ version: 1, hybrids: [{ id: "astra-opus", name: "Astra-Opus", members, ...hybrid }] }));
+  const settle = async (f) => { f.start(); await vi.waitFor(() => assert.ok(f.output.length || f.pi.setModel.mock.calls.length || queryWaterfall(f.pi.events).physical)); await new Promise(r => setTimeout(r, 20)); };
+
+  it("starts on the hybrid's top model when every provider has quota", async () => {
+    families(); policy = { order: ["hybrid:astra-opus", "openai"] };
+    const f = fixture(hybridModels()); await settle(f);
+    assert.equal(f.pi.setModel.mock.calls[0][0].id, "gpt-6.3-astra");
+    const snapshot = queryWaterfall(f.pi.events);
+    assert.equal(snapshot.physical.id, "gpt-6.3-astra");
+    await vi.waitFor(() => assert.ok(queryWaterfall(f.pi.events).rungs));
+    const [hybrid] = queryWaterfall(f.pi.events).rungs;
+    assert.equal(hybrid.provider, "hybrid:astra-opus");
+    assert.equal(hybrid.state, "available");
+    assert.deepEqual(hybrid.members.map(m => `${m.provider}/${m.model}:${m.state}`), ["openai/gpt-6.3-astra:available", "anthropic/claude-opus-5-5:available"]);
+    assert.deepEqual(queryWaterfall(f.pi.events).order[0], { provider: "hybrid:astra-opus", model: "gpt-6.3-astra" });
+  });
+  it("is exhausted when either provider is, and the next rung is chosen", async () => {
+    families(); policy = { order: ["hybrid:astra-opus", "openai"] };
+    claude = quota("anthropic", 97);
+    let f = fixture(hybridModels()); await settle(f);
+    assert.equal(f.pi.setModel.mock.calls[0][0].id, "gpt-6.1-sol");
+    assert.equal(queryWaterfall(f.pi.events).skipped[0].provider, "hybrid:astra-opus");
+    assert.match(queryWaterfall(f.pi.events).skipped[0].reason, /^anthropic: .*97% used/);
+    await vi.waitFor(() => assert.ok(queryWaterfall(f.pi.events).rungs));
+    const [hybrid] = queryWaterfall(f.pi.events).rungs;
+    assert.equal(hybrid.state, "exhausted");
+    claude = quota("anthropic", 10); codex = codexQuota(100);
+    f = fixture(hybridModels()); policy = { order: ["hybrid:astra-opus", "anthropic"] }; await settle(f);
+    assert.equal(f.pi.setModel.mock.calls.length, 0);
+    assert.equal(queryWaterfall(f.pi.events).physical.provider, "anthropic");
+    assert.match(queryWaterfall(f.pi.events).skipped[0].reason, /^openai: .*100% used/);
+  });
+  it("is unknown, and skipped, when the hybrid is missing or switched off", async () => {
+    policy = { order: ["hybrid:astra-opus", "openai"] };
+    let f = fixture(hybridModels()); await settle(f);
+    assert.equal(f.pi.setModel.mock.calls[0][0].id, "gpt-6.1-sol");
+    assert.match(queryWaterfall(f.pi.events).skipped[0].reason, /not defined or switched off/);
+    families({ enabled: false });
+    f = fixture(hybridModels()); await settle(f);
+    assert.match(queryWaterfall(f.pi.events).skipped[0].reason, /not defined or switched off/);
+    await vi.waitFor(() => assert.ok(queryWaterfall(f.pi.events).rungs));
+    assert.equal(queryWaterfall(f.pi.events).rungs[0].state, "unknown");
+  });
+  it("binds only the gate model's own family window on Anthropic", async () => {
+    families(); policy = { order: ["hybrid:astra-opus"] };
+    const windows = (...extra) => [...["5h", "week"].map(label => ({ label, used: 10, observedAt: now(), reset: now() + 60_000 })), ...extra.map(label => ({ label, used: 99, observedAt: now(), reset: now() + 60_000 }))];
+    claude = { ...quota("anthropic"), windows: windows("Fable") };
+    let f = fixture(hybridModels()); await settle(f);
+    assert.equal(f.pi.setModel.mock.calls[0][0].id, "gpt-6.3-astra");
+    claude = { ...quota("anthropic"), windows: windows("Opus") };
+    f = fixture(hybridModels()); await settle(f);
+    assert.equal(f.pi.setModel.mock.calls.length, 0);
+    assert.match(f.output[0][0], /no subscription under quota/);
   });
 });

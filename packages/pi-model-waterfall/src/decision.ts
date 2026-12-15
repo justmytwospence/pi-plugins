@@ -16,8 +16,25 @@ export const DEFAULT_WATERFALL_ORDER = ["anthropic", "openai", "google-ai-ultra"
 export function waterfallModels(order: readonly WaterfallProvider[]) {
   return order.map(provider => SUPPORTED_WATERFALL_MODELS.find(model => model.provider === provider)!);
 }
+/** An `order` entry: a supported provider, or `hybrid:<id>` naming a hybrid family from model-families.json. */
+export type WaterfallEntry = WaterfallProvider | `hybrid:${string}`;
+export const HYBRID_RUNG = /^hybrid:[a-z0-9][a-z0-9-]*$/;
+/** One configured rung with the models it gates on; a hybrid's gates are one model per member provider. */
+export interface ResolvedRung {
+  /** The provider, or `hybrid:<id>`. */
+  key: string;
+  /** The model the session switches to when the rung is chosen. */
+  provider: string;
+  id: string;
+  gates: { provider: WaterfallProvider; id: string }[];
+  error?: string;
+}
 export type WaterfallCandidate = {
-  provider: WaterfallProvider;
+  provider: string;
+  /** The rung key when it differs from the provider (a hybrid). */
+  rung?: string;
+  /** A hybrid's per-provider checks; the candidate itself is the switch target's. */
+  parts?: WaterfallCandidate[];
   model: string;
   reading?: ProviderUsage;
   /** A verified subscription transport, credential, account and model entitlement. */
@@ -31,7 +48,7 @@ export type WaterfallCandidate = {
 };
 export type WaterfallDecision = {
   chosen?: WaterfallCandidate;
-  skipped: Array<{ provider: WaterfallProvider; reason: string }>;
+  skipped: Array<{ provider: string; reason: string }>;
 };
 
 const validPercent = (percent: unknown): percent is number =>
@@ -82,13 +99,25 @@ export function evaluateAllowance(reading: ProviderUsage | undefined, now: numbe
   return inspectAllowance(reading, now).reason;
 }
 
+/** Why a candidate is not eligible, or undefined when it is. A hybrid needs every part eligible. */
+export function candidateReason(candidate: WaterfallCandidate, now: number): string | undefined {
+  if (candidate.parts) {
+    for (const part of candidate.parts) {
+      const reason = candidateReason(part, now);
+      if (reason) return `${part.provider}: ${reason}`;
+    }
+    return undefined;
+  }
+  return !candidate.verified ? candidate.reason ?? "Subscription routing is not verified." : candidate.noUsage ? undefined : evaluateAllowance(candidate.reading, now);
+}
+
 /** The first verified rung with all of its applicable windows below 95% wins. */
 export function chooseWaterfall(candidates: readonly WaterfallCandidate[], now: number): WaterfallDecision {
   const skipped: WaterfallDecision["skipped"] = [];
   for (const candidate of candidates) {
-    const reason = !candidate.verified ? candidate.reason ?? "Subscription routing is not verified." : candidate.noUsage ? undefined : evaluateAllowance(candidate.reading, now);
+    const reason = candidateReason(candidate, now);
     if (!reason) return { chosen: candidate, skipped };
-    skipped.push({ provider: candidate.provider, reason });
+    skipped.push({ provider: candidate.rung ?? candidate.provider, reason });
   }
   return { skipped };
 }

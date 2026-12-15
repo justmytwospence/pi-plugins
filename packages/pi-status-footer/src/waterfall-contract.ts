@@ -14,20 +14,24 @@ export interface WaterfallRung {
   blockingQuota?: { scope: "shared" | "model" | "variant"; label: string };
   /** The most-used applicable window (percent used), whenever the allowance could be verified. */
   tightest?: { label: string; used: number };
+  /** A hybrid rung (`provider` is `hybrid:<id>`): one entry per member provider it gates on. */
+  members?: WaterfallRung[];
 }
 export interface WaterfallSnapshot {
   version: 1;
   physical?: { provider: string; id: string; thinkingLevel: string; quotaVariant?: string };
   skipped: Array<{ provider: string; reason: string }>;
   observedAt: number;
-  /** The configured active rungs in waterfall order, present from load, before any assessment. */
+  /** The configured active rungs in waterfall order, present from load, before any assessment. A hybrid's `provider` is `hybrid:<id>`. */
   order?: Array<{ provider: string; model: string }>;
   /** Rungs in waterfall order; absent until the first background assessment. */
   rungs?: WaterfallRung[];
   rungsObservedAt?: number;
 }
 export type WaterfallRequest = { kind: "query"; snapshot?: WaterfallSnapshot };
-export interface WaterfallBus { emit(channel: string, request: unknown): void }
+export interface WaterfallBus {
+  emit(channel: string, request: unknown): void;
+}
 /** Synchronous, read-only, detached snapshot; no inference or quota I/O. */
 export function queryWaterfall(events: WaterfallBus): WaterfallSnapshot | undefined {
   const request: WaterfallRequest = { kind: "query" };

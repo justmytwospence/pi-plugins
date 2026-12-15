@@ -79,4 +79,9 @@ describe("configured active waterfall policy", () => {
     config({ order: "invalid" }, true);
     assert.equal(loadWaterfallConfig(cwd, agentDir).error, `${configPath(true)}: order must be an array of supported provider IDs.`);
   });
+  it("accepts hybrid entries and rejects malformed or duplicate ones", () => {
+    assert.deepEqual(parseWaterfallOrder(["hybrid:astra-opus", "anthropic"]), ["hybrid:astra-opus", "anthropic"]);
+    for (const bad of ["hybrid:", "hybrid:Bad", "hybrid:-x"]) assert.throws(() => parseWaterfallOrder([bad]), /unsupported provider ID or hybrid/, bad);
+    assert.throws(() => parseWaterfallOrder(["hybrid:a", "hybrid:a"]), /duplicate/);
+  });
 });

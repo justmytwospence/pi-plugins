@@ -91,4 +91,16 @@ describe("subscription waterfall decision", () => {
     const decision = chooseWaterfall([candidate("anthropic", [window(99)]), { provider: "muse-code", model: "m", verified: true, noUsage: true, reading: reading([]) }], now);
     assert.equal(decision.chosen?.provider, "muse-code");
   });
+  it("needs every part of a hybrid candidate eligible", () => {
+    const hybrid = (...parts) => ({ ...parts[0], rung: "hybrid:astra-opus", parts });
+    const ok = hybrid(candidate("openai", [window(10)]), candidate("anthropic", [window(10)]));
+    assert.equal(chooseWaterfall([ok, candidate("google", [window(0)])], now).chosen?.rung, "hybrid:astra-opus");
+    const spent = hybrid(candidate("openai", [window(10)]), candidate("anthropic", [window(10), window(96, "week")]));
+    const decision = chooseWaterfall([spent, candidate("google", [window(0)])], now);
+    assert.equal(decision.chosen?.provider, "google");
+    assert.equal(decision.skipped[0].provider, "hybrid:astra-opus");
+    assert.match(decision.skipped[0].reason, /^anthropic: week allowance is 96% used/);
+    const unverified = hybrid(candidate("openai", [window(10)]), candidate("anthropic", [window(10)], false));
+    assert.match(chooseWaterfall([unverified], now).skipped[0].reason, /^anthropic: /);
+  });
 });
