@@ -142,7 +142,7 @@ describe("contract v2", () => {
         ],
       },
       mobileFallback: "[~] Write the tests\n[ ] Ship\n[x] Plan",
-      tracker: { count: "1/3", status: "idle", step: "writing tests" },
+      tracker: { count: "1/3", status: "idle" },
       order: 40,
     });
     // The retired badge is only ever cleared, so a session that published it loses it.

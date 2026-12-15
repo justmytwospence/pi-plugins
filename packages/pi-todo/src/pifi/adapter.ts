@@ -137,7 +137,7 @@ function renderTracker(ctx: AdapterContext & Required<Pick<AdapterContext, "setC
             count: s.count,
             // A list is progress, not a process: no spinner while a step is in progress.
             status: s.open ? "idle" : "ok",
-            ...(s.step ? { step: s.step } : {}),
+            // No step: the item in progress made the chip as wide as the row. The list opens on tap.
             ...(supports(ctx, "composer.footer.v1") ? { role: "activity" as const } : {}),
           },
           order: ROW_ORDER,
