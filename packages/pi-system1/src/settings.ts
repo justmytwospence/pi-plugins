@@ -7,7 +7,10 @@ function validWaterfall(value: unknown): value is System1Backend[] {
   return (
     Array.isArray(value) &&
     value.length > 0 &&
-    Array.from(value).every((backend) => backend === "jev" || backend === "openai-decisions") &&
+    value.length <= 3 &&
+    Array.from(value).every(
+      (backend) => backend === "jev" || backend === "openai-decisions" || backend === "gemini-decisions",
+    ) &&
     new Set(value).size === value.length
   );
 }
@@ -39,7 +42,7 @@ export function saveSystem1Waterfall(waterfall: readonly System1Backend[]): void
     if (
       Object.hasOwn(current, "waterfall")
         ? !validWaterfall(current.waterfall)
-        : current.backend !== "jev" && current.backend !== "openai-decisions"
+        : current.backend !== "jev" && current.backend !== "openai-decisions" && current.backend !== "gemini-decisions"
     ) {
       throw new Error(`Invalid System 1 setting at ${path}; correct the file before switching`);
     }

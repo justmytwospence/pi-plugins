@@ -18,8 +18,8 @@ export function createEvalClassifier(route, currentKey) {
       for (const target of route.targets) {
         try {
           const model = registry.findOfType("classifier", target.provider, target.model);
-          if (!model || (target.backend === "openai-decisions" &&
-            (model.api !== "openai-decisions" || model.baseUrl !== "https://api.openai.com/v1"))) continue;
+          const nativeBase = { "openai-decisions": "https://api.openai.com/v1", "gemini-decisions": "https://generativelanguage.googleapis.com/v1beta" }[target.backend];
+          if (!model || (nativeBase && (model.api !== target.backend || model.baseUrl !== nativeBase))) continue;
           // This is not an entitlement/balance probe and never resolves an API key.
           if ((await registry.getProviderAuthStatus(target.provider)).configured) return true;
         } catch {

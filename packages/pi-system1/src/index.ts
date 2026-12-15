@@ -7,7 +7,7 @@ import { Type } from "typebox";
 import { Text } from "@earendil-works/pi-tui";
 import { FOOTER_ACTIONS_CHANNEL, type FooterActionsRequest } from "./footer-actions.ts";
 import { HERDR_BLOCKED } from "./herdr.ts";
-import { createDecisionsProvider } from "./provider.ts";
+import { createDecisionsProvider, createGeminiDecisionsProvider } from "./provider.ts";
 import { SYSTEM1_STATE_CHANNEL, type System1StateRequest, type System1Status } from "./system1-contract.ts";
 import {
   SYSTEM1_CHANGED,
@@ -69,7 +69,7 @@ const usage = Type.Object({
     total: Type.Number(),
   }),
 });
-const backendSchema = Type.Union([Type.Literal("jev"), Type.Literal("openai-decisions")]);
+const backendSchema = Type.Union([Type.Literal("jev"), Type.Literal("openai-decisions"), Type.Literal("gemini-decisions")]);
 const failureCode = Type.Union(
   [
     "disabled",
@@ -125,9 +125,9 @@ const outputSchema = Type.Union([
     usage: Type.Optional(usage),
   }),
 ]);
-const SUBCOMMANDS = ["status", "jev", "openai", "order", "retry"];
+const SUBCOMMANDS = ["status", "jev", "openai", "gemini", "order", "retry"];
 const USAGE =
-  "Use /system1, /system1 status, /system1 jev, /system1 openai, /system1 order jev openai, or /system1 retry.";
+  "Use /system1, /system1 status, /system1 jev, /system1 openai, /system1 gemini, /system1 order jev openai gemini, or /system1 retry.";
 
 // Bound and sanitize presentation only; the original tool payload remains untouched.
 const display = (value: unknown, limit = 300) => {
@@ -176,8 +176,8 @@ function resultSummary(data: System1Outcome): string {
 }
 
 export default async function system1Extension(pi: ExtensionAPI): Promise<void> {
-  const provider = await createDecisionsProvider();
-  if (provider) pi.registerProvider(provider);
+  for (const provider of [await createDecisionsProvider(), await createGeminiDecisionsProvider()])
+    if (provider) pi.registerProvider(provider);
   installSystem1Notifications(pi, { priority: 100 });
 
   let unsubscribeRuntime: (() => void) | undefined;
@@ -340,7 +340,7 @@ export default async function system1Extension(pi: ExtensionAPI): Promise<void> 
   });
 
   pi.registerCommand("system1", {
-    description: "System 1 order: picker, status, jev, openai, order, retry",
+    description: "System 1 order: picker, status, jev, openai, gemini, order, retry",
     getArgumentCompletions: (prefix) =>
       SUBCOMMANDS.filter((value) => value.startsWith(prefix)).map((value) => ({ value, label: value })),
     handler: async (args, ctx) => {
@@ -348,13 +348,17 @@ export default async function system1Extension(pi: ExtensionAPI): Promise<void> 
       if (!arg) return open(ctx);
       if (arg === "jev") return open(ctx, ["jev"]);
       if (arg === "openai") return open(ctx, ["openai-decisions"]);
+      if (arg === "gemini") return open(ctx, ["gemini-decisions"]);
       if (arg === "retry") return open(ctx, "retry");
       const words = arg.split(/\s+/u);
       if (words[0] === "order") {
-        const waterfall = words.slice(1).map((value) => (value === "openai" ? "openai-decisions" : value));
+        const waterfall = words
+          .slice(1)
+          .map((value) => (value === "openai" ? "openai-decisions" : value === "gemini" ? "gemini-decisions" : value));
         if (
           waterfall.length > 0 &&
-          waterfall.every((value) => value === "jev" || value === "openai-decisions") &&
+          waterfall.length <= 3 &&
+          waterfall.every((value) => value === "jev" || value === "openai-decisions" || value === "gemini-decisions") &&
           new Set(waterfall).size === waterfall.length
         ) {
           return open(ctx, waterfall as System1Backend[]);

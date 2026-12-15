@@ -10,7 +10,7 @@ import { redactResult } from "../../pi-tool-gate/src/redact.ts";
 
 const settingFile = () => path.join(process.env.PI_CODING_AGENT_DIR!, "system1.json");
 const cacheFile = () => path.join(process.env.PI_CODING_AGENT_DIR!, "cache-guard.json");
-const select = (backend: "jev" | "openai-decisions") => writeFileSync(settingFile(), JSON.stringify({ backend }));
+const select = (backend: "jev" | "openai-decisions" | "gemini-decisions") => writeFileSync(settingFile(), JSON.stringify({ backend }));
 const decisions = { provider: "system1-openai", id: "gpt-6-luna", api: "openai-decisions", baseUrl: "https://api.openai.com/v1" };
 afterEach(() => {
   rmSync(settingFile(), { force: true });
@@ -31,6 +31,7 @@ const usage = (input: number) => ({ input, output: 0, cacheRead: 0, cacheWrite: 
 type Answerer = (questions: Record<string, any>, state: any, model?: any) => any;
 
 /** A Pi model registry with Jev (or without, when `available` is empty). */
+let geminiBaseUrl = "https://generativelanguage.googleapis.com/v1beta";
 function registry(answer: Answerer, available = [{ provider: "typesafe", id: "jev-latest" }]) {
   const calls: Array<{ state: any; questions: Record<string, any>; model: any; options: any }> = [];
   const discovered: string[] = [];
@@ -41,7 +42,7 @@ function registry(answer: Answerer, available = [{ provider: "typesafe", id: "je
       discovered.push(provider);
       return available.filter((m) => m.provider === provider);
     },
-    findOfType: (_type: string, provider: string, id: string) => provider === decisions.provider ? { ...decisions, id } : { provider, id },
+    findOfType: (_type: string, provider: string, id: string) => provider === decisions.provider ? { ...decisions, id } : provider === "system1-gemini" ? { provider, id, api: "gemini-decisions", baseUrl: geminiBaseUrl } : { provider, id },
     classify: async (model: unknown, context: any, options?: any) => {
       calls.push({ ...context, model, options });
       const result = await answer(context.questions, context.state, model);
@@ -393,6 +394,23 @@ const nativeKeep: Answerer = (questions) => Object.fromEntries(Object.keys(quest
   type: "choice", choice: "verbatim", probabilities: { verbatim: 1, summarize: 0, drop: 0 }, confidence: 1,
 }]));
 const manyMessages = () => Array.from({ length: 250 }, (_, i) => ({ role: "user", content: `Requirement ${i}` }));
+
+test("Gemini availability checks only its isolated provider and official endpoint", async () => {
+  const gemini = { provider: "system1-gemini", id: "gemini-decision-2" };
+  select("gemini-decisions");
+  const reg = registry(keepErrors, [gemini]);
+  expect(await resolveJev(reg, { enabled: true, provider: "typesafe", model: "jev-latest" })).toMatchObject({
+    kind: "ready", waterfall: ["gemini-decisions"],
+    candidates: [{ backend: "gemini-decisions", provider: "system1-gemini", model: "gemini-decision-2", available: true }],
+  });
+  expect(reg.discovered).toEqual(["system1-gemini"]);
+  geminiBaseUrl = "https://proxy.invalid/v1beta";
+  const off = registry(keepErrors, [gemini]);
+  expect(await resolveJev(off, { enabled: true, provider: "typesafe", model: "jev-latest" })).toMatchObject({
+    kind: "missing", reason: expect.stringContaining("/login system1-gemini"),
+  });
+  geminiBaseUrl = "https://generativelanguage.googleapis.com/v1beta";
+});
 
 test("Decisions availability checks only its isolated provider, never Jev discovery", async () => {
   select("openai-decisions");

@@ -57,6 +57,11 @@ export const JEV_LOGINS: ReadonlyArray<{ provider: string; label: string }> = [
 
 export const label = (t: JevTarget) => `${t.provider}/${t.model}`;
 
+const NATIVE_UNAVAILABLE = {
+  "openai-decisions": { baseUrl: "https://api.openai.com/v1", reason: "OpenAI Decisions is unavailable; enable pi-system1 and configure /login system1-openai" },
+  "gemini-decisions": { baseUrl: "https://generativelanguage.googleapis.com/v1beta", reason: "Gemini Decisions is unavailable; enable pi-system1 and configure /login system1-gemini" },
+} as const;
+
 export type System1Candidate = ClassifierProvenance & { available: boolean; reason?: string };
 interface JevAvailability {
   /** Independent Jev override/discovery, never an OpenAI physical target. */
@@ -113,11 +118,12 @@ export async function resolveJev(registry: unknown, settings: { enabled: boolean
       candidates.push({ ...target, available: has(jevTarget), ...(!has(jevTarget) ? { reason } : {}) });
       continue;
     }
-    const reason = "OpenAI Decisions is unavailable; enable pi-system1 and configure /login system1-openai";
+    const native = NATIVE_UNAVAILABLE[target.backend as keyof typeof NATIVE_UNAVAILABLE];
+    const reason = native.reason;
     let available = false;
     try {
       const model = reg.findOfType?.("classifier", target.provider, target.model) as { api?: string; provider?: string; id?: string; baseUrl?: string } | undefined;
-      if (model?.api === "openai-decisions" && model.provider === target.provider && model.id === target.model && model.baseUrl === "https://api.openai.com/v1") {
+      if (model?.api === target.backend && model.provider === target.provider && model.id === target.model && model.baseUrl === native.baseUrl) {
         available = (await reg.getAvailableOfType("classifier", target.provider)).some((m) => m.provider === target.provider && m.id === target.model);
       }
     } catch {

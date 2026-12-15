@@ -1,10 +1,10 @@
 /** Optional System 1 presentation state. Querying it never performs I/O or inference. */
 export const SYSTEM1_STATE_CHANNEL = "pi-plugins.system1-state.v1";
 export interface System1Status {
-  waterfall: ("jev" | "openai-decisions")[];
+  waterfall: ("jev" | "openai-decisions" | "gemini-decisions")[];
   /** Default targets only; feature-specific Jev overrides may differ. */
   candidates: {
-    backend: "jev" | "openai-decisions";
+    backend: "jev" | "openai-decisions" | "gemini-decisions";
     provider: string;
     model: string;
     /** Local configuration, not verified entitlement or funding. */
@@ -14,10 +14,10 @@ export interface System1Status {
   }[];
   status: "unknown" | "ready" | "fallback" | "unavailable";
   /** The backend this session tries first; absent means the configured order. */
-  sessionStart?: "jev" | "openai-decisions";
+  sessionStart?: "jev" | "openai-decisions" | "gemini-decisions";
   /** Last completed main-registry request, not a universally active model. */
   lastUsed?: {
-    backend: "jev" | "openai-decisions";
+    backend: "jev" | "openai-decisions" | "gemini-decisions";
     provider: string;
     model: string;
     at: number;

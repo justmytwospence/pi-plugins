@@ -135,3 +135,20 @@ describe("global waterfall save", () => {
     expect(readdirSync(project)).toEqual(["system1.json"]);
   });
 });
+
+describe("three-backend orders", () => {
+  it("saves a Gemini-first three-rung order and mirrors its first rung", () => {
+    saveSystem1Waterfall(["gemini-decisions", "openai-decisions", "jev"]);
+    expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({
+      waterfall: ["gemini-decisions", "openai-decisions", "jev"],
+      backend: "gemini-decisions",
+    });
+    expect(readSystem1Setting()).toMatchObject({ ok: true, waterfall: ["gemini-decisions", "openai-decisions", "jev"] });
+  });
+  it("accepts a legacy gemini backend and rejects duplicate or oversized orders", () => {
+    existing(JSON.stringify({ backend: "gemini-decisions" }));
+    expect(readSystem1Setting()).toMatchObject({ ok: true, waterfall: ["gemini-decisions"], legacy: true });
+    expect(() => saveSystem1Waterfall(["jev", "jev"])).toThrow("Invalid System 1 waterfall");
+    expect(() => saveSystem1Waterfall(["jev", "openai-decisions", "gemini-decisions", "jev"])).toThrow("Invalid System 1 waterfall");
+  });
+});

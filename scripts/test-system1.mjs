@@ -78,6 +78,11 @@ try {
   interactive.showLoginProviderSelector = () => assert.fail('the exact provider ID must not fall through to provider search');
   await interactive.handleLoginCommand('system1-openai');
   assert.deepEqual(loginPrompts, [{ id: 'system1-openai', name: 'OpenAI Decisions (API credits)' }]);
+  const geminiProvider = extensionRuntime.pendingNativeProviderRegistrations.find(entry => entry.provider.id === 'system1-gemini')?.provider;
+  assert.ok(geminiProvider, 'the actual SDK loader must register the Gemini Decisions login provider');
+  assert.equal(typeof geminiProvider.auth.apiKey?.login, 'function');
+  assert.equal(geminiProvider.auth.oauth, undefined);
+  assert.equal(geminiProvider.name, 'Gemini Decisions (Google AI plan credits)');
   console.log('PASS actual SDK loader and /login system1-openai API-key prompt routing (no credentials or network)');
 
   const adapters = [];

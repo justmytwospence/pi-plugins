@@ -25,6 +25,8 @@ const cases = () => [
   { state: status("ready", ["openai-decisions", "jev"]), expected: "S1 OpenAI" },
   { state: status("ready", ["jev"]), expected: "S1 Jev" },
   { state: status("ready", ["openai-decisions"]), expected: "S1 OpenAI" },
+  { state: status("ready", ["gemini-decisions", "jev"]), expected: "S1 Gemini" },
+  { state: status("fallback", ["jev", "gemini-decisions"], "gemini-decisions"), expected: "S1 Gemini" },
   { state: status("fallback", ["jev", "openai-decisions"], "openai-decisions"), expected: "S1 OpenAI" },
   { state: status("fallback", ["openai-decisions", "jev"], "jev"), expected: "S1 Jev" },
   { state: { ...status(), candidates: status().candidates.map(c => c.backend === "jev" ? { ...c, cooldownUntil: 5000 } : c) }, expected: "S1 OpenAI" },

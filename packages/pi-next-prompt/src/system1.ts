@@ -10,7 +10,7 @@ export function agentDir(): string {
 export function system1Path(): string {
   return path.join(agentDir(), "system1.json");
 }
-export type System1Backend = "jev" | "openai-decisions";
+export type System1Backend = "jev" | "openai-decisions" | "gemini-decisions";
 export type System1Setting =
   | { ok: true; waterfall: System1Backend[]; key: string; legacy: boolean }
   | { ok: false; reason: string; key: string };
@@ -20,13 +20,13 @@ const unavailable = (reason: string): System1Setting => ({
   key: JSON.stringify(["unavailable", reason]),
 });
 function backend(value: unknown): value is System1Backend {
-  return value === "jev" || value === "openai-decisions";
+  return value === "jev" || value === "openai-decisions" || value === "gemini-decisions";
 }
 function validWaterfall(value: unknown): value is System1Backend[] {
   return (
     Array.isArray(value) &&
     value.length > 0 &&
-    value.length <= 2 &&
+    value.length <= 3 &&
     value.every(backend) &&
     new Set(value).size === value.length
   );
@@ -295,6 +295,21 @@ function runtime(h: Hub, registry: unknown, policy: string): Runtime {
   }
   return current;
 }
+/** Native Decisions backends: the only provider, model and endpoint each may use. */
+export const NATIVE_TARGETS: Record<Exclude<System1Backend, "jev">, ClassifierProvenance & { baseUrl: string }> = {
+  "openai-decisions": {
+    backend: "openai-decisions",
+    provider: "system1-openai",
+    model: "gpt-6-luna",
+    baseUrl: "https://api.openai.com/v1",
+  },
+  "gemini-decisions": {
+    backend: "gemini-decisions",
+    provider: "system1-gemini",
+    model: "gemini-decision-2",
+    baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+  },
+};
 export function system1TargetKey(target: ClassifierProvenance): string {
   return JSON.stringify([target.backend, target.provider, target.model]);
 }
@@ -307,7 +322,11 @@ export function resolveSystem1Route(
     (backend): ClassifierProvenance =>
       backend === "jev"
         ? { backend, provider: config.provider, model: config.model }
-        : { backend, provider: "system1-openai", model: "gpt-6-luna" },
+        : {
+            backend,
+            provider: NATIVE_TARGETS[backend].provider,
+            model: NATIVE_TARGETS[backend].model,
+          },
   );
   const generation = hub().generation;
   const key =
@@ -462,7 +481,11 @@ function publish(h: Hub, event: System1Event): void {
     ),
   );
 }
-const LABELS: Record<System1Backend, string> = { jev: "Jev", "openai-decisions": "OpenAI Decisions" };
+const LABELS: Record<System1Backend, string> = {
+  jev: "Jev",
+  "openai-decisions": "OpenAI Decisions",
+  "gemini-decisions": "Gemini Decisions",
+};
 const REASONS: Record<System1FailureCode, string> = {
   disabled: "classifier disabled",
   cancelled: "cancelled",
@@ -524,7 +547,7 @@ function validNotice(value: unknown): value is System1Notice {
     return (
       keysOnly(value, ["version", "at", "kind", "waterfall", "failures"]) &&
       Array.isArray(value.failures) &&
-      value.failures.length <= 2 &&
+      value.failures.length <= 3 &&
       value.failures.every(
         (f) =>
           record(f) &&
@@ -720,15 +743,15 @@ async function askTarget(
   } catch {
     model = undefined;
   }
-  const native = target.backend === "openai-decisions";
+  const native = target.backend !== "jev";
   if (
     !model ||
     (native &&
       (!record(model) ||
-        model.api !== "openai-decisions" ||
+        model.api !== target.backend ||
         model.provider !== target.provider ||
         model.id !== target.model ||
-        model.baseUrl !== "https://api.openai.com/v1"))
+        model.baseUrl !== NATIVE_TARGETS[target.backend as Exclude<System1Backend, "jev">].baseUrl))
   )
     return { ok: false, code: "unavailable_model", sdkCalls: 0 };
   const entries = Object.entries(questions);
@@ -1096,7 +1119,7 @@ export async function askSystem1(
   if (stopped) return fail(stopped);
   const failures = attempts
     .flatMap((a) => (a.code && a.status !== "probing" ? [{ backend: a.backend, code: a.code }] : []))
-    .slice(0, 2);
+    .slice(0, 3);
   emit({ version: 1, at: Date.now(), kind: "exhausted", waterfall: route.waterfall, failures });
   return fail(
     "exhausted",

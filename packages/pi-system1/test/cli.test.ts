@@ -461,11 +461,11 @@ describe("plain Node installed-host bootstrap", () => {
       export class ModelRuntime { static async create(options) { return options; } }
       export class ModelRegistry {
         constructor(runtime) { this.runtime = runtime; }
-        registerProvider(provider) { this.provider = provider; }
+        registerProvider(provider) { (this.providers ??= {})[provider.id] = provider; }
         findOfType(type, provider, id) {
-          return this.provider?.getAllModels().find(m => m.type === type && m.provider === provider && m.id === id);
+          return this.providers?.[provider]?.getAllModels().find(m => m.type === type && m.provider === provider && m.id === id);
         }
-        classify(model, context, options) { return this.provider.classify(model, context, options); }
+        classify(model, context, options) { return this.providers[model.provider].classify(model, context, options); }
       }
     `);
     select("openai-decisions");

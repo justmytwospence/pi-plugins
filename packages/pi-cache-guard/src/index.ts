@@ -746,7 +746,7 @@ export default function cacheGuard(
       const others = mayEditJev() ? state.others.map((target) => ({ target, text: oneLine(`Use ${label(target)} instead`, OPTION_MAX) })) : [];
       const order = state.candidates.map(label).join(" → ");
       const availability = state.candidates.length > 1
-        ? `\nLocal availability: ${state.candidates.map((candidate) => `${candidate.backend === "jev" ? "Jev" : "OpenAI Decisions"} ${candidate.available ? "configured" : "unavailable"}`).join("; ")}.`
+        ? `\nLocal availability: ${state.candidates.map((candidate) => `${candidate.backend === "jev" ? "Jev" : candidate.backend === "gemini-decisions" ? "Gemini Decisions" : "OpenAI Decisions"} ${candidate.available ? "configured" : "unavailable"}`).join("; ")}.`
         : "";
       const pick = await context.ui.select(
         `System 1: ${order} is configured.${availability}\n${JEV_PITCH}\n${management}`,

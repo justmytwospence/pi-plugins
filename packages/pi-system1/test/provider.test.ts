@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createModels, type Credential, type CredentialStore } from "@earendil-works/pi-ai";
 import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
-import { createDecisionsProvider, inspectDecisionsAvailability, registerDecisionsProvider } from "../src/provider.js";
+import { createDecisionsProvider, createGeminiDecisionsProvider, inspectDecisionsAvailability, inspectGeminiDecisionsAvailability, registerDecisionsProvider } from "../src/provider.js";
 
 const context = {
   state: { message: "approved" },
@@ -153,11 +153,18 @@ describe("isolated native provider", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it("registers only the isolated provider", async () => {
+  it("registers only the isolated providers", async () => {
     const registerProvider = vi.fn();
     expect(await registerDecisionsProvider({ registerProvider })).toBe(true);
-    expect(registerProvider).toHaveBeenCalledOnce();
-    expect(registerProvider.mock.calls[0][0].id).toBe("system1-openai");
+    expect(registerProvider.mock.calls.map((call) => call[0].id)).toEqual(["system1-openai", "system1-gemini"]);
+  });
+
+  it("still registers Gemini when the host lacks the native OpenAI adapter", async () => {
+    vi.doMock("@earendil-works/pi-ai/providers/all", () => ({ builtinProviders: () => [] }));
+    const mod = await import("../src/provider.js");
+    const registerProvider = vi.fn();
+    expect(await mod.registerDecisionsProvider({ registerProvider })).toBe(true);
+    expect(registerProvider.mock.calls.map((call) => call[0].id)).toEqual(["system1-gemini"]);
   });
 
   it("returns undefined when an older host lacks native exports", async () => {
@@ -210,5 +217,20 @@ describe("local availability", () => {
     const result = await inspectDecisionsAvailability({ findOfType: () => model, checkAuth: () => { throw new Error("secret credential"); } });
     expect(result.availability).toBe("unavailable");
     expect(result.reason).not.toContain("secret credential");
+  });
+});
+
+describe("Gemini local availability", () => {
+  const model = { type: "classifier", provider: "system1-gemini", id: "gemini-decision-2", api: "gemini-decisions", baseUrl: "https://generativelanguage.googleapis.com/v1beta" };
+  it("reports configured only for the isolated native target with an API key", async () => {
+    expect(await inspectGeminiDecisionsAvailability({ findOfType: () => model, checkAuth: async () => ({ type: "api_key" }) })).toEqual({ availability: "configured" });
+    expect(await inspectGeminiDecisionsAvailability({ findOfType: () => model, getProviderAuthStatus: () => ({ configured: true }) })).toEqual({ availability: "configured" });
+  });
+  it("reports setup, unsupported and invalid-target states without leaking errors", async () => {
+    expect(await inspectGeminiDecisionsAvailability({ findOfType: () => undefined, checkAuth: async () => undefined })).toMatchObject({ availability: "unavailable", reason: expect.stringContaining("/login system1-gemini") });
+    expect(await inspectGeminiDecisionsAvailability({ findOfType: () => model, checkAuth: async () => undefined })).toMatchObject({ availability: "unavailable" });
+    expect(await inspectGeminiDecisionsAvailability({ findOfType: () => ({ ...model, baseUrl: "https://proxy.invalid/v1" }), checkAuth: async () => ({ type: "api_key" }) })).toMatchObject({ availability: "unavailable", reason: expect.stringContaining("official Gemini API endpoint") });
+    const result = await inspectGeminiDecisionsAvailability({ findOfType: () => model, checkAuth: () => { throw new Error("secret credential"); } });
+    expect(JSON.stringify(result)).not.toContain("secret");
   });
 });

@@ -12,7 +12,7 @@ import {
   readSystem1Setting, resolveSystem1Target, subscribeSystem1Events, system1TargetKey,
   type ClassifierQuestion, type ClassifierUsage, type System1Backend, type System1Event,
 } from "../src/system1.ts";
-import { BILLING_CONFIRMATION, DEFAULT_CLASSIFIER, openSystem1Picker } from "../src/ui.ts";
+import { BILLING_CONFIRMATION, GEMINI_BILLING_CONFIRMATION, DEFAULT_CLASSIFIER, openSystem1Picker } from "../src/ui.ts";
 
 const observedWatches = vi.hoisted(() => ({ entries: [] as { listener(event: string, filename: string | null): void; close: ReturnType<typeof vi.fn> }[] }));
 vi.mock("node:fs", async (original) => {
@@ -119,7 +119,11 @@ let cleanup: (() => Promise<void>)[] = [];
 const file = () => join(directory, "system1.json");
 const write = (backend: string) => writeFileSync(file(), JSON.stringify({ backend }));
 const writeOrder = (waterfall: System1Backend[]) => writeFileSync(file(), JSON.stringify({ waterfall, backend: waterfall[0] }));
-const PRESETS = ["Jev → OpenAI", "OpenAI → Jev", "Jev only", "OpenAI only"];
+const FIRST = ["Jev", "OpenAI", "Gemini"];
+const NAME: Record<string, string> = { "jev": "Jev", "openai-decisions": "OpenAI", "gemini-decisions": "Gemini" };
+/** The select answers that build an order in the picker. */
+const picks = (order: string[]) => [NAME[order[0]!]!, ...order.slice(1).map(b => `Then ${NAME[b]}`), ...(order.length < 3 ? ["Done"] : [])];
+const queueOrder = (h: { select: { mockResolvedValueOnce(v: unknown): unknown } }, order: string[]) => { for (const answer of picks(order)) h.select.mockResolvedValueOnce(answer); };
 const CONFIRM_OPTIONS = ["Use included credits", "Keep current order"];
 const BILLING_TEXT = "This waterfall can use OpenAI Decisions API billing, funded by your claimed Pro credits. Confirm the linked API organization has active included credits, no purchased balance, no auto-recharge and no paid continuation. Pi cannot verify the funding source. Continue?";
 const changes = (h: Awaited<ReturnType<typeof harness>>) => h.events.emitted.filter(event => event.channel === SYSTEM1_CHANGED);
@@ -236,7 +240,7 @@ describe("registration and status", () => {
     providerFactory.mockResolvedValueOnce(undefined as never);
     const h = await harness({ decisions: false });
     await h.start(); await h.command("status");
-    expect(h.registerProvider).not.toHaveBeenCalled();
+    expect(h.registerProvider.mock.calls.map(c => (c[0] as { id: string }).id)).not.toContain("system1-openai");
     expect(querySystem1State(h.events)).toMatchObject({ waterfall: ["jev"], candidates: [{ backend: "jev", local: "configured" }], status: "ready" });
     expect(h.notify.mock.calls.at(-1)?.[0]).toContain("typesafe/jev-latest");
     expect(h.registry.classify).not.toHaveBeenCalled();
@@ -283,7 +287,7 @@ describe("registration and status", () => {
     const invalid = ["unknown", "openai extra", "jev extra", "status extra", "retry extra", "order", "order   ", "order jev jev", "order openai openai-decisions", "order jev unknown", "order jev openai jev"];
     for (const arg of invalid) await h.command(arg);
     expect(h.notify).toHaveBeenCalledTimes(invalid.length);
-    for (const [text] of h.notify.mock.calls) expect(text).toBe("Use /system1, /system1 status, /system1 jev, /system1 openai, /system1 order jev openai, or /system1 retry.");
+    for (const [text] of h.notify.mock.calls) expect(text).toBe("Use /system1, /system1 status, /system1 jev, /system1 openai, /system1 gemini, /system1 order jev openai gemini, or /system1 retry.");
     expect(h.commands.get("system1")!.getArgumentCompletions("o")).toEqual([{ value: "openai", label: "openai" }, { value: "order", label: "order" }]);
     expect(h.commands.get("system1")!.getArgumentCompletions("r")).toEqual([{ value: "retry", label: "retry" }]);
     expect(readSystem1Setting()).toMatchObject({ waterfall: ["jev"] });
@@ -318,14 +322,19 @@ describe("picker and explicit activation", () => {
     try {
       await flush();
       expect(selections).toHaveLength(1);
-      expect(selections[0]!.options).toEqual(PRESETS);
-      selections[0]!.resolve("Jev → OpenAI");
+      expect(selections[0]!.options).toEqual(FIRST);
+      selections[0]!.resolve("Jev");
+      await flush();
+      expect(selections[1]!.options).toEqual(["Then OpenAI", "Then Gemini", "Done"]);
+      selections[1]!.resolve("Then OpenAI");
+      await flush();
+      selections[2]!.resolve("Done");
       await flush();
       // Local unavailability never replaces consent or rejects an explicit order.
-      expect(selections).toHaveLength(2);
-      expect(selections[1]!.title).toBe(BILLING_TEXT);
-      expect(selections[1]!.options).toEqual(CONFIRM_OPTIONS);
-      selections[1]!.resolve("Use included credits");
+      expect(selections).toHaveLength(4);
+      expect(selections[3]!.title).toBe(BILLING_TEXT);
+      expect(selections[3]!.options).toEqual(CONFIRM_OPTIONS);
+      selections[3]!.resolve("Use included credits");
       await command;
       expect(delivered).toContain("ui_prompt_start");
       expect(delivered).not.toContain("ui_prompt_end");
@@ -359,14 +368,14 @@ describe("picker and explicit activation", () => {
     expect(lines[0]).toBe("System 1");
     expect(lines[1]).toBe(`Current: ${waterfall[0] === "jev" ? "Jev" : "OpenAI → Jev"}`);
     expect(lines[2]).toBe(`Jev: ${credentials ? "configured" : "missing"}; OpenAI: ${credentials ? "configured" : "missing"}`);
-    expect(lines[3]).toBe("Recent: unknown");
-    expect(lines[4]).toBe("Details/setup: /system1 status.");
-    expect(lines[5]).toBe("Feature-off settings still apply.");
+    expect(lines[3]).toBe("Gemini: missing");
+    expect(lines[4]).toBe("Recent: unknown");
+    expect(lines[5]).toBe("Details/setup: /system1 status.");
     expect(lines[6]).toBe("API credits: funding unknown to Pi.");
     expect(lines.reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / 42)), 0)).toBe(7);
     expect(title).not.toMatch(/typesafe|jev-latest|gpt-6|cooldown/u);
-    expect(h.select.mock.calls[0]![1]).toEqual(PRESETS);
-    for (const option of PRESETS) expect(option.length).toBeLessThanOrEqual(42);
+    expect(h.select.mock.calls[0]![1]).toEqual(FIRST);
+    for (const option of [...FIRST, "Then Gemini", "Then OpenAI", "Done"]) expect(option.length).toBeLessThanOrEqual(42);
     expect(h.registry.classify).not.toHaveBeenCalled();
   });
 
@@ -375,13 +384,17 @@ describe("picker and explicit activation", () => {
     ["OpenAI → Jev", ["openai-decisions", "jev"]],
     ["Jev only", ["jev"]],
     ["OpenAI only", ["openai-decisions"]],
-  ] as const)("activates the complete %s preset", async (label, waterfall) => {
+    ["Gemini → Jev", ["gemini-decisions", "jev"]],
+    ["Jev → OpenAI → Gemini", ["jev", "openai-decisions", "gemini-decisions"]],
+  ] as const)("builds the complete %s order", async (_label, waterfall) => {
     const h = await harness(); await h.start();
-    h.select.mockResolvedValueOnce(label).mockResolvedValueOnce("Use included credits");
+    queueOrder(h, [...waterfall]);
+    for (const _ of waterfall.filter(backend => backend !== "jev")) h.select.mockResolvedValueOnce("Use included credits");
     await h.command("");
-    expect(h.select.mock.calls[0]![1]).toEqual(PRESETS);
+    expect(h.select.mock.calls[0]![1]).toEqual(FIRST);
     expect(readSystem1Setting()).toMatchObject({ ok: true, waterfall: [...waterfall] });
-    expect(h.select).toHaveBeenCalledTimes(waterfall.some(backend => backend === "openai-decisions") ? 2 : 1);
+    const stepCount = waterfall.length + (waterfall.length < 3 ? 1 : 0);
+    expect(h.select).toHaveBeenCalledTimes(stepCount + waterfall.filter(backend => backend !== "jev").length);
     expect(h.registry.classify).not.toHaveBeenCalled();
   });
 
@@ -392,9 +405,8 @@ describe("picker and explicit activation", () => {
     h.select.mockImplementation(async (question, options) => {
       expect(h.events.emitted.filter(event => event.channel === "herdr:blocked").map(event => event.data)).toEqual([{ active: true, label: "System 1" }]);
       if (question === BILLING_TEXT) { expect(options).toEqual(CONFIRM_OPTIONS); return "Use included credits"; }
-      expect(question).toContain("Feature-off settings still apply.");
-      expect(options).toEqual(PRESETS);
-      return "Jev → OpenAI";
+      if (options.includes("Jev")) return "Jev";
+      return options.includes("Then OpenAI") ? "Then OpenAI" : "Done";
     });
     await h.command("");
     expect(readSystem1Setting()).toMatchObject({ ok: true, waterfall: ["jev", "openai-decisions"] });
@@ -421,6 +433,35 @@ describe("picker and explicit activation", () => {
     if (waterfall.some(backend => backend === "openai-decisions")) expect(h.select).toHaveBeenCalledExactlyOnceWith(BILLING_TEXT, CONFIRM_OPTIONS);
     else expect(h.select).not.toHaveBeenCalled();
     expect(h.registry.classify).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["gemini", ["gemini-decisions"]],
+    ["order gemini jev", ["gemini-decisions", "jev"]],
+    ["order gemini jev openai", ["gemini-decisions", "jev", "openai-decisions"]],
+  ] as const)("accepts %s with a Gemini confirmation, plus OpenAI's when new", async (command, waterfall) => {
+    const h = await harness(); await h.start();
+    h.select.mockResolvedValue("Use included credits");
+    await h.command(command);
+    expect(readSystem1Setting()).toMatchObject({ waterfall: [...waterfall] });
+    const expected = [...((waterfall as readonly string[]).includes("openai-decisions") ? [[BILLING_TEXT, CONFIRM_OPTIONS]] : []), [GEMINI_BILLING_CONFIRMATION, CONFIRM_OPTIONS]];
+    expect(h.select.mock.calls).toEqual(expected);
+    expect(h.registry.classify).not.toHaveBeenCalled();
+  });
+
+  it("declining the second paid confirmation keeps the current order", async () => {
+    const h = await harness(); await h.start();
+    h.select.mockResolvedValueOnce("Use included credits").mockResolvedValueOnce("Keep current order");
+    await h.command("order gemini openai");
+    expect(readSystem1Setting()).toMatchObject({ waterfall: ["jev"] });
+    expect(changes(h)).toHaveLength(0);
+  });
+
+  it("refuses headless new Gemini inclusion", async () => {
+    const h = await harness({ ui: false }); await h.start();
+    await h.command("gemini");
+    expect(h.notify.mock.calls.at(-1)?.[0]).toContain("New Gemini Decisions inclusion requires interactive billing confirmation");
+    expect(readSystem1Setting()).toMatchObject({ waterfall: ["jev"] });
   });
 
   it("reorders an included OpenAI rung without consent, then reprompts after removal", async () => {
@@ -464,10 +505,11 @@ describe("picker and explicit activation", () => {
 
   it.each([{ decisions: false }, { credentials: false }])("allows unavailable targets with explicit consent: %j", async options => {
     const h = await harness(options); await h.start();
-    h.select.mockResolvedValueOnce("Jev → OpenAI").mockResolvedValueOnce("Use included credits");
+    queueOrder(h, ["jev", "openai-decisions"]);
+    h.select.mockResolvedValueOnce("Use included credits");
     await h.command("");
-    expect(h.select).toHaveBeenCalledTimes(2);
-    expect(h.select.mock.calls[1]).toEqual([BILLING_TEXT, CONFIRM_OPTIONS]);
+    expect(h.select).toHaveBeenCalledTimes(4);
+    expect(h.select.mock.calls[3]).toEqual([BILLING_TEXT, CONFIRM_OPTIONS]);
     expect(readSystem1Setting()).toMatchObject({ waterfall: ["jev", "openai-decisions"] });
     expect(h.registry.classify).not.toHaveBeenCalled();
     expect(h.registry.getApiKeyForProvider).not.toHaveBeenCalled();
@@ -544,7 +586,7 @@ describe("footer ownership and watcher", () => {
     expect(action.key).toBe("/system1");
     await action.run();
     expect(h.select).toHaveBeenCalledTimes(1);
-    expect(h.select.mock.calls[0][1]).toEqual(PRESETS);
+    expect(h.select.mock.calls[0][1]).toEqual(FIRST);
   });
 
   it("guards stale generation/session, busy runtime, dialog ownership and shutdown", async () => {

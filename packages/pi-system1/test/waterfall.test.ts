@@ -726,3 +726,63 @@ describe("session starting backend", () => {
     expect(getSystem1SessionStart(f.registry)).toBe("openai-decisions");
   });
 });
+
+describe("three-rung waterfall with Gemini Decisions", () => {
+  const geminiModel = {
+    type: "classifier",
+    id: "gemini-decision-2",
+    provider: "system1-gemini",
+    api: "gemini-decisions",
+    baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+  };
+  function registry3(run: ClassifierRegistry["classify"]) {
+    const findOfType = vi.fn<ClassifierRegistry["findOfType"]>((_type, provider) =>
+      provider === "system1-gemini" ? geminiModel : provider === "system1-openai" ? nativeModel : jevModel,
+    );
+    const classify = vi.fn<ClassifierRegistry["classify"]>(run);
+    return { registry: { findOfType, classify } as ClassifierRegistry, classify };
+  }
+  const all: System1Backend[] = ["gemini-decisions", "openai-decisions", "jev"];
+
+  it("resolves the isolated Gemini target and accepts up to three unique rungs", () => {
+    select(all);
+    const route = resolveSystem1Route(config);
+    expect(route).toMatchObject({ ok: true, waterfall: all });
+    expect(route.ok && route.targets[0]).toEqual({ backend: "gemini-decisions", provider: "system1-gemini", model: "gemini-decision-2" });
+    for (const bad of [["jev", "jev"], ["jev", "openai-decisions", "gemini-decisions", "jev"], ["gemini"]])
+      { select(bad as System1Backend[]); expect(readSystem1Setting().ok).toBe(false); }
+  });
+
+  it("fails over Gemini -> OpenAI -> Jev and reports the notices", async () => {
+    select(all);
+    const { registry, classify } = registry3(async (model) =>
+      isJev(model) ? success() : failure("Gemini Decisions error (429): quota"),
+    );
+    const notices: string[] = [];
+    const outcome = await askSystem1(registry, config, {}, questions, undefined, {
+      retryTimeout: false,
+      onNotice: (n) => { if (n.kind === "provider_failed") notices.push(`${n.backend}->${n.next}`); },
+    });
+    expect(outcome).toMatchObject({ ok: true, backend: "jev", fallback: true });
+    expect(classify).toHaveBeenCalledTimes(3);
+    expect(notices).toEqual(["gemini-decisions->openai-decisions", "openai-decisions->jev"]);
+  });
+
+  it("rejects a Gemini model that is not the official isolated target", async () => {
+    select(["gemini-decisions"]);
+    const bad = { ...geminiModel, baseUrl: "https://proxy.invalid/v1beta" };
+    const registry: ClassifierRegistry = { findOfType: () => bad, classify: vi.fn(async () => success()) };
+    const outcome = await request(registry);
+    expect(outcome).toMatchObject({ ok: false, code: "exhausted" });
+    expect(registry.classify).not.toHaveBeenCalled();
+  });
+
+  it("reports an exhausted chain of three failures", async () => {
+    select(all);
+    const { registry } = registry3(async () => failure("Classifier error (401): unauthorized"));
+    const outcome = await request(registry);
+    expect(outcome).toMatchObject({ ok: false, code: "exhausted" });
+    expect((outcome as { reason: string }).reason).toContain("Gemini Decisions");
+    expect((outcome as { reason: string }).reason.split("; ")).toHaveLength(3);
+  });
+});

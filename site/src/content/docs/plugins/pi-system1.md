@@ -14,9 +14,9 @@ See the [PiFi integration contract](/architecture/pifi/).
 
 - **Use it for:** Ordering the suite's classifier backends and making ad-hoc typed judgments.
 - **Enable:** Select `packages/pi-system1/src/index.ts` from the suite manifest.
-- **Controls:** `/system1 [status|jev|openai|order|retry]`; the Context-row System 1 chip opens the same picker when available.
+- **Controls:** `/system1 [status|jev|openai|gemini|order|retry]`; the Context-row System 1 chip opens the same picker when available.
 - **Settings:** One global `$PI_CODING_AGENT_DIR/system1.json` (default `~/.pi/agent/system1.json`); absent means Jev.
-- **Requirements, cost & privacy:** Classifier-capable Pi and credentials for configured backends; requests send supplied evidence to attempted providers and can incur API charges. OpenAI requires separate API credentials and the billing precautions below.
+- **Requirements, cost & privacy:** Classifier-capable Pi and credentials for configured backends; requests send supplied evidence to attempted providers and can incur API charges. OpenAI and Gemini each require separate API credentials and the billing precautions below.
 - **Integrations & limits:** Applies to the suite's eight classifier integrations and `system1_judge`, not the chat model or arbitrary third-party extensions. Feature-specific switches and failure policies remain in force.
 
 [Source: pi-system1](https://github.com/justmytwospence/pi-plugins/tree/main/packages/pi-system1)
@@ -28,6 +28,12 @@ This page describes the approved waterfall target; commands and behavior require
 `/system1` opens the picker and `/system1 status` shows the selection and local capability and authentication status. Opening the picker or checking status makes no model request. The footer chip shares this picker; it adds no footer row. The global configuration has no project override.
 
 For a Jev rung, each feature's existing provider/model selection or discovery remains effective. The Decisions target is `system1-openai/gpt-6-luna`. Existing per-feature disable flags, thresholds and timeouts still apply; changing the order does not enable a disabled feature. Jev remains available to standalone integrations without pi-system1; Decisions requires the isolated provider registered by pi-system1.
+
+## Gemini setup and billing
+
+Gemini mode calls Google's Decisions API with `gemini-decision-2` through an adapter in this component. Configure the dedicated credential with `/login system1-gemini` or `SYSTEM1_GEMINI_API_KEY`; the provider is API-key only and never uses `GEMINI_API_KEY` or the Google chat providers. The endpoint is fixed to `https://generativelanguage.googleapis.com/v1beta/decisions`.
+
+A Google AI Ultra plan funds this through monthly Gemini API credits, not authentication: claim them in [Google AI Studio](https://aistudio.google.com/docs/google-ai-plans) with the plan's primary `@gmail.com` account, link a Cloud Billing account (a new Prepay account needs a $5 minimum deposit) and use that paid API key. Credits spend first; afterwards requests draw on the prepaid balance, so set a monthly project spend cap. Pi cannot verify the funding source, balance or caps. Adding Gemini to an order requires interactive confirmation of these precautions.
 
 ## OpenAI setup and billing
 
@@ -54,7 +60,7 @@ Results contain typed answers, configured order, actual backend/provider/model, 
 
 ## Classifier waterfall
 
-The `/system1` picker offers four complete presets: **Jev → OpenAI**, **OpenAI → Jev**, **Jev only**, and **OpenAI only**. `/system1 jev` and `/system1 openai` remain singleton shortcuts. `/system1 order jev openai` and `/system1 order openai jev` set the two orders; singleton forms and the `openai-decisions` alias are accepted too. For example:
+The `/system1` picker builds an order: choose the first backend (**Jev**, **OpenAI** or **Gemini**), then optionally **Then <backend>** for each fallback, or **Done**. `/system1 jev`, `/system1 openai` and `/system1 gemini` are singleton shortcuts, and `/system1 order <backend>...` sets any order of up to three (for example `/system1 order gemini jev openai`); the `openai-decisions` and `gemini-decisions` aliases are accepted too. For example:
 
 ```json
 {
@@ -63,7 +69,7 @@ The `/system1` picker offers four complete presets: **Jev → OpenAI**, **OpenAI
 }
 ```
 
-The nonempty, duplicate-free `waterfall` array is authoritative and supports only `jev` and `openai-decisions`; `backend` mirrors the first rung for old sessions. A missing file still defaults to Jev alone, and a valid legacy `backend` becomes a singleton. An invalid `waterfall` is an error even if `backend` is valid. Writes preserve unrelated fields; the order is shared by sessions in the same agent directory, not automatically across machines.
+The nonempty, duplicate-free `waterfall` array is authoritative and supports only `jev`, `openai-decisions` and `gemini-decisions`; `backend` mirrors the first rung for old sessions. A missing file still defaults to Jev alone, and a valid legacy `backend` becomes a singleton. An invalid `waterfall` is an error even if `backend` is valid. Writes preserve unrelated fields; the order is shared by sessions in the same agent directory, not automatically across machines.
 
 Each session starts on the first configured backend whose local credentials are present and which is not cooling down, without probing the service. Calls try that backend first and fail over to the rest in configured order. Starting on a later rung is not reported as a fallback. `/system1 status` and the footer's `S1` value show the session's starting backend until a call completes.
 
@@ -75,7 +81,7 @@ Each request has one total deadline divided among runnable rungs, not a separate
 
 The result identifies the configured order and selection key separately from the actual winning backend, provider, model and target key, including fallback and sanitized attempt metadata. Usage aggregates what all attempts report once; missing usage is unknown, not zero. Status and the Context-row chip distinguish preferred order from the last actual route; fallback does not change the saved order. RPC child notices use the existing notification channel; metadata-only audit entries exclude inputs and answers and do not enter model context.
 
-Newly adding OpenAI to an order requires interactive confirmation of the Pro-credit precautions above; headless configuration cannot approve it. Reordering an already included OpenAI rung needs no new confirmation, but removing and later adding it again does. The dedicated `system1-openai` credential remains separate from subscription OAuth and generic OpenAI keys.
+Newly adding OpenAI or Gemini to an order requires interactive confirmation of the credit precautions above, once per newly added backend; headless configuration cannot approve it. Reordering an already included OpenAI rung needs no new confirmation, but removing and later adding it again does. The dedicated `system1-openai` credential remains separate from subscription OAuth and generic OpenAI keys.
 
 For ordinary requests the shell CLI returns one stdout JSON object with actual winner, order, attempts and aggregate usage; notices go to stderr. Exit 2 means invalid input and exit 1 whole-chain failure. Request-level model overrides require singleton Jev. Experimental TypeSafe `box`, `assets` and `long_context` remain supported only by the legacy helper under an explicit Jev-only chain; mixed chains reject them before calls. For ordinary mixed/OpenAI requests, `jev-ask` delegates to the installed common CLI without requiring a TypeSafe key first, and fails visibly if the CLI is missing.
 

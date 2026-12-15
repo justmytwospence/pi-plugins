@@ -8,7 +8,7 @@ import { createJiti } from 'jiti';
 import { visibleWidth } from '@earendil-works/pi-tui';
 
 const jiti = createJiti(import.meta.url);
-const { openSystem1Picker, BILLING_CONFIRMATION } = await jiti.import('../../packages/pi-system1/src/ui.ts');
+const { openSystem1Picker, GEMINI_BILLING_CONFIRMATION } = await jiti.import('../../packages/pi-system1/src/ui.ts');
 
 export async function system1Dialogs({ ExtensionSelectorComponent }) {
   const dir = mkdtempSync(path.join(tmpdir(), 'pi-client-system1-'));
@@ -21,6 +21,9 @@ export async function system1Dialogs({ ExtensionSelectorComponent }) {
       { name: 'System 1 picker (OpenAI then Jev)', waterfall: ['openai-decisions', 'jev'] },
       { name: 'System 1 picker (Jev only)', waterfall: ['jev'] },
       { name: 'System 1 picker (OpenAI only)', waterfall: ['openai-decisions'] },
+      { name: 'System 1 picker (Gemini then Jev then OpenAI)', waterfall: ['gemini-decisions', 'jev', 'openai-decisions'] },
+      { name: 'System 1 fallback step', waterfall: ['jev'], step2: true },
+      { name: 'System 1 Gemini included-credit confirmation', waterfall: ['jev'], billing: true, gemini: true },
       { name: 'System 1 picker (OpenAI unavailable)', waterfall: ['jev', 'openai-decisions'], unavailable: true },
       { name: 'System 1 picker (all unavailable)', waterfall: ['jev', 'openai-decisions'], unavailable: true, allMissing: true },
       { name: 'System 1 included-credit confirmation', waterfall: ['jev'], billing: true },
@@ -34,7 +37,7 @@ export async function system1Dialogs({ ExtensionSelectorComponent }) {
       const ctx = {
         hasUI: true, mode: 'tui', cwd: dir, isIdle: () => true,
         modelRegistry: {
-          findOfType: (_type, provider, id) => ({ type: 'classifier', provider, id, api: provider === 'system1-openai' ? 'openai-decisions' : 'typesafe-system-one', baseUrl: 'https://api.openai.com/v1' }),
+          findOfType: (_type, provider, id) => ({ type: 'classifier', provider, id, api: provider === 'system1-openai' ? 'openai-decisions' : provider === 'system1-gemini' ? 'gemini-decisions' : 'typesafe-system-one', baseUrl: provider === 'system1-gemini' ? 'https://generativelanguage.googleapis.com/v1beta' : 'https://api.openai.com/v1' }),
           classify: () => assert.fail('rendering System 1 dialogs must not call a model'),
           hasConfiguredAuth: () => !spec.allMissing,
           getProviderAuthStatus: () => ({ configured: !spec.unavailable }),
@@ -45,11 +48,16 @@ export async function system1Dialogs({ ExtensionSelectorComponent }) {
             assert.equal(blocked, true, 'the complete picker/confirmation holds the blocked protocol');
             assert.ok(options.every(label => visibleWidth(label) <= 42), 'native select labels fit phone width');
             selects++;
-            if (spec.billing && selects === 1) return 'Jev → OpenAI';
-            if (spec.billing) assert.equal(title, BILLING_CONFIRMATION);
-            else {
+            if (spec.billing && selects === 1) return 'Gemini';
+            if (spec.billing && selects === 2) return 'Done';
+            if (spec.billing) assert.equal(title, GEMINI_BILLING_CONFIRMATION);
+            else if (spec.step2 && selects === 1) return 'Jev';
+            else if (spec.step2) {
+              assert.match(title, /Order so far: Jev/);
+              assert.deepEqual(options, ['Then OpenAI', 'Then Gemini', 'Done']);
+            } else {
               assert.match(title, /System 1/);
-              assert.deepEqual(options, ['Jev → OpenAI', 'OpenAI → Jev', 'Jev only', 'OpenAI only']);
+              assert.deepEqual(options, ['Jev', 'OpenAI', 'Gemini']);
             }
             captured = { title, options: [...options] };
             return undefined;
@@ -59,8 +67,9 @@ export async function system1Dialogs({ ExtensionSelectorComponent }) {
       await openSystem1Picker({ events }, ctx);
       assert.ok(captured, `${spec.name} captured the real select`);
       assert.equal(blocked, false, 'cancellation releases the blocked protocol');
-      assert.equal(selects, spec.billing ? 2 : 1);
+      assert.equal(selects, spec.billing ? 3 : spec.step2 ? 2 : 1);
       if (spec.unavailable) assert.match(captured.title, /OpenAI: missing/);
+      if (spec.unavailable && !spec.step2) assert.match(captured.title, /Gemini: missing/);
       const { readFileSync } = await import('node:fs');
       assert.equal(readFileSync(path.join(dir, 'system1.json'), 'utf8'), before, 'capture never changes the configured order');
       dialogs.push({

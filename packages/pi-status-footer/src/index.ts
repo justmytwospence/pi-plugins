@@ -518,7 +518,7 @@ export const duration = (ms: number): string => {
  * that is not. Rendering these detached fields never probes a provider.
  */
 export function system1Current(state: System1Status, now: number): string {
-  const name = (backend: "jev" | "openai-decisions") => backend === "jev" ? "Jev" : "OpenAI";
+  const name = (backend: "jev" | "openai-decisions" | "gemini-decisions") => backend === "jev" ? "Jev" : backend === "gemini-decisions" ? "Gemini" : "OpenAI";
   // A retry becoming eligible is not evidence of recovery, but it is no longer unavailable.
   if (state.status === "unavailable" && !(state.nextRetryAt !== undefined && state.nextRetryAt <= now)) return "unavailable";
   const cooling = (backend: string) => state.candidates.some((c) => c.backend === backend && c.cooldownUntil !== undefined && c.cooldownUntil > now);

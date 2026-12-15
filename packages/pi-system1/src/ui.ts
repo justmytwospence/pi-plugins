@@ -1,6 +1,6 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { whileBlocked } from "./herdr.ts";
-import { inspectDecisionsAvailability } from "./provider.ts";
+import { inspectDecisionsAvailability, inspectGeminiDecisionsAvailability } from "./provider.ts";
 import { saveSystem1Waterfall } from "./settings.ts";
 import {
   SYSTEM1_CHANGED,
@@ -16,13 +16,21 @@ import type { System1Status } from "./system1-contract.ts";
 export const DEFAULT_CLASSIFIER = { enabled: true, provider: "typesafe", model: "jev-latest", timeoutMs: 5_000 };
 export const BILLING_CONFIRMATION =
   "This waterfall can use OpenAI Decisions API billing, funded by your claimed Pro credits. Confirm the linked API organization has active included credits, no purchased balance, no auto-recharge and no paid continuation. Pi cannot verify the funding source. Continue?";
-const PRESETS: { label: string; waterfall: System1Backend[] }[] = [
-  { label: "Jev → OpenAI", waterfall: ["jev", "openai-decisions"] },
-  { label: "OpenAI → Jev", waterfall: ["openai-decisions", "jev"] },
-  { label: "Jev only", waterfall: ["jev"] },
-  { label: "OpenAI only", waterfall: ["openai-decisions"] },
-];
-export const system1Label = (backend: System1Backend): string => (backend === "jev" ? "Jev" : "OpenAI");
+export const GEMINI_BILLING_CONFIRMATION =
+  "This waterfall can use Gemini Decisions API billing, funded by your Google AI Ultra API credits. Confirm you claimed them onto this key's billing account and set a monthly spend cap: after the credits, requests draw on your Prepay balance. Pi cannot verify the funding source. Continue?";
+export const PICKER_BACKENDS = ["jev", "openai-decisions", "gemini-decisions"] as const;
+const LABELS: Record<System1Backend, string> = { jev: "Jev", "openai-decisions": "OpenAI", "gemini-decisions": "Gemini" };
+const LONG_LABELS: Record<System1Backend, string> = {
+  jev: "Jev",
+  "openai-decisions": "OpenAI Decisions",
+  "gemini-decisions": "Gemini Decisions",
+};
+const CONFIRMATIONS: Partial<Record<System1Backend, string>> = {
+  "openai-decisions": BILLING_CONFIRMATION,
+  "gemini-decisions": GEMINI_BILLING_CONFIRMATION,
+};
+const PAID = ["openai-decisions", "gemini-decisions"] as const;
+export const system1Label = (backend: System1Backend): string => LABELS[backend];
 export const system1OrderLabel = (waterfall: readonly System1Backend[]): string =>
   waterfall.map(system1Label).join(" → ");
 type LocalAvailability = { availability: "unknown" | "configured" | "unavailable"; reason?: string };
@@ -33,6 +41,7 @@ export async function inspectSystem1Availability(
   backend: System1Backend,
 ): Promise<LocalAvailability> {
   if (backend === "openai-decisions") return inspectDecisionsAvailability(registry);
+  if (backend === "gemini-decisions") return inspectGeminiDecisionsAvailability(registry);
   const reg = registry as
     | {
         findOfType?: (type: "classifier", provider: string, id: string) => unknown;
@@ -144,17 +153,18 @@ async function activate(
   if (setting.ok && JSON.stringify(setting.waterfall) === JSON.stringify(waterfall)) return;
   const key = setting.key;
   const unchanged = () => current() && readSystem1Setting().key === key;
-  const includesOpenAI =
-    waterfall.includes("openai-decisions") && !(setting.ok && setting.waterfall.includes("openai-decisions"));
-  if (includesOpenAI) {
+  const added = PAID.filter(
+    (backend) => waterfall.includes(backend) && !(setting.ok && setting.waterfall.includes(backend)),
+  );
+  for (const backend of added) {
     if (!ctx.hasUI) {
       ctx.ui.notify(
-        "New OpenAI Decisions inclusion requires interactive billing confirmation. Use /system1 in a session with UI.",
+        `New ${LONG_LABELS[backend]} inclusion requires interactive billing confirmation. Use /system1 in a session with UI.`,
         "warning",
       );
       return;
     }
-    const answer = await ctx.ui.select(BILLING_CONFIRMATION, ["Use included credits", "Keep current order"]);
+    const answer = await ctx.ui.select(CONFIRMATIONS[backend]!, ["Use included credits", "Keep current order"]);
     if (answer !== "Use included credits" || !unchanged()) return;
   }
   // Explicit orders may contain locally unavailable rungs; configuration is not a probe.
@@ -167,7 +177,7 @@ export async function selectSystem1Waterfall(
   waterfall: readonly System1Backend[],
   current: () => boolean = () => true,
 ): Promise<void> {
-  if (!ctx.hasUI || !waterfall.includes("openai-decisions")) return activate(pi, ctx, waterfall, current);
+  if (!ctx.hasUI || !PAID.some((backend) => waterfall.includes(backend))) return activate(pi, ctx, waterfall, current);
   await whileBlocked(pi.events, "System 1", () => activate(pi, ctx, waterfall, current));
 }
 
@@ -192,31 +202,42 @@ export async function openSystem1Picker(
   }
   await whileBlocked(pi.events, "System 1", async () => {
     const setting = readSystem1Setting();
-    const [jev, decisions, status] = await Promise.all([
+    const [jev, decisions, gemini, status] = await Promise.all([
       inspectSystem1Availability(ctx.modelRegistry, "jev"),
       inspectDecisionsAvailability(ctx.modelRegistry),
+      inspectGeminiDecisionsAvailability(ctx.modelRegistry),
       inspectSystem1Status(ctx.modelRegistry),
     ]);
     const unchanged = () => current() && readSystem1Setting().key === setting.key;
     if (!unchanged()) return;
+    const word = (a: { availability: string }) => (a.availability === "unavailable" ? "missing" : a.availability);
     // Seven phone-width lines. Physical IDs, failures and cooldowns belong in status.
-    const question = [
-      "System 1",
-      setting.ok ? `Current: ${system1OrderLabel(setting.waterfall)}` : "Current: unavailable",
-      `Jev: ${jev.availability === "unavailable" ? "missing" : jev.availability}; OpenAI: ${decisions.availability === "unavailable" ? "missing" : decisions.availability}`,
-      status.lastUsed
-        ? `Recent: ${system1Label(status.lastUsed.backend)}${status.lastUsed.fallback ? "*" : ""}`
-        : "Recent: unknown",
-      "Details/setup: /system1 status.",
-      "Feature-off settings still apply.",
-      "API credits: funding unknown to Pi.",
-    ].join("\n");
-    const choice = await ctx.ui.select(
-      question,
-      PRESETS.map((preset) => preset.label),
-    );
-    if (!unchanged()) return;
-    const preset = PRESETS.find((preset) => preset.label === choice);
-    if (preset) await activate(pi, ctx, preset.waterfall, unchanged);
+    const header = (extra?: string) =>
+      [
+        "System 1",
+        ...(extra ? [extra] : [setting.ok ? `Current: ${system1OrderLabel(setting.waterfall)}` : "Current: unavailable"]),
+        `Jev: ${word(jev)}; OpenAI: ${word(decisions)}`,
+        `Gemini: ${word(gemini)}`,
+        status.lastUsed
+          ? `Recent: ${system1Label(status.lastUsed.backend)}${status.lastUsed.fallback ? "*" : ""}`
+          : "Recent: unknown",
+        "Details/setup: /system1 status.",
+        "API credits: funding unknown to Pi.",
+      ].join("\n");
+    const chosen: System1Backend[] = [];
+    while (chosen.length < PICKER_BACKENDS.length) {
+      const remaining = PICKER_BACKENDS.filter((backend) => !chosen.includes(backend));
+      const pick = chosen.length
+        ? await ctx.ui.select(`System 1\nOrder so far: ${system1OrderLabel(chosen)}\nAdd a fallback?`, [
+            ...remaining.map((backend) => `Then ${system1Label(backend)}`),
+            "Done",
+          ])
+        : await ctx.ui.select(header(), remaining.map(system1Label));
+      if (!unchanged()) return;
+      const backend = remaining.find((value) => (chosen.length ? `Then ${system1Label(value)}` : system1Label(value)) === pick);
+      if (!backend) break;
+      chosen.push(backend);
+    }
+    if (chosen.length) await activate(pi, ctx, chosen, unchanged);
   });
 }
