@@ -24,7 +24,7 @@ import { renderContextTreemap } from "./startup-treemap.ts";
 import { attachStartupHost, disposeStartupHost } from "./startup-state.ts";
 import { queryWaterfall, type WaterfallRung, type WaterfallSnapshot } from "../../waterfall-contract.ts";
 import { querySystem1State, type System1Status } from "../../system1-contract.ts";
-import { isIgnoredModel, loadFamilyTable, MODEL_FAMILIES_CHANGED } from "../../model-families.ts";
+import { exhaustedProviders, hybridBlocked, hybridTierModels, isIgnoredModel, loadFamilyTable, MODEL_FAMILIES_CHANGED, type Tier } from "../../model-families.ts";
 import { createInteractiveSection, createSplashActionController } from "./startup-interactions.ts";
 export { GLYPHS } from "./startup-style.ts";
 
@@ -1312,6 +1312,36 @@ export function buildModelsSection(
 			...(prefixes.some(Boolean) ? { prefixes } : {}),
 		};
 	});
+	// An enabled hybrid family: one tier ladder across providers, after the provider groups. It takes the
+	// waterfall rung `hybrid:<id>` when there is one (numbered, noted, and dimmed unless it is available).
+	const quotaOut = exhaustedProviders(rungs);
+	for (const hybrid of families.hybrids.filter((candidate) => candidate.enabled)) {
+		const rows: Array<{ key: string; tiers: Tier[] }> = [];
+		for (const tier of ["premium", "strong", "balanced", "fast"] as const) {
+			const key = hybridTierModels(families, hybrid, available, tier)[0];
+			if (!key) continue;
+			const last = rows[rows.length - 1];
+			if (last?.key === key) last.tiers.push(tier);
+			else rows.push({ key, tiers: [tier] });
+		}
+		if (!rows.length) continue;
+		const rungKey = `hybrid:${hybrid.id}`;
+		const rung = rungs.find((candidate) => candidate.provider === rungKey);
+		const index = ladder.findIndex((candidate) => candidate.provider === rungKey);
+		const note = rung ? rungNote(rung, Date.now()) : undefined;
+		const dim = hybridBlocked(families, hybrid, quotaOut) || (rung !== undefined && rung.state !== "available");
+		const parsed = rows.map((row) => ({ provider: row.key.slice(0, row.key.indexOf("/")), id: row.key.slice(row.key.indexOf("/") + 1) }));
+		const marks = parsed.map((model) => (current && key(model) === key(current) ? CURRENT_MARK : undefined));
+		groups.push({
+			label: index < 0 ? `${hybrid.name} family` : `${index + 1} ${hybrid.name} family${note ? ` · ${note}` : ""}`,
+			uncounted: true,
+			...(dim ? { tones: rows.map(() => "dim") } : {}),
+			items: parsed.map((model) => (model.provider === "google" ? model.id.replace(/^antigravity-/, "") : model.id)),
+			actions: parsed.map((model) => ({ kind: "model", provider: model.provider, id: model.id })),
+			right: rows.map((row) => row.tiers.join("/")),
+			...(marks.some(Boolean) ? { marks } : {}),
+		});
+	}
 	// System 1's judgment models, in its waterfall order; they are not chat models, so they are not counted.
 	if (system1?.length) {
 		groups.push({
