@@ -9,11 +9,13 @@ import { effortOrigin, withEffortOrigin } from "./effort-origin.ts";
 import { gateShellReads } from "./gate-shell.ts";
 import { MODEL_SPEC_THINKING_LEVELS, type ModelSpec, type ModelSpecThinkingLevel } from "./implementation-models.ts";
 import { implementersFor, LEGACY_PAIR_ID, legacyPlanner } from "./implementers.ts";
+import { exhaustedProviders } from "./model-families.ts";
 import { inPlan, isPlanFile, planPaths, readPlan } from "./plan-file.ts";
 import { expandHome } from "./plan-hook.ts";
 import { PLAN_PAIR_CHANNEL, type PlanPairRequest, type PlanPairSnapshot } from "./plan-pair-contract.ts";
 import { isVirtual } from "./routed-model.ts";
 import { findBlockedCommandSegment, readCommand, type SafeSubcommands } from "./tool-policy.ts";
+import { queryWaterfall } from "./waterfall-contract.ts";
 
 /** Same entry name as the removed pairs; only version 2 data is read. */
 export const ROUTE_ENTRY = "plan-mode:pair";
@@ -216,7 +218,13 @@ export function registerBuildRoute(pi: ExtensionAPI, host: RouteHost): BuildRout
     const model = ctx.model;
     if (!model || isVirtual(model)) return [];
     const current = pi.getThinkingLevel() as ModelSpecThinkingLevel;
-    return implementersFor({ provider: model.provider, modelId: model.id }, available(ctx)).map((spec) => ({
+    let exhausted: Set<string>;
+    try {
+      exhausted = exhaustedProviders(queryWaterfall(pi.events)?.rungs);
+    } catch {
+      exhausted = new Set();
+    }
+    return implementersFor({ provider: model.provider, modelId: model.id }, available(ctx), exhausted).map((spec) => ({
       spec: { ...spec, ...(current ? { thinkingLevel: current } : {}) },
       name: ctx.modelRegistry.find(spec.provider, spec.modelId)?.name ?? spec.modelId,
     }));

@@ -179,3 +179,50 @@ test("a configured model names its family and follows its newest available gener
     modelId: "claude-custom",
   });
 });
+
+test("an enabled hybrid family gives an Astra session Opus then Sonnet, and the route's workers when a provider is out of quota", () => {
+  const dir = mkdtempSync(join(tmpdir(), "implementers-hybrid-"));
+  const previous = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = dir;
+  const members = [
+    { route: "openai", family: "astra", tiers: ["premium"] },
+    { route: "anthropic", family: "opus", tiers: ["strong"] },
+    { route: "anthropic", family: "sonnet", tiers: ["balanced", "fast"] },
+  ];
+  const models = catalog(
+    "openai/gpt-6.3-astra",
+    "openai/gpt-6.1-sol",
+    "openai/gpt-6.1-terra",
+    "anthropic/claude-opus-5-5",
+    "anthropic/claude-sonnet-5-5",
+  );
+  const session = { provider: "openai", modelId: "gpt-6.3-astra" };
+  const names = (list: ReturnType<typeof implementersFor>) => list.map((spec) => `${spec.provider}/${spec.modelId}`);
+  try {
+    writeFileSync(
+      join(dir, "model-families.json"),
+      JSON.stringify({ version: 1, hybrids: [{ id: "astra-opus", members }] }),
+    );
+    assert.deepEqual(names(implementersFor(session, models)), [
+      "anthropic/claude-opus-5-5",
+      "anthropic/claude-sonnet-5-5",
+    ]);
+    assert.deepEqual(names(implementersFor(session, models, new Set(["anthropic"]))), [
+      "openai/gpt-6.1-sol",
+      "openai/gpt-6.1-terra",
+    ]);
+    assert.deepEqual(names(implementersFor(session, models, new Set(["openai"]))), [
+      "openai/gpt-6.1-sol",
+      "openai/gpt-6.1-terra",
+    ]);
+    writeFileSync(
+      join(dir, "model-families.json"),
+      JSON.stringify({ version: 1, hybrids: [{ id: "astra-opus", enabled: false, members }] }),
+    );
+    assert.deepEqual(names(implementersFor(session, models)), ["openai/gpt-6.1-sol", "openai/gpt-6.1-terra"]);
+  } finally {
+    if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previous;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

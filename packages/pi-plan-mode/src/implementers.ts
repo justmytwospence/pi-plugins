@@ -1,5 +1,13 @@
 import type { AvailableImplementationModel, ModelSpec } from "./implementation-models.ts";
-import { compareGeneration, familyOf, latestInFamily, loadFamilyTable, TIERS } from "./model-families.ts";
+import {
+  activeHybrid,
+  compareGeneration,
+  familyOf,
+  hybridTierModels,
+  latestInFamily,
+  loadFamilyTable,
+  TIERS,
+} from "./model-families.ts";
 
 export function bestFamily(
   available: readonly AvailableImplementationModel[],
@@ -45,16 +53,19 @@ export const LEGACY_PAIR_ID = /^([a-z]+)plan(?:-[a-z]+)?$/;
 /**
  * Models that can implement a plan made on `session`: one tier down, then two tiers down, from the shared
  * family table. Only premium and strong families offer any, on routes that derive pairs. A route's `pairs`
- * override names the one-tier-down family.
+ * override names the one-tier-down family. An enabled hybrid family the session's model belongs to (and
+ * whose providers all have quota: `exhausted` names those that do not) offers its own tiers first.
  */
 export function implementersFor(
   session: { provider: string; modelId: string },
   available: readonly AvailableImplementationModel[],
+  exhausted: ReadonlySet<string> = new Set(),
 ): ModelSpec[] {
   const table = loadFamilyTable([]);
   const own = familyOf(table, session.provider, session.modelId);
   if (!own || !own.route.derivePairs || own.family.source === "provisional") return [];
-  const top = Math.max(...own.family.tiers.map((tier) => TIERS.indexOf(tier)));
+  const active = activeHybrid(table, session.provider, session.modelId, exhausted);
+  const top = Math.max(...(active?.member.tiers ?? own.family.tiers).map((tier) => TIERS.indexOf(tier)));
   if (top < TIERS.indexOf("strong")) return [];
   const ranked = own.route.families.filter((family) => family.source !== "provisional" && family.id !== own.family.id);
   const used = new Set([own.family.id]);
@@ -63,6 +74,24 @@ export function implementersFor(
   for (const step of [1, 2]) {
     const tier = TIERS[top - step];
     if (!tier) break;
+    if (active) {
+      const pick = hybridTierModels(table, active.hybrid, available, tier, session.provider).find((key) => {
+        const slash = key.indexOf("/");
+        const family = familyOf(table, key.slice(0, slash), key.slice(slash + 1))?.family.id;
+        return (
+          key !== `${session.provider}/${session.modelId}` &&
+          !(family && used.has(family)) &&
+          !out.some((spec) => `${spec.provider}/${spec.modelId}` === key)
+        );
+      });
+      if (pick) {
+        const slash = pick.indexOf("/");
+        out.push({ provider: pick.slice(0, slash), modelId: pick.slice(slash + 1) });
+        const family = familyOf(table, pick.slice(0, slash), pick.slice(slash + 1))?.family.id;
+        if (family) used.add(family);
+        continue;
+      }
+    }
     const candidates =
       step === 1 && override
         ? ranked.filter((family) => family.id === override)
