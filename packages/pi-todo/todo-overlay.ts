@@ -271,7 +271,9 @@ export class TodoOverlay {
 		const overlayState = { tasks: overlayTasks, nextId: snapshot.nextId };
 		this.allDone = overlayTasks.every((task) => task.status === "completed");
 		if (!this.allDone) this.expandedWhenAllDone = false;
-		const collapsed = this.allDone ? this.isCollapsed() || !this.expandedWhenAllDone : this.isCollapsed();
+		// Pi's tool-output expansion (ctrl+o by default) also opens a collapsed panel.
+		const toolsExpanded = this.uiCtx?.getToolsExpanded?.() === true;
+		const collapsed = !toolsExpanded && (this.allDone ? this.isCollapsed() || !this.expandedWhenAllDone : this.isCollapsed());
 		if (collapsed && this.allDone) {
 			// Collapsed, but still hides after the user's next message.
 			for (const task of overlayTasks) {
@@ -296,14 +298,19 @@ export class TodoOverlay {
 		// (rebinding still needs /reload). "off" can occur after collapsing and
 		// editing config, so show a static localized label rather than a fake key.
 		if (collapsed) {
+			const key = resolveCollapseKey();
 			if (getRenderState().execution) {
 				const rows = executionView(getRenderState(), this.work?.());
 				const current = rows.find((row) => row.status === "active") ?? rows.find((row) => row.status === "ready");
 				const unresolved = rows.find((row) => row.status !== "done");
 				const detail = current?.task.subject ?? (unresolved && (unresolved.task.blocked ?? `${unresolved.status}: ${unresolved.task.subject}`));
-				return this.withTrailingSpacer([truncate(heading + (detail ? ` · ${sanitizeTerminalText(detail)}` : ""))]);
+				// The key hint stays visible; the detail gives way to it on narrow widths.
+				const hint = key === COLLAPSE_KEY_OFF ? "" : theme.fg("dim", ` · ${t("overlay.expandHint", OVERLAY_EXPAND_HINT).replace("{key}", key)}`);
+				const room = width - visibleWidth(heading) - visibleWidth(hint);
+				if (room < 4) return this.withTrailingSpacer([truncate(heading + hint)]);
+				const body = detail ? truncateToWidth(` · ${sanitizeTerminalText(detail)}`, room, "…") : "";
+				return this.withTrailingSpacer([truncate(heading + body + hint)]);
 			}
-			const key = resolveCollapseKey();
 			const hint =
 				key === COLLAPSE_KEY_OFF
 					? t("overlay.collapsed", OVERLAY_COLLAPSED)

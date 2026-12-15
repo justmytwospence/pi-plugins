@@ -70,8 +70,19 @@ afterEach(() => {
 describe("TodoOverlay — heading", () => {
 	it("keeps execution memory compact until expanded and surfaces a blocker when nothing is ready", async () => {
 		const { widget, overlay } = await setup([{ action: "apply", goal: "Work", items: [{ subject: "Depends", blocked: "Waiting for input" }] }]);
-		for (const width of [46, 120, 180]) expect(widget.render(width)).toEqual([" ● Todos (0/1) · Waiting for input", ""]);
+		for (const width of [120, 180]) expect(widget.render(width)).toEqual([" ● Todos (0/1) · Waiting for input · ctrl+shift+t to expand", ""]);
+		// The detail gives way so the key hint stays visible.
+		const [narrow] = widget.render(50);
+		expect(visibleWidth(narrow!)).toBeLessThanOrEqual(50);
+		expect(narrow).toContain("…");
+		expect(narrow!.endsWith(" · ctrl+shift+t to expand")).toBe(true);
 		overlay.toggleCollapse();
+		expect(widget.render(120).join("\n")).toContain("Depends");
+	});
+	it("opens collapsed execution memory while Pi's tool output is expanded", async () => {
+		const { widget, ui } = await setup([{ action: "apply", goal: "Work", items: [{ subject: "Depends" }] }]);
+		expect(widget.render(120).join("\n")).not.toContain("├─");
+		(ui as { getToolsExpanded?: () => boolean }).getToolsExpanded = () => true;
 		expect(widget.render(120).join("\n")).toContain("Depends");
 	});
 	it("includes 'Todos (completed/total)' count", async () => {

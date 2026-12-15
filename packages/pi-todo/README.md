@@ -26,7 +26,7 @@ An approved plan can seed milestones when pi-plan-mode is present and the plan i
 
 ## Widget
 
-New objectives created with `apply` or an approved plan start collapsed when the toggle is enabled; legacy lists retain their existing behavior. `ctrl+shift+t` collapses or expands the widget. The collapsed heading shows progress and the active or first ready item, or a blocker when nothing is actionable. With the toggle disabled, new objectives start expanded.
+New objectives created with `apply` or an approved plan start collapsed when the toggle is enabled; legacy lists retain their existing behavior. `ctrl+shift+t` collapses or expands the widget. The collapsed heading shows progress and the active or first ready item, or a blocker when nothing is actionable, followed by the key hint. Pi's tool-output expansion (`ctrl+o`) also shows the full list. With the toggle disabled, new objectives start expanded.
 
 Expanded tasks retain the configurable row budget, status glyphs, dependencies, and overflow summary. Completed tasks hide on the next agent turn. `/todos` shows the full execution view. The tool also works without an interactive UI.
 

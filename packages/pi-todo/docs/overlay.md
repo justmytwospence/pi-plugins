@@ -73,7 +73,7 @@ session resets that tracking, so a fresh session shows the full list again.
 
 ## Collapsing
 
-Objectives created with `apply` or an approved plan start collapsed when the toggle is enabled; legacy lists retain their existing behavior. The collapsed heading shows progress and the active or first ready title, or a blocker if nothing is actionable, plus the configured key hint and a blank spacer. Press `ctrl+shift+t` to expand or collapse it. With the toggle disabled, new objectives start expanded.
+Objectives created with `apply` or an approved plan start collapsed when the toggle is enabled; legacy lists retain their existing behavior. The collapsed heading shows progress and the active or first ready title, or a blocker if nothing is actionable, plus the configured key hint and a blank spacer. Press `ctrl+shift+t` to expand or collapse it; Pi's tool-output expansion (`ctrl+o`) also shows the full list while it is on. With the toggle disabled, new objectives start expanded.
 
 Rebind or disable the shortcut with the `collapseKey` option; see
 [configuration.md](./configuration.md#collapsekey). If the shortcut is set to

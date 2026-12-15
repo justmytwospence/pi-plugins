@@ -59,7 +59,7 @@ An eligible approved plan can seed milestones when pi-plan-mode is present. Opti
 
 ## Widget and collapse behavior
 
-The widget appears above the prompt only while overlay-visible tasks exist. Objectives created with `apply` or an approved plan start collapsed when the toggle is enabled; legacy lists retain their existing behavior. With the toggle disabled, new objectives start expanded. The expanded layout retains the upstream heading, tree rows, status glyphs, active-form labels and dependency indicators. Long lines are truncated safely to the available terminal width.
+The widget appears above the prompt only while overlay-visible tasks exist. Objectives created with `apply` or an approved plan start collapsed when the toggle is enabled; legacy lists retain their existing behavior. The collapsed heading ends with the key hint; `ctrl+shift+t` or Pi's tool-output expansion (`ctrl+o`) shows the full list. With the toggle disabled, new objectives start expanded. The expanded layout retains the upstream heading, tree rows, status glyphs, active-form labels and dependency indicators. Long lines are truncated safely to the available terminal width.
 
 **Collapsed example** (English UI, default key):
 
