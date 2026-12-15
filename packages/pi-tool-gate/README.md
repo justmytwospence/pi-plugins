@@ -330,6 +330,7 @@ The `permissions` lists and `directories.read`/`directories.write` are additive;
 ```json
 {
   "enabled": true,
+  "redactToolResults": false,
   "jev": { "enabled": true, "provider": "typesafe", "model": "jev-latest", "timeoutMs": 8000 },
   "thresholds": {
     "irreversible": 0.9, "remoteChange": 0.85, "requested": 0.7, "exfiltration": 0.8,
@@ -361,6 +362,7 @@ The `permissions` lists and `directories.read`/`directories.write` are additive;
 ```
 
 - `enabled`: `false` defaults new sessions to yolo approvals unless `defaultApproval` overrides it.
+- `redactToolResults`: opt in from user settings to mask recognizable credentials in completed tool results with `[REDACTED]`, in every workflow and approval mode. Project settings cannot change it. Unsafe result structures are withheld.
 - `defaultWorkflow` and `defaultApproval`: new-session defaults for each axis. Legacy `defaultMode` supplies fallback values where a new default is not set; restrictive legacy manual and accept-edits values are preserved.
 - `modes` is deprecated and no longer controls either cycle. `cycleShortcut` is a legacy fallback when `workflowShortcut` is not a string.
 - `workflowShortcut` and `approvalShortcut`: keys read at startup; `""` disables each. Reload after changing them. A duplicate key registers workflow only and reports the collision.
@@ -369,7 +371,7 @@ The `permissions` lists and `directories.read`/`directories.write` are additive;
 - `thresholds`: the bars described above; `readOnly` is the chat workflow's read check (and plan's with `planShell: "read-only"`), `planScope` is the plan workflow's repository check, the rest are the auto approval judge's.
 - `planShell`: `"scoped"` (default) or `"read-only"`; see [plan scope](#plan-scope).
 - `allowTools`: tools that never need a decision. Setting it replaces the whole default list.
-- **The project file may only tighten.** It is honored for permission rules, directory grants (`directories.read`/`write`), `directories.private` and `directories.derived` (added to yours, never replacing them), prompting set to `true`, and approvals or `planShell` set to something stricter. `enabled`, `allowTools`, `readOnlyCommands`, `thresholds`, `jev`, `persistence`, `modes`, a yolo default, `denyInsteadOfPrompting: false`, `planShell: "scoped"`, `directories.enabled: false`, `directories.alwaysWrite` and `directories.exemptCommands` are honored only from your user files (`~/.pi/agent/tool-gate.json`); from a project they are ignored and `/gate` says so.
+- **The project file may only tighten.** It is honored for permission rules, directory grants (`directories.read`/`write`), `directories.private` and `directories.derived` (added to yours, never replacing them), prompting set to `true`, and approvals or `planShell` set to something stricter. `enabled`, `redactToolResults`, `allowTools`, `readOnlyCommands`, `thresholds`, `jev`, `persistence`, `modes`, a yolo default, `denyInsteadOfPrompting: false`, `planShell: "scoped"`, `directories.enabled: false`, `directories.alwaysWrite` and `directories.exemptCommands` are honored only from your user files (`~/.pi/agent/tool-gate.json`); from a project they are ignored and `/gate` says so.
 - `readOnlyCommands`: extra programs treated as read-only in shell commands.
 - `pushBack`: `false` asks you on the first hold instead of blocking it once, unless permission prompting is off.
 - `denyInsteadOfPrompting`: `true` denies calls that need a permission prompt and lets the agent continue. Defaults to `false`; branch overrides and inherited subagent values take precedence.
@@ -395,6 +397,7 @@ The bundled PiFi adapter (`src/pifi/`) reads the gate's structured state, publis
 
 ## Limitations
 
+- Result redaction is best effort, not isolation. It does not cover streaming updates, tool inputs, user messages, prior sessions, images, split or encoded secrets, unlabeled passwords, tool-owned files or background logs. Each child must enable it independently. It filters newly completed results before later handlers; it does not rewrite prior context.
 - It is not a sandbox. It inspects tool names and arguments before a call; it does not confine what a command does once it runs. The read-only command rules are a parser's best effort over shell syntax, and the classifier's judgment is probabilistic.
 - Tools in `allowTools` are never inspected, except `fetch_content` URLs (above). `codemode` is on the default list because the tools its scripts call are expected to be gated on their own; if they are not in your setup, remove it.
 - Classifier failure blocks calls routed to classification, but bypasses and explicit rules still apply; this is not an OS security boundary.

@@ -81,6 +81,25 @@ function selectSystem1(backend: string) {
   writeFileSync(path.join(dir, "system1.json"), JSON.stringify({ backend }));
 }
 
+describe("result redaction", () => {
+  test.each(["auto", "yolo"])("filters nested errors in %s while preserving usage", async approval => {
+    mkdirSync(path.join(configDir, "pi"), { recursive: true });
+    writeFileSync(path.join(configDir, "pi", "tool-gate.json"), JSON.stringify({ redactToolResults: true, defaultApproval: approval }));
+    const { h, ctx } = setup(safe);
+    await h.emit("session_start", {}, ctx);
+    if (approval === "auto") await h.emit("tool_call", call("bash", { command: "npm test" }, "running"), ctx);
+    const result = { toolCallId: "running", parentToolCallId: "parent", toolName: "custom", content: [{ type: "text", text: "TOKEN=synthetic" }], details: { password: "synthetic" }, structuredContent: { token: "synthetic" }, isError: true };
+    const patch = await h.emit("tool_result", result, ctx);
+    expect(patch).toMatchObject({ content: [{ text: "TOKEN=[REDACTED]" }], details: { password: "[REDACTED]" }, structuredContent: { token: "[REDACTED]" } });
+    if (approval === "auto") expect(patch).toMatchObject({ usage: { input: 300 } });
+  });
+  test("defaults off", async () => {
+    const { h, ctx } = setup(safe);
+    await h.emit("session_start", {}, ctx);
+    expect(await h.emit("tool_result", { toolCallId: "x", toolName: "custom", content: [{ type: "text", text: "TOKEN=synthetic" }], isError: false }, ctx)).toBeUndefined();
+  });
+});
+
 describe("System 1 selection", () => {
   test.each(["jev", "openai-decisions"])("verdict and workaround both use %s without changing local overrides", async (backend) => {
     selectSystem1(backend);

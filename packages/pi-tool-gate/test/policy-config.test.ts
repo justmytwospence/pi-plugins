@@ -133,6 +133,15 @@ test("persistence is user-owned: the project file cannot change it, and says so;
   expect(report.ignored.map(i => [path.basename(i.file), i.key])).toEqual([["tool-gate.json", "persistence"]]);
 });
 
+test("a project cannot disable user result redaction", () => {
+  const { cwd, root } = setup();
+  write(path.join(root, "pi/tool-gate.json"), { redactToolResults: true });
+  write(central(cwd), { redactToolResults: false });
+  const report = loadConfigReport("tool-gate", { redactToolResults: false }, cwd);
+  expect(report.config.redactToolResults).toBe(true);
+  expect(report.ignored.map(i => i.key)).toContain("redactToolResults");
+});
+
 test("project files cannot supply persistence when no user value exists", () => {
   const { cwd } = setup();
   write(central(cwd), { persistence: { userWritable: false } });
@@ -141,6 +150,7 @@ test("project files cannot supply persistence when no user value exists", () => 
 
 const LOOSENING: Array<[string, unknown, string]> = [
   ["enabled", false, "enabled"],
+  ["redactToolResults", false, "redactToolResults"],
   ["allowTools", ["bash"], "allowTools"],
   ["readOnlyCommands", ["make"], "readOnlyCommands"],
   ["thresholds", { irreversible: 1 }, "thresholds"],

@@ -54,7 +54,7 @@ export function policyErrors(project: ProjectContext | string): string[] {
 export interface IgnoredSetting { file: string; key: string }
 
 /** Settings a project file may not loosen: they are honored only from the user's own files. */
-const USER_ONLY_KEYS = ["enabled", "allowTools", "readOnlyCommands", "thresholds", "jev", "persistence", "modes"] as const;
+const USER_ONLY_KEYS = ["enabled", "redactToolResults", "allowTools", "readOnlyCommands", "thresholds", "jev", "persistence", "modes"] as const;
 const USER_ONLY_DIRECTORIES = ["alwaysWrite", "exemptCommands"] as const;
 
 /** Remove what a project file may not set (it may only tighten), recording each removed key. */

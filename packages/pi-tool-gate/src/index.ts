@@ -16,6 +16,7 @@ import { readFileSync, realpathSync } from "node:fs";
 import { remoteUi } from "./pifi-remote.ts";
 import type { ExtensionAPI, ExtensionContext, ToolCallEvent } from "@earendil-works/pi-coding-agent";
 import { createShellGate } from "./shell-gate.ts";
+import { redactResult } from "./redact.ts";
 import { truncateToWidth } from "@earendil-works/pi-tui";
 import {
   alwaysAskBash,
@@ -173,6 +174,7 @@ export function declinedMessage(result: { content?: unknown; isError?: boolean }
 
 export interface GateConfig extends Record<string, unknown> {
   enabled: boolean;
+  redactToolResults: boolean;
   jev: JevConfig;
   thresholds: Thresholds;
   /** Tools that never need a decision (they change nothing, or gate their own nested calls). */
@@ -203,6 +205,7 @@ export interface GateConfig extends Record<string, unknown> {
 
 export const DEFAULT_CONFIG: GateConfig = {
   enabled: true,
+  redactToolResults: false,
   jev: { enabled: true, provider: "typesafe", model: "jev-latest", timeoutMs: 8_000 },
   thresholds: DEFAULT_THRESHOLDS,
   allowTools: [
@@ -1794,10 +1797,11 @@ export default function toolGate(pi: ExtensionAPI) {
         // A command this cannot follow changes nothing.
       }
     }
+    const patch = config.redactToolResults === true ? redactResult(event) : undefined;
     const usage = pendingUsage.get(event.toolCallId);
-    if (!usage) return undefined;
+    if (!usage) return patch;
     pendingUsage.delete(event.toolCallId);
-    return { usage: addUsage(event.usage as ClassifierUsage | undefined, usage) as never };
+    return { ...patch, usage: addUsage(event.usage as ClassifierUsage | undefined, usage) as never };
   });
 
   /** Accept-edits mode: edits and filesystem commands inside the project. */
