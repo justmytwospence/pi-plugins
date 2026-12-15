@@ -21,3 +21,13 @@ Set `order` in `~/.pi/agent/model-waterfall.json` or this project's `model-water
 ```
 
 A project order replaces the global order; a missing file or field retains the lower-precedence order. Entries must be unique supported provider IDs. An empty array disables automatic checks and selection. Malformed or unreadable configuration, invalid orders, duplicate or unknown IDs fail closed with no quota checks or selection; a valid explicit project order can override a global error. Configuration is resolved at session start and remains fixed for that session; new or reloaded sessions read it again.
+
+## Hybrid rungs
+
+An `order` entry `hybrid:<id>` names a hybrid family from `model-families.json` (see [pi-model-families](https://pi-plugins.vercel.app/plugins/pi-model-families/)). It is chosen only when **every provider the hybrid spans** passes the usual checks: with `astra-opus`, both the OpenAI and the Anthropic subscription must be verified, with every window known and below 95%. It then starts the session on the hybrid's top model (Astra).
+
+```json
+{ "order": ["hybrid:astra-opus", "anthropic", "openai", "google-ai-ultra"] }
+```
+
+A hybrid that is not defined, or is switched off, is `unknown` and skipped; it is not a configuration error. `/waterfall` lists the rung with one indented line per provider it gates on. The snapshot carries the rung as `provider: "hybrid:<id>"` with its per-provider `members`, and pi-subagents, pi-plan-mode and the splash read an `exhausted` member to switch the hybrid off while the session runs. The Anthropic check binds the gate model's own family window (an Opus window for Opus, not a Fable one).

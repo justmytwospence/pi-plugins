@@ -33,3 +33,29 @@ A discovery is announced once. `/families` lists them: confirm the provisional t
 ```
 
 A built-in family wins over an `add` with the same id. A file that cannot be read or fails validation is ignored with a warning and the built-in table applies. Routes: `anthropic`, `openai` (also `openai-codex`), `google/antigravity-claude`, `google/antigravity-gemini`, `google/gemini`, `muse-code`.
+
+## Hybrid families
+
+A hybrid family is one tier ladder whose members come from different routes. It is defined, and switched on, in `model-families.json`; the single-provider routes keep their own ladders. This one puts Astra on top, Opus in the middle and Sonnet below:
+
+```json
+{
+  "version": 1,
+  "hybrids": [
+    {
+      "id": "astra-opus",
+      "name": "Astra-Opus",
+      "members": [
+        { "route": "openai", "family": "astra", "tiers": ["premium"] },
+        { "route": "anthropic", "family": "opus", "tiers": ["strong"] },
+        { "route": "anthropic", "family": "sonnet", "tiers": ["balanced", "fast"] }
+      ]
+    }
+  ]
+}
+```
+
+- **Who it applies to.** A session whose model is a member (Astra on `openai` or `openai-codex`, Opus or Sonnet on `anthropic`) uses the hybrid for subagent tiers, plan-approval implementers and the splash. Fable, Sol, Terra, Luna and Haiku keep their route's ladder.
+- **Precedence.** For those sessions the hybrid outranks `providerTiers` and `tiers` in pi-subagents' settings. For each tier the hybrid's models come first and the route's own follow, so a hybrid tier with no registered model falls back to the route.
+- **Quota.** A hybrid needs every provider it spans. With [pi-model-waterfall](https://pi-plugins.vercel.app/plugins/pi-model-waterfall/), a provider the waterfall reports as exhausted switches the hybrid off until it recovers, and the route ladders apply meanwhile. An unknown reading does not. Without the waterfall nothing blocks.
+- **Switching.** `enabled` (default `true`) turns a hybrid off; `/families hybrids` toggles it. Unknown routes or families in `members` yield no models and are not errors.
