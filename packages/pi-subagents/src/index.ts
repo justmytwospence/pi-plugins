@@ -28,7 +28,9 @@ import { discoverFamily } from "./family-contract.ts";
 import { type JevConfig, askJev } from "./jev.ts";
 import { SYSTEM1_CHANGED, installSystem1Notifications, notifySystem1Notice, provenanceOf, resolveSystem1Target } from "./system1.ts";
 import { runLabel, taskLabel } from "./label.ts";
-import { type AvailableModel, type ChoiceSource, DEFAULT_THRESHOLD, DEFAULT_TIER_DESCRIPTIONS, type Given, type Resolved, type Tier, fixedAgentDefaults, pickQuestions, providerTiers, readPicks, resolve } from "./pick.ts";
+import { type AvailableModel, type ChoiceSource, DEFAULT_THRESHOLD, DEFAULT_TIER_DESCRIPTIONS, type Given, type Resolved, type Tier, fixedAgentDefaults, pickQuestions, providerTiers, readPicks, resolve, tierProviders } from "./pick.ts";
+import { exhaustedProviders } from "./model-families.ts";
+import { queryWaterfall } from "./waterfall-contract.ts";
 import { REFERENCE_TYPE, type RunRef, compactTranscript, referenceContext, runAutocomplete } from "./references.ts";
 import { type Run, type RunLink, displayTokens, relaySystem1Notice, transcriptPath } from "./run.ts";
 import { computeStats, formatStats, latestPerRun, readAllRuns, runRecords } from "./stats.ts";
@@ -135,6 +137,7 @@ export function roleModel(
   config: Pick<SubagentsConfig, "tiers" | "providerTiers" | "tierDescriptions">,
   available: readonly (AvailableModel & { api?: string; type?: string })[],
   fallbackThinking: string,
+  exhausted: ReadonlySet<string> = new Set(),
 ): RoleModelRequest["reply"] | undefined {
   if (!data || typeof data !== "object") return undefined;
   const request = data as Partial<RoleModelRequest>;
@@ -142,6 +145,8 @@ export function roleModel(
   if (typeof request.role !== "string" || typeof request.parent !== "string" || !/^[^/]+\/.+/u.test(request.parent)) return undefined;
   if (request.cwd !== undefined && (typeof request.cwd !== "string" || !request.cwd.trim())) return undefined;
   let allowed: Set<string> | undefined;
+  // An enabled hybrid family the parent belongs to lets tier models come from its other providers.
+  const providers = tierProviders(request.parent, available, exhausted);
   if (request.availableModels !== undefined) {
     if (!Array.isArray(request.availableModels) || !request.availableModels.every((model) =>
       model && typeof model === "object" && typeof model.provider === "string" && model.provider.trim() && !model.provider.includes("/")
@@ -149,7 +154,7 @@ export function roleModel(
     const requested = new Set(request.availableModels.map((model) => `${model.provider}/${model.id}`));
     const provider = request.parent.split("/")[0]!;
     // Ids from a caller do not grant registry membership or supply model capability metadata.
-    available = available.filter((model) => model.provider === provider && model.api !== "pi-virtual"
+    available = available.filter((model) => providers.includes(model.provider) && model.api !== "pi-virtual"
       && (model.type === undefined || model.type === "chat") && requested.has(`${model.provider}/${model.id}`));
     if (!available.length) return undefined;
     allowed = new Set(available.map((model) => `${model.provider}/${model.id}`));
@@ -163,11 +168,11 @@ export function roleModel(
       [provider]: tiersInRegistry(config.providerTiers[provider] ?? {}),
     } };
   }
-  const tiers = { models: providerTiers(request.parent, config.tiers, config.providerTiers, available), descriptions: config.tierDescriptions };
+  const tiers = { models: providerTiers(request.parent, config.tiers, config.providerTiers, available, exhausted), descriptions: config.tierDescriptions, providers };
   const thinking = request.thinking || fallbackThinking;
-  const resolved = resolve({ agent: request.role }, agents, undefined, tiers, { model: request.parent, thinking }, { available, selectSingleTier: false });
+  const resolved = resolve({ agent: request.role }, agents, undefined, tiers, { model: request.parent, thinking }, { available, selectSingleTier: false, exhausted });
   if ("error" in resolved || !resolved.model || (allowed && !allowed.has(resolved.model))) return undefined;
-  const fixed = fixedAgentDefaults(agents.find((agent) => agent.name === request.role), request.parent, available);
+  const fixed = fixedAgentDefaults(agents.find((agent) => agent.name === request.role), request.parent, available, exhausted);
   return { model: resolved.model, thinking: resolved.thinking, source: resolved.source.model, ...(fixed.thinking ? { thinkingPinned: true as const } : {}) };
 }
 
@@ -411,6 +416,14 @@ function slug(text: string) {
 
 export default function subagents(pi: ExtensionAPI) {
   installSystem1Notifications(pi);
+  /** Providers the waterfall reports out of quota; empty without pi-model-waterfall or on any failure. */
+  const quotaExhausted = (): Set<string> => {
+    try {
+      return exhaustedProviders(queryWaterfall(pi.events)?.rungs);
+    } catch {
+      return new Set();
+    }
+  };
   // Observation is installed by the explicit family extension, not this tool's depth-limited
   // runtime. Keep the propagation contract available even when delegation is disabled.
   answerSubagentEnvProbes(pi.events);
@@ -659,7 +672,7 @@ export default function subagents(pi: ExtensionAPI) {
     if (cwd !== undefined && (typeof cwd !== "string" || !cwd.trim())) return;
     const destination = cwd === undefined ? ctx.cwd : path.resolve(ctx.cwd, cwd);
     const roleConfig = cwd === undefined ? config : loadConfig("pi-subagents", DEFAULT_CONFIG, destination);
-    const reply = roleModel(data, discoverAgents(destination), roleConfig, ctx.modelRegistry?.getAll?.() ?? [], pi.getThinkingLevel());
+    const reply = roleModel(data, discoverAgents(destination), roleConfig, ctx.modelRegistry?.getAll?.() ?? [], pi.getThinkingLevel(), quotaExhausted());
     if (reply && live && !owner.aborted && sessionCtx === ctx) (data as RoleModelRequest).reply = reply;
   });
   /**
@@ -1025,9 +1038,11 @@ export default function subagents(pi: ExtensionAPI) {
     const parentModel = routedModel(ctx as never) ?? ctx.model;
     const parent = { model: parentModel ? `${parentModel.provider}/${parentModel.id}` : "", thinking: pi.getThinkingLevel() };
     const available = (ctx.modelRegistry?.getAll?.() ?? []) as AvailableModel[];
+    const exhausted = quotaExhausted();
     const tiers = {
-      models: providerTiers(parent.model, config.tiers, config.providerTiers, available),
+      models: providerTiers(parent.model, config.tiers, config.providerTiers, available, exhausted),
       descriptions: config.tierDescriptions,
+      providers: tierProviders(parent.model, available, exhausted),
     };
     let parentTokens: number | undefined;
     try {
@@ -1043,7 +1058,7 @@ export default function subagents(pi: ExtensionAPI) {
         const given: Given = { ...(item.agent ? { agent: item.agent } : {}), ...(item.model ? { model: item.model } : {}), ...(item.thinking ? { thinking: item.thinking } : {}) };
         // User-authored pins suppress only their own dimension; built-in roles are baselines.
         const named = item.agent ? agents.find((a) => a.name === item.agent) : undefined;
-        const fixed = fixedAgentDefaults(named, parent.model, available);
+        const fixed = fixedAgentDefaults(named, parent.model, available, exhausted);
         const questions = pickQuestions({ ...fixed, ...given }, agents, tiers, askTier);
         const key = currentSelection();
         const generation = selectionGeneration;
@@ -1063,12 +1078,12 @@ export default function subagents(pi: ExtensionAPI) {
             pendingPicks.delete(controller);
           }
         }
-        const resolved = resolve(given, agents, picks, tiers, parent, { available, context });
+        const resolved = resolve(given, agents, picks, tiers, parent, { available, context, exhausted });
         if ("error" in resolved) return resolved;
         if (!resolved.model) return { error: "No model: the session has no model selected; pass `model`." };
         if (classifier) {
           resolved.classifier = classifier;
-          const fallback = resolve(given, agents, undefined, tiers, parent, { available, context });
+          const fallback = resolve(given, agents, undefined, tiers, parent, { available, context, exhausted });
           if (!("error" in fallback)) pickedTargets.set(resolved, { key, generation, fallback });
         }
         return currentPick(resolved);

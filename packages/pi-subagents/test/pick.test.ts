@@ -1,8 +1,10 @@
+import { rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { expect, test } from "vitest";
+import { afterEach, expect, test } from "vitest";
 import { climb as sharedClimb, DEFAULT_THRESHOLD as sharedThreshold } from "@justmytwospence/pi-subscription-usage";
 import { GENERAL, parseAgent } from "../src/agents.ts";
-import { DEFAULT_THRESHOLD, DEFAULT_TIER_DESCRIPTIONS, EFFORT_DESCRIPTIONS, TIERS, climb, physicalChatModels, pickQuestions, providerTiers, readPicks, resolve } from "../src/pick.ts";
+import { DEFAULT_THRESHOLD, DEFAULT_TIER_DESCRIPTIONS, EFFORT_DESCRIPTIONS, TIERS, climb, physicalChatModels, pickQuestions, providerTiers, readPicks, resolve, tierProviders } from "../src/pick.ts";
+import { modelFamiliesPath } from "../src/model-families.ts";
 
 const scout = parseAgent("---\nname: scout\ndescription: Fast recon\ntools: read, grep\nmodel: anthropic/claude-haiku-5\n---\nYou are a scout.", "user")!;
 const reviewer = parseAgent("---\nname: reviewer\ndescription: Code review\nthinking: high\n---\nReview carefully.", "project")!;
@@ -190,4 +192,45 @@ test("an agent file's model follows its family's newest registered generation", 
   const anthropic = registry("anthropic", ["claude-haiku-5", "claude-haiku-5-5", "claude-sonnet-5-5"]);
   const resolved = resolve({ agent: "scout" }, agents, undefined, tiers, parent, { available: anthropic });
   expect("error" in resolved ? undefined : resolved.model).toBe("anthropic/claude-haiku-5-5");
+});
+
+afterEach(() => rmSync(modelFamiliesPath(), { force: true }));
+const hybridModels = [...registry("openai-codex", ["gpt-6-luna", "gpt-6.2-terra", "gpt-6.2-sol", "gpt-6.2-astra"]), ...registry("anthropic", ["claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2"])];
+const withHybrid = () => writeFileSync(modelFamiliesPath(), JSON.stringify({ version: 1, hybrids: [{ id: "astra-opus", members: [
+  { route: "openai", family: "astra", tiers: ["premium"] }, { route: "anthropic", family: "opus", tiers: ["strong"] }, { route: "anthropic", family: "sonnet", tiers: ["balanced", "fast"] },
+] }] }));
+
+test("an enabled hybrid family supplies the parent's tier models from both providers, ahead of configured tiers", () => {
+  withHybrid();
+  const parentModel = "openai-codex/gpt-6.2-astra";
+  const configured = { "openai-codex": { premium: "openai-codex/gpt-6.2-sol" } };
+  expect(providerTiers(parentModel, {}, configured, hybridModels)).toEqual({
+    fast: "anthropic/claude-sonnet-5-5", balanced: "anthropic/claude-sonnet-5-5", strong: "anthropic/claude-opus-5-5", premium: "openai-codex/gpt-6.2-astra",
+  });
+  expect(tierProviders(parentModel, hybridModels)).toEqual(["openai-codex", "anthropic"]);
+  // Fable is not a member: it keeps its own provider's ladder.
+  expect(tierProviders("anthropic/claude-fable-5-2", hybridModels)).toEqual(["anthropic"]);
+  expect(providerTiers("anthropic/claude-fable-5-2", {}, {}, hybridModels).strong).toBe("anthropic/claude-opus-5-5");
+});
+
+test("a hybrid spanning an exhausted provider is off: the parent's own provider ladder applies", () => {
+  withHybrid();
+  const parentModel = "openai-codex/gpt-6.2-astra";
+  const configured = { "openai-codex": { premium: "openai-codex/gpt-6.2-sol" } };
+  const exhausted = new Set(["anthropic"]);
+  expect(tierProviders(parentModel, hybridModels, exhausted)).toEqual(["openai-codex"]);
+  expect(providerTiers(parentModel, {}, configured, hybridModels, exhausted)).toEqual({
+    fast: "openai-codex/gpt-6-luna", balanced: "openai-codex/gpt-6.2-terra", strong: "openai-codex/gpt-6.2-sol", premium: "openai-codex/gpt-6.2-sol",
+  });
+});
+
+test("resolve takes a tier model from the hybrid's other provider", () => {
+  withHybrid();
+  const parentModel = "openai-codex/gpt-6.2-astra";
+  const hybridTiers = { models: providerTiers(parentModel, {}, {}, hybridModels), descriptions: DEFAULT_TIER_DESCRIPTIONS, providers: tierProviders(parentModel, hybridModels) };
+  const picked = resolve({ agent: "general" }, agents, { tier: "strong" }, hybridTiers, { model: parentModel, thinking: "high" }, { available: hybridModels });
+  expect(picked).toMatchObject({ model: "anthropic/claude-opus-5-5", tier: "strong", source: { model: "tier" } });
+  // Without the providers list the same tiers are ignored: the parent's provider only.
+  const plain = resolve({ agent: "general" }, agents, { tier: "strong" }, { ...hybridTiers, providers: undefined }, { model: parentModel, thinking: "high" }, { available: hybridModels });
+  expect(plain).toMatchObject({ model: expect.not.stringMatching(/^anthropic\//) });
 });

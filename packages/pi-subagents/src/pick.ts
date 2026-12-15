@@ -1,6 +1,6 @@
 import { type AgentDef, type ProfileModel, THINKING_LEVELS } from "./agents.ts";
 import { type ClassifierAnswer, type ClassifierQuestion, choice } from "./jev.ts";
-import { compareGeneration, familyOf, latestInFamily, loadFamilyTable, tierModels } from "./model-families.ts";
+import { activeHybrid, compareGeneration, familyOf, latestInFamily, loadFamilyTable, tierModels } from "./model-families.ts";
 import { type Tier, providerPolicy } from "./provider-policy.ts";
 import type { System1ProvenanceRecord } from "./system1.ts";
 export type { Tier } from "./provider-policy.ts";
@@ -24,6 +24,25 @@ export interface TierConfig {
   /** `provider/model` per tier; a missing tier uses the parent's model. */
   models: Partial<Record<Tier, string>>;
   descriptions: Record<Tier, string>;
+  /** Providers whose tier models may run; undefined means the parent's provider only (an enabled hybrid adds the others). */
+  providers?: readonly string[];
+}
+
+/** The providers an automatic tier pick may use for this parent: its own, plus its enabled, unblocked hybrid's. */
+export function tierProviders(parentModel: string, available: readonly AvailableModel[] = [], exhausted: ReadonlySet<string> = new Set()): string[] {
+  const slash = parentModel.indexOf("/");
+  const provider = parentModel.slice(0, slash);
+  const providers = [provider];
+  if (slash <= 0) return providers;
+  const table = loadFamilyTable(available);
+  const active = activeHybrid(table, provider, parentModel.slice(slash + 1), exhausted);
+  if (!active) return providers;
+  for (const member of active.hybrid.members) {
+    for (const candidate of table.routes.find((route) => route.id === member.route)?.providers ?? []) {
+      if (!providers.includes(candidate) && available.some((model) => model.provider === candidate)) providers.push(candidate);
+    }
+  }
+  return providers;
 }
 
 /**
@@ -36,6 +55,7 @@ export function providerTiers(
   configured: Partial<Record<Tier, string>>,
   byProvider: Record<string, Partial<Record<Tier, string>>> = {},
   available: readonly AvailableModel[] = [],
+  exhausted: ReadonlySet<string> = new Set(),
 ): Partial<Record<Tier, string>> {
   const provider = parentModel.split("/")[0]!;
   const sameProvider = (model: string | undefined) => model?.startsWith(`${provider}/`) ? model : undefined;
@@ -47,10 +67,14 @@ export function providerTiers(
     const same = named && latestInFamily(table, named, physical);
     return same && (!available.length || physical.some((item) => `${item.provider}/${item.id}` === same)) ? same : undefined;
   };
-  const preset = (tier: Tier) => tierModels(table, parentModel, physical, tier)[0];
+  const preset = (tier: Tier) => tierModels(table, parentModel, physical, tier, exhausted)[0];
+  // An enabled hybrid the parent belongs to is the more specific choice: it outranks configured tiers.
+  const hybrid = !!activeHybrid(table, provider, parentModel.slice(provider.length + 1), exhausted);
   const models: Partial<Record<Tier, string>> = {};
   for (const tier of TIERS) {
-    const model = configuredModel(byProvider[provider]?.[tier]) ?? configuredModel(configured[tier]) ?? preset(tier);
+    const model = hybrid
+      ? preset(tier) ?? configuredModel(byProvider[provider]?.[tier]) ?? configuredModel(configured[tier])
+      : configuredModel(byProvider[provider]?.[tier]) ?? configuredModel(configured[tier]) ?? preset(tier);
     if (model) models[tier] = model;
   }
   return models;
@@ -125,7 +149,7 @@ export function profileModel(entry: ProfileModel | undefined, provider: string, 
  * Baselines for a role on the parent's provider: a registered routed profile or explicit agent-file
  * model, plus its role effort. Built-in profiles may follow known provider aliases; user files do not.
  */
-export function agentDefaults(agent: AgentDef, parentModel: string, available: readonly AvailableModel[] = []): { model?: string; thinking?: string } {
+export function agentDefaults(agent: AgentDef, parentModel: string, available: readonly AvailableModel[] = [], exhausted: ReadonlySet<string> = new Set()): { model?: string; thinking?: string } {
   const provider = parentModel.split("/")[0]!;
   let model: string | undefined;
   let thinking: string | undefined;
@@ -134,7 +158,7 @@ export function agentDefaults(agent: AgentDef, parentModel: string, available: r
     const table = loadFamilyTable(available);
     const policy = providerPolicy(parentModel, table);
     const entry = policy ? agent.tiers[policy.profileProvider] : undefined;
-    model = entry ? tierModels(table, parentModel, physicalChatModels(available), entry.tier)[0] : undefined;
+    model = entry ? tierModels(table, parentModel, physicalChatModels(available), entry.tier, exhausted)[0] : undefined;
     thinking = model ? entry!.thinking : undefined;
   } else {
     const entry = agent.models && Object.hasOwn(agent.models, provider) ? agent.models[provider] : undefined;
@@ -182,8 +206,8 @@ export const DEFAULT_TIER_DESCRIPTIONS: Record<Tier, string> = {
 };
 
 /** User/project pins suppress classification; built-in role models and efforts are only baselines. */
-export function fixedAgentDefaults(agent: AgentDef | undefined, parentModel: string, available: readonly AvailableModel[]): { model?: string; thinking?: string } {
-  return agent && agent.source !== "builtin" ? agentDefaults(agent, parentModel, available) : {};
+export function fixedAgentDefaults(agent: AgentDef | undefined, parentModel: string, available: readonly AvailableModel[], exhausted: ReadonlySet<string> = new Set()): { model?: string; thinking?: string } {
+  return agent && agent.source !== "builtin" ? agentDefaults(agent, parentModel, available, exhausted) : {};
 }
 
 /** What the caller or the agent file already decided; Jev fills only the gaps. */
@@ -280,6 +304,8 @@ export interface ResolveOptions {
   context?: RunContextInfo;
   /** Task routing uses a sole candidate; synchronous role-baseline discovery does not. */
   selectSingleTier?: boolean;
+  /** Providers the waterfall reports as out of quota: an enabled hybrid spanning one is off. */
+  exhausted?: ReadonlySet<string>;
 }
 
 /**
@@ -306,10 +332,12 @@ export function resolve(
 
   // Agent files are defaults too: switching the main session's provider must not silently
   // launch children against a different subscription. Only an explicit call model may do that.
-  const defaults = agentDefaults(agent, parent.model, options.available);
-  const fixed = fixedAgentDefaults(agent, parent.model, options.available ?? []);
+  const defaults = agentDefaults(agent, parent.model, options.available, options.exhausted);
+  const fixed = fixedAgentDefaults(agent, parent.model, options.available ?? [], options.exhausted);
   const provider = parent.model.split("/")[0]!;
-  const offered = TIERS.filter((name) => tiers.models[name]?.startsWith(`${provider}/`));
+  // An enabled hybrid family lets tier models come from its other providers; everything else stays on the parent's.
+  const allowed = (candidate?: string): candidate is string => !!candidate && (tiers.providers ?? [provider]).some((p) => candidate.startsWith(`${p}/`));
+  const offered = TIERS.filter((name) => allowed(tiers.models[name]));
   const validPick = picks?.tier && offered.includes(picks.tier) ? picks.tier : undefined;
   let model = given.model ?? fixed.model;
   let tier: Tier | undefined;
@@ -321,7 +349,7 @@ export function resolve(
       note = haikuGuard(tiers.models.fast, options.context);
       if (note) tier = "balanced";
     }
-    model = tiers.models[tier]?.startsWith(`${provider}/`) ? tiers.models[tier] : undefined;
+    model = allowed(tiers.models[tier]) ? tiers.models[tier] : undefined;
     if (model) { source.model = "tier"; byJev.model = true; }
   }
   if (!model && !validPick && options.selectSingleTier !== false && !given.model && !fixed.model && offered.length === 1) {
@@ -334,7 +362,7 @@ export function resolve(
     if (model) source.model = "tier";
   }
   if (!model && defaults.model) { model = defaults.model; source.model = "profile"; }
-  if (!model && tiers.models.balanced?.startsWith(`${provider}/`)) {
+  if (!model && allowed(tiers.models.balanced)) {
     model = tiers.models.balanced;
     tier = "balanced";
     source.model = "tier";

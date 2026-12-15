@@ -7,6 +7,7 @@ import subagents, { DEFAULT_CONFIG, ROLE_MODEL, ROLE_MODEL_READY, type RoleModel
 import { harness } from "./harness.ts";
 import { fakeUI } from "./ui-helpers.ts";
 import { projectConfigDir } from "../src/project-config.ts";
+import { WATERFALL_CHANNEL } from "../src/waterfall-contract.ts";
 
 const dirs: string[] = [];
 const cleanups: Array<() => Promise<unknown>> = [];
@@ -17,6 +18,7 @@ afterEach(async () => {
     for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
     vi.unstubAllEnvs();
     vi.restoreAllMocks();
+    rmSync(path.join(process.env.PI_CODING_AGENT_DIR!, "model-families.json"), { force: true });
   }
 });
 
@@ -266,7 +268,7 @@ test("readiness is published last at startup and teardown queries cannot answer"
   expect(observations).toEqual([]);
   await r.start();
   expect(observations).toEqual([{ ready: true, reply: workerReply }]);
-  expect(r.events.emit.mock.calls.filter(([channel]) => channel !== ROLE_MODEL).at(-1))
+  expect(r.events.emit.mock.calls.filter(([channel]) => channel !== ROLE_MODEL && channel !== WATERFALL_CHANNEL).at(-1))
     .toEqual([ROLE_MODEL_READY, { ready: true }]);
   expect(r.ask().reply).toEqual(workerReply);
   await r.stop();
@@ -384,4 +386,16 @@ test.each(["shutdown", "new context"])("startup interrupted by %s cannot publish
   expect(r.events.emit.mock.calls.filter(([channel]) => channel === ROLE_MODEL_READY))
     .toEqual([[ROLE_MODEL_READY, { ready: transition !== "shutdown" }]]);
   expect(r.ask({ thinking: "low" }).reply).toEqual(transition === "shutdown" ? undefined : { model: parent, thinking: "medium", source: "default" });
+});
+
+test("an enabled hybrid family gives an Astra parent's explorer Sonnet, and the parent's provider again when Anthropic is out of quota", () => {
+  write(path.join(process.env.PI_CODING_AGENT_DIR!, "model-families.json"), JSON.stringify({ version: 1, hybrids: [{ id: "astra-opus", members: [
+    { route: "openai", family: "astra", tiers: ["premium"] }, { route: "anthropic", family: "opus", tiers: ["strong"] }, { route: "anthropic", family: "sonnet", tiers: ["balanced", "fast"] },
+  ] }] }));
+  const available = [
+    { provider: "openai", id: "gpt-6.3-astra" }, { provider: "openai", id: "gpt-6.1-terra" }, { provider: "openai", id: "gpt-6-luna" }, sonnet, opus,
+  ];
+  const request = { role: "explorer", parent: "openai/gpt-6.3-astra", availableModels: available.map(({ provider, id }) => ({ provider, id })) };
+  expect(roleModel(request, BUILTIN_AGENTS, DEFAULT_CONFIG, available, "low")?.model).toBe("anthropic/claude-sonnet-5-5");
+  expect(roleModel(request, BUILTIN_AGENTS, DEFAULT_CONFIG, available, "low", new Set(["anthropic"]))?.model).toMatch(/^openai\//);
 });
