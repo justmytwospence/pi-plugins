@@ -10,6 +10,7 @@
 // set. Changes take effect with /reload.
 import { execFile, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { mkdir, readFile, rename, rmdir, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -1340,6 +1341,18 @@ function stashedPrompt(): { text?: string; count?: number } {
   };
 }
 
+/** `{ "effortKeys": { "up": "ctrl+right", "down": "ctrl+left" } }`; a missing, malformed or "off" key is unbound. */
+export function readEffortKeys(file: string): { up?: string; down?: string } {
+  let raw: unknown;
+  try { raw = JSON.parse(readFileSync(file, "utf8")); } catch { return {}; }
+  const keys = (raw as { effortKeys?: unknown } | null)?.effortKeys;
+  if (!keys || typeof keys !== "object") return {};
+  const key = (value: unknown) => typeof value === "string" && /^[a-z0-9+\-]+$/i.test(value.trim()) && value.trim().toLowerCase() !== "off"
+    ? value.trim().toLowerCase() : undefined;
+  const { up, down } = keys as { up?: unknown; down?: unknown };
+  return { ...(key(up) ? { up: key(up) } : {}), ...(key(down) ? { down: key(down) } : {}) };
+}
+
 export default function statusFooter(pi: ExtensionAPI): void {
   const cycles = settingsCycles(pi);
   const reasoningOwner = {};
@@ -1372,7 +1385,8 @@ export default function statusFooter(pi: ExtensionAPI): void {
   let prepared: Snapshot | undefined;
   let liveStatuses: (() => ReadonlyMap<string, string>) | undefined;
   let refreshSnapshot: (() => void) | undefined;
-  const stageReasoning = () => {
+  /** Cycle (wrapping) by default; `up`/`down` step one level and stop at the ends. */
+  const stageReasoning = (direction: "cycle" | "up" | "down" = "cycle") => {
     const context = ctx;
     if (!active || !enabled || !context) return;
     if (!context.model?.reasoning) { context.ui.notify("Current model does not support thinking", "warning"); return; }
@@ -1382,7 +1396,10 @@ export default function statusFooter(pi: ExtensionAPI): void {
       read: () => pi.getThinkingLevel(),
       next: value => {
         const levels = getSupportedThinkingLevels(context.model!);
-        return levels[(levels.indexOf(value) + 1) % levels.length] as ThinkingLevel;
+        const at = levels.indexOf(value);
+        if (direction === "up") return levels[Math.min(levels.length - 1, at + 1)] as ThinkingLevel;
+        if (direction === "down") return levels[Math.max(0, at - 1)] as ThinkingLevel;
+        return levels[(at + 1) % levels.length] as ThinkingLevel;
       },
       format: value => value,
       current: () => active && epoch === interactionGeneration && ctx?.sessionManager.getSessionId() === sessionId,
@@ -1410,7 +1427,7 @@ export default function statusFooter(pi: ExtensionAPI): void {
     getBlocked: () => blockedHolds, getPromptDepth: () => promptDepth,
     isIdle: () => ctx?.isIdle() === true,
     getActions: () => discoveredActions,
-    cycleReasoning: stageReasoning,
+    cycleReasoning: () => stageReasoning(),
     captureCycleTrigger: () => cycles.captureTrigger(),
     withCycleTrigger: (trigger, run) => cycles.withTrigger(trigger, run),
     cancelSettings: reason => cycles.cancel(reason),
@@ -2305,6 +2322,16 @@ export default function statusFooter(pi: ExtensionAPI): void {
     if (!active || event.provider !== "openai-codex" || !codexRateLimitsEvent(event.data)) return;
     void updateCodex();
   });
+  // Optional effort step keys from ~/.pi/agent/pi-status-footer.json (off by default:
+  // the natural choices, ctrl+left/right, are stock word-motion keys). Read once; /reload rebinds.
+  const effortKeys = readEffortKeys(path.join(getAgentDir(), "pi-status-footer.json"));
+  for (const [direction, key] of [["up", effortKeys.up], ["down", effortKeys.down]] as const) {
+    if (!key) continue;
+    pi.registerShortcut?.(key as never, {
+      description: direction === "up" ? "Raise reasoning effort one level" : "Lower reasoning effort one level",
+      handler: () => stageReasoning(direction),
+    });
+  }
   pi.registerCommand("status", {
     description: "Personal footer: on, native, all (show configured providers), details, working on|off, mcp on|off",
     getArgumentCompletions: (prefix) => ["on", "native", "all", "details", "working on", "working off", "mcp on", "mcp off"].filter((value) => value.startsWith(prefix)).map((value) => ({ value, label: value })),

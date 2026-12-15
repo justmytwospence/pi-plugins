@@ -275,6 +275,8 @@ Keyboard cycles commit when all participating modifiers are released if release 
 
 With the custom footer active, the native reasoning key and footer click use the same staging; without it, native reasoning retains stock behavior. Native model cycling is unchanged. Explicit picker, command and tool choices remain immediate; plan and tool approvals still require confirmation.
 
+Optional effort keys step the reasoning level one notch up or down instead of cycling, stopping at the model's lowest and highest levels, through the same staging. They are off by default; bind them in `~/.pi/agent/pi-status-footer.json` as `{ "effortKeys": { "up": "ctrl+right", "down": "ctrl+left" } }` and `/reload`. `ctrl+left`/`ctrl+right` are also Pi's stock word-motion keys (with `alt+left`/`alt+right`); the extension shortcut wins in the prompt, and removing them from `tui.editor.cursorWordLeft`/`cursorWordRight` and `app.tree.foldOrUp`/`unfoldOrDown` in `keybindings.json` avoids the conflict warning.
+
 Submitting an ordinary prompt flushes the preview first. If application fails, the message is not sent; interactive text is recoverable from native prompt history, without replacing a newer editor draft. Focus changes, dialogs/selectors, external model or relevant setting changes, session/branch navigation, compaction and shutdown/reload cancel pending previews. Restored interrupted history never reapplies them; compaction is not guaranteed to retain old lines.
 
 ## Performance and lifecycle

@@ -3278,3 +3278,39 @@ test("model row hint falls back to the effort-cycle key when the model picker ha
   const noReasoning = mod.layoutFooter({ ...base, thinking: undefined, primaryKeys: { ...base.primaryKeys, model: undefined, reasoning: "ctrl+t" } }, 180, theme);
   assert.doesNotMatch(plain(noReasoning.lines[modelRow(noReasoning)]), /ctrl\+t/u, "no effort hint for a model without reasoning");
 });
+
+test("configured effort keys step reasoning up and down without wrapping", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "pi-footer-effort-"));
+  const oldAgentDir = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = dir;
+  let h;
+  try {
+    assert.deepEqual(mod.readEffortKeys(path.join(dir, "pi-status-footer.json")), {}, "absent config binds nothing");
+    await writeFile(path.join(dir, "pi-status-footer.json"), JSON.stringify({ effortKeys: { up: "Ctrl+Right", down: "off" } }));
+    assert.deepEqual(mod.readEffortKeys(path.join(dir, "pi-status-footer.json")), { up: "ctrl+right" });
+    await writeFile(path.join(dir, "pi-status-footer.json"), JSON.stringify({ effortKeys: { up: "ctrl+right", down: "ctrl+left" } }));
+    const shortcuts = new Map();
+    let level = "low";
+    const realDefault = mod.default;
+    h = host([], dir, "rpc");
+    // host() already ran the factory; run it again on a pi that records shortcuts.
+    Object.assign(h.pi, {
+      registerShortcut(key, options) { shortcuts.set(key, options); },
+      getThinkingLevel: () => level, setThinkingLevel(value) { level = value; },
+    });
+    realDefault(h.pi);
+    assert.deepEqual([...shortcuts.keys()].sort(), ["ctrl+left", "ctrl+right"]);
+    await h.handlers.get("session_start")({}, h.ctx);
+    const press = async (key) => { shortcuts.get(key).handler(h.ctx); await new Promise((r) => setImmediate(r)); };
+    await press("ctrl+right");
+    assert.equal(level, "medium");
+    await press("ctrl+left"); await press("ctrl+left");
+    assert.equal(level, "minimal");
+    for (let i = 0; i < 8; i++) await press("ctrl+left");
+    assert.equal(level, "off", "down stops at the lowest level");
+  } finally {
+    await h?.handlers.get("session_shutdown")?.({}, h.ctx);
+    if (oldAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = oldAgentDir;
+    await rm(dir, { recursive: true, force: true });
+  }
+});
