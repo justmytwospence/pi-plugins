@@ -481,9 +481,9 @@ describe("startup resources", () => {
       { route: "anthropic", family: "sonnet", tiers: ["balanced", "fast"] },
     ];
     const available = [
-      { provider: "anthropic", id: "claude-opus-5-5" },
-      { provider: "anthropic", id: "claude-sonnet-5-5" },
-      { provider: "openai", id: "gpt-6.3-astra" },
+      { provider: "anthropic", id: "claude-opus-5-5", contextWindow: 1_048_576 },
+      { provider: "anthropic", id: "claude-sonnet-5-5", contextWindow: 200_000 },
+      { provider: "openai", id: "gpt-6.3-astra", contextWindow: 922_000 },
     ];
     const rungs = (state: string, member = "available") => [
       { provider: "hybrid:astra-opus", model: "gpt-6.3-astra", state, members: [{ provider: "anthropic", model: "claude-opus-5-5", state: member }] },
@@ -494,20 +494,20 @@ describe("startup resources", () => {
       mkdirSync(process.env.PI_CODING_AGENT_DIR!, { recursive: true });
       writeFileSync(file, JSON.stringify({ version: 1, hybrids: [{ id: "astra-opus", name: "Astra-Opus", members }] }));
       const plain = buildModelsSection(available, [], { provider: "anthropic", id: "claude-opus-5-5" })!;
-      const group = plain.groups.find((candidate) => candidate.label === "Astra-Opus family")!;
+      const group = plain.groups.find((candidate) => candidate.label === "Astra-Opus")!;
       expect(group.items).toEqual(["gpt-6.3-astra", "claude-opus-5-5", "claude-sonnet-5-5"]);
-      expect(group.right).toEqual(["premium", "strong", "balanced/fast"]);
+      expect(group.right).toEqual(["922K", "1M", "200K"]);
       expect(group.actions![0]).toEqual({ kind: "model", provider: "openai", id: "gpt-6.3-astra" });
       expect(group.marks![1]).toBeDefined();
       expect(group.tones).toBeUndefined();
       expect(plain.count).toBe(3);
 
       const ranked = buildModelsSection(available, [], undefined, { rungs: rungs("available"), now: 0 })!;
-      expect(ranked.groups.map((candidate) => candidate.label)).toEqual(["2 anthropic", "3 openai", "1 Astra-Opus family"]);
-      expect(ranked.groups.find((candidate) => candidate.label?.startsWith("1 Astra-Opus family"))!.tones).toBeUndefined();
+      expect(ranked.groups.map((candidate) => candidate.label)).toEqual(["2 anthropic", "3 openai", "1 Astra-Opus"]);
+      expect(ranked.groups.find((candidate) => candidate.label === "1 Astra-Opus")!.tones).toBeUndefined();
 
       const blocked = buildModelsSection(available, [], undefined, { rungs: rungs("exhausted", "exhausted"), now: 0 })!;
-      const dimmed = blocked.groups.find((candidate) => candidate.label?.startsWith("1 Astra-Opus family"))!;
+      const dimmed = blocked.groups.find((candidate) => candidate.label?.startsWith("1 Astra-Opus"))!;
       expect(dimmed.label).toContain("quota");
       expect(dimmed.tones).toEqual(["dim", "dim", "dim"]);
 

@@ -24,7 +24,7 @@ import { renderContextTreemap } from "./startup-treemap.ts";
 import { attachStartupHost, disposeStartupHost } from "./startup-state.ts";
 import { queryWaterfall, type WaterfallRung, type WaterfallSnapshot } from "../../waterfall-contract.ts";
 import { querySystem1State, type System1Status } from "../../system1-contract.ts";
-import { exhaustedProviders, hybridBlocked, hybridTierModels, isIgnoredModel, loadFamilyTable, MODEL_FAMILIES_CHANGED, type Tier } from "../../model-families.ts";
+import { exhaustedProviders, hybridBlocked, hybridTierModels, isIgnoredModel, loadFamilyTable, MODEL_FAMILIES_CHANGED } from "../../model-families.ts";
 import { createInteractiveSection, createSplashActionController } from "./startup-interactions.ts";
 export { GLYPHS } from "./startup-style.ts";
 
@@ -1316,13 +1316,10 @@ export function buildModelsSection(
 	// waterfall rung `hybrid:<id>` when there is one (numbered, noted, and dimmed unless it is available).
 	const quotaOut = exhaustedProviders(rungs);
 	for (const hybrid of families.hybrids.filter((candidate) => candidate.enabled)) {
-		const rows: Array<{ key: string; tiers: Tier[] }> = [];
+		const rows: ModelEntry[] = [];
 		for (const tier of ["premium", "strong", "balanced", "fast"] as const) {
-			const key = hybridTierModels(families, hybrid, available, tier)[0];
-			if (!key) continue;
-			const last = rows[rows.length - 1];
-			if (last?.key === key) last.tiers.push(tier);
-			else rows.push({ key, tiers: [tier] });
+			const model = byKey.get(hybridTierModels(families, hybrid, available, tier)[0]);
+			if (model && model !== rows.at(-1)) rows.push(model);
 		}
 		if (!rows.length) continue;
 		const rungKey = `hybrid:${hybrid.id}`;
@@ -1330,15 +1327,14 @@ export function buildModelsSection(
 		const index = ladder.findIndex((candidate) => candidate.provider === rungKey);
 		const note = rung ? rungNote(rung, Date.now()) : undefined;
 		const dim = hybridBlocked(families, hybrid, quotaOut) || (rung !== undefined && rung.state !== "available");
-		const parsed = rows.map((row) => ({ provider: row.key.slice(0, row.key.indexOf("/")), id: row.key.slice(row.key.indexOf("/") + 1) }));
-		const marks = parsed.map((model) => (current && key(model) === key(current) ? CURRENT_MARK : undefined));
+		const marks = rows.map((model) => (isCurrent(model) ? CURRENT_MARK : undefined));
 		groups.push({
-			label: index < 0 ? `${hybrid.name} family` : `${index + 1} ${hybrid.name} family${note ? ` · ${note}` : ""}`,
+			label: index < 0 ? hybrid.name : `${index + 1} ${hybrid.name}${note ? ` · ${note}` : ""}`,
 			uncounted: true,
 			...(dim ? { tones: rows.map(() => "dim") } : {}),
-			items: parsed.map((model) => (model.provider === "google" ? model.id.replace(/^antigravity-/, "") : model.id)),
-			actions: parsed.map((model) => ({ kind: "model", provider: model.provider, id: model.id })),
-			right: rows.map((row) => row.tiers.join("/")),
+			items: rows.map((model) => (model.provider === "google" ? model.id.replace(/^antigravity-/, "") : model.id)),
+			actions: rows.map((model) => ({ kind: "model", provider: model.provider, id: model.id })),
+			right: rows.map((model) => formatContextWindow(model.contextWindow)),
 			...(marks.some(Boolean) ? { marks } : {}),
 		});
 	}
