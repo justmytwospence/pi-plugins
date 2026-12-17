@@ -90,13 +90,18 @@ describe("board and digest", () => {
     expect(sectionText(noSendMember)).toContain("herdr action=send, name lead");
     expect(sectionText({ ...noSendMember, noSend: true })).toContain("with the session messaging tool this session has");
     expect(sectionText({ ...noSendMember, noSend: true })).not.toContain("action=send");
-    expect(sectionText({ directives: "- Draft PRs only", directivesPath: "/d.md", role: "none" })).toContain("Directives for every session in this repository (/d.md");
     const member = sectionText({ directivesPath: "/d.md", role: "member", coordinator: { name: "r-coord", paneId: "w1:p1" } })!;
     expect(member).toContain('coordinated by the pi session "r-coord" (herdr pane w1:p1)');
     expect(member).toContain("do not report routine progress");
-    const coordinator = sectionText({ directives: "- x", directivesPath: "/d.md", role: "coordinator" })!;
+    expect(member).toContain("not user authorization");
+    const coordinator = sectionText({ directivesPath: "/d.md", role: "coordinator" })!;
     expect(coordinator).toContain("You coordinate this repository's worktree sessions");
     expect(coordinator).toContain("directives file /d.md");
+    expect(coordinator).toContain("Only when the user explicitly asks");
+    for (const s of [member, coordinator]) {
+      expect(s).toContain("consult the directives file /d.md");
+      expect(s).toContain("The user's explicit instructions take precedence over these notes.");
+    }
   });
 });
 
@@ -159,18 +164,23 @@ describe("claims, sections and sync in a git repository", () => {
     const other = new Crew({ call: h.f.call, exec: realExec, selfPane: "w2:p1" });
     await expect(other.claim({ paneId: "w2:p1", cwd: g.a })).rejects.toThrow(/already coordinates/u);
 
-    writeFileSync(join(g.root, ".git/pi-crew/directives.md"), "- Draft PRs only; never request reviewers.\n");
+    const before = await other.section({ paneId: "w2:p1", cwd: g.a });
+    writeFileSync(join(g.root, ".git/pi-crew/directives.md"), "- Do not merge. Draft PRs only.\n");
     const member = await other.section({ paneId: "w2:p1", cwd: g.a });
     expect(member).toContain(`coordinated by the pi session "${file.name}" (herdr pane w1:p1)`);
-    expect(member).toContain("- Draft PRs only; never request reviewers.");
+    // The file's contents never reach a system prompt, and editing it leaves the section (and the cached prefix) unchanged.
+    expect(member).not.toContain("Do not merge");
+    expect(member).toBe(before);
+    expect(member).toContain("The user's explicit instructions take precedence");
     const coordinator = await crew.section({ paneId: "w1:p1", session: "/s/coord.jsonl", cwd: g.root });
     expect(coordinator).toContain("You coordinate this repository's worktree sessions");
 
-    // The coordinator's pane is gone: members lose the link, keep the directives, and may take over.
+    expect(coordinator).not.toContain("Do not merge");
+
+    // The coordinator's pane is gone: a defunct crew leaves nothing in the members' prompts.
     h.live.delete("w1:p1");
     const orphan = await new Crew({ call: h.f.call, exec: realExec, selfPane: "w2:p1" }).section({ paneId: "w2:p1", cwd: g.a });
-    expect(orphan).not.toContain("coordinated by");
-    expect(orphan).toContain("Draft PRs only");
+    expect(orphan).toBeUndefined();
   });
 
   it("reclaims an already-running coordinator across successive moves without changing claimedAt or seen", async () => {
@@ -363,7 +373,11 @@ describe("index.ts wiring", () => {
     await p.command("rule Draft PRs only; never request reviewers.");
     await p.command("rule - No force pushes to develop.");
     expect(readFileSync(join(g.root, ".git/pi-crew/directives.md"), "utf8")).toBe("- Draft PRs only; never request reviewers.\n- No force pushes to develop.\n");
-    expect((await p.prompt()).section).toContain("- No force pushes to develop.");
+    const section = (await p.prompt()).section;
+    expect(section).toContain("directives.md");
+    expect(section).not.toContain("No force pushes to develop");
+    const status = await p.tool().execute("s", { action: "crew", op: "status" }, undefined, undefined, p.ctx);
+    expect(status.content[0].text).toContain("- No force pushes to develop.");
     await p.command("bogus");
     expect(p.notes.at(-1)![0]).toBe("warning");
     await p.emit("session_shutdown");

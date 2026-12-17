@@ -173,20 +173,19 @@ If startup is blocked on a dialog, answer it in the new pane; a new space is ret
 
 ## Crews
 
-A crew is one repository's worktree sessions, coordinated from one Pi session, usually in the main checkout: the pattern where you run a coordinator in the repository's main Herdr space and a Pi in each worktree's child space. Without it they only stay in step through messages you prompt by hand; with it, standing rules reach every session on their own, the coordinator sees what each one did without asking, and a restarted coordinator gets its crew back with one call.
+A crew is one repository's worktree sessions, coordinated from one Pi session, usually in the main checkout: the pattern where you run a coordinator in the repository's main Herdr space and a Pi in each worktree's child space. Without it they only stay in step through messages you prompt by hand; with it, every session knows where the shared crew defaults live, the coordinator sees what each one did without asking, and a restarted coordinator gets its crew back with one call.
 
 A crew's state lives in `<git-common-dir>/pi-crew/` (for a normal checkout, `.git/pi-crew/`), which every worktree of the repository shares and Git never commits:
 
 - `coordinator.json`: the pane, session and Herdr name of the coordinating session, written by a claim.
-- `directives.md`: standing rules for every session in the repository, plain Markdown that you or the coordinator edit (it has no tool of its own: the coordinator uses `edit` or `write`).
+- `directives.md`: advisory crew defaults in plain Markdown that you edit, or the coordinator edits when you ask for a standing default (it has no tool of its own: the coordinator uses `edit` or `write`). They are defaults, never orders or permission: your explicit instructions take precedence, and a default never implies permission to merge or rebase.
 
 Everything else comes from Herdr's `session.snapshot`: each space's checkout and `$pr` token, each agent's state, completion count and `$summary` line. Members run nothing extra.
 
-**The `crew` prompt section.** Every Pi with pi-herdr whose checkout belongs to a repository with a `pi-crew/` directory gets a `crew` section in its system prompt on every run, so it survives compaction and restarts, and Pi records a changed section in the transcript:
+**The `crew` prompt section.** The coordinator and its live members get a `crew` section in their system prompt on every run, so it survives compaction and restarts. It names the directives file, to consult for shared work, and says your explicit instructions take precedence; it never contains the file's contents, so an agent-written note cannot outrank you and editing the file leaves the cached prompt prefix alone. Once the coordinator's pane no longer runs Pi, sessions get no section at all; the file stays, and `/crew` still shows it:
 
-- the directives, when the file has any;
 - in a member (any other session in the repository, while the coordinator's pane still runs Pi there): who coordinates it and when to message it: only for a decision outside its branch, a finding that changes other branches' work, or another branch blocking it; never for routine progress, which the coordinator sees on its own;
-- in the coordinator: its role, that crew updates are status rather than requests, and that rules for every session go into the directives file instead of messages.
+- in the coordinator: its role, that crew updates are status rather than requests, and that it adds a standing default to the directives file only when you ask for one.
 
 **The coordinator's crew update.** Each prompt you send the coordinator (not runs started by a child's reply or a message) compares the crew with what the coordinator last saw: each linked worktree's agent state, completion count, `$summary` and PR, worktrees without a space or agent, worktrees that went away. If anything changed, one `herdr-crew` message goes in with that prompt, one line per worktree (at most 12, each at most 160 characters), for example:
 
@@ -200,7 +199,7 @@ Nothing is added when nothing changed, and it never starts a turn. The first upd
 
 **`crew` actions.**
 
-- `status`: every worktree (from `git worktree list`) with its space, agents (marked `[this session]` or `[child]`), PR and last-turn summary, then the directives.
+- `status`: every worktree (from `git worktree list`) with its space, agents (marked `[this session]` or `[child]`), PR and last-turn summary, then the crew defaults.
 - `claim`: makes this session the coordinator. Another session whose pane still runs Pi in the repository keeps the role unless `takeover` is set, which the agent sets only when you said so. A coordinator without a Herdr name is named `<repo>-coord`, so members can message it by name.
 - `sync`: claims, then for each linked worktree: a Pi already there becomes this session's child (named after its branch if it had no name); a worktree with no agent gets its space opened (without focus, or a tab in its open space) and `pi --continue` started there, which resumes its latest session (a fresh one if it has none), with no task sent, and becomes a child too. Worktrees running another agent are left alone. Running it again changes nothing that is already in place.
 
@@ -212,7 +211,7 @@ Nothing is added when nothing changed, and it never starts a turn. The first upd
 | `/crew sync [--takeover]` | `sync` |
 | `/crew claim [--takeover]` | `claim` |
 | `/crew rule <text>` | appends `- <text>` to the directives (creating the file); works in any session of the repository |
-| `/crew rules` | opens the directives in `$VISUAL` or `$EDITOR` (else `vi`) in a split beside the pane, which closes when the editor exits; every pi rereads the file on its next run |
+| `/crew rules` | opens the directives in `$VISUAL` or `$EDITOR` (else `vi`) in a split beside the pane, which closes when the editor exits; sessions consult the file when they need it |
 | `/crew fetch` | the coordinator's remote check now, instead of at its next trigger |
 
 A live coordinator moved to another pane reconciles its address automatically under the same session; it does not claim or take over a new role. A coordinator restarted in the same pane keeps the role; one resumed in another pane takes it back on its first run (its file names its session). Members see the updated address after reconciliation.
@@ -225,7 +224,7 @@ Each worktree session learns on its own when its base branch moves under it, and
 - **Every session watches the shared refs.** `fs.watch` on the repository's shared `refs/` and `packed-refs` sees any fetch, pull, commit, rebase or push in any checkout (yours in a terminal too). A worktree session then recomputes its drift, as it does after each of its own turns: its base is its PR's `baseRefName`, else `origin/HEAD`; `behind` counts `HEAD..origin/<base>`; overlap is the files changed on both sides since the merge base; and with git 2.38 or later, `git merge-tree --write-tree` predicts conflicts without touching the checkout.
 - **What it shows.** The `$drift` space token always. When the drift touches the session's own files (overlap or conflict) and the upstream sha is new, one passive `herdr-drift` note naming the newest upstream commits and the files, delivered with the next prompt (it starts no turn) and saying to rebase only if you or a directive says so. The coordinator's crew update carries each worktree's drift, and a line for each new or changed pair of crew branches that change the same files (`- overlap: feature/a ↔ feature/b: would conflict in cube/x.js`), recomputed whenever a branch or base ref changes; `crew status` lists them too.
 
-Nothing rebases on its own: a directive such as "rebase onto the base when it moves and nothing conflicts" does that.
+Nothing rebases on its own: your instruction, or a crew default such as "rebase onto the base when it moves and nothing conflicts" does that.
 
 ## The event-bus bridge
 
