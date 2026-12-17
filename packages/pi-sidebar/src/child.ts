@@ -541,11 +541,18 @@ export class SidebarAgent {
           const role = foreignRoleMessage({ sidebar: foreign.label, main: mainLabel(this.main) }, now, this.quiz?.role());
           return { messages: [...leading, role, ...interleave(view.messages, view.threadAt, thread), status] };
         }
+        // Main owns the prompt and tool history in both shared-prefix paths. Sidebar's
+        // system updates are relative to its private tool set (e.g. a model switch can
+        // remove a tool main never declared). Keep only the conversation after the seam.
+        const conversation = event.messages.filter((message) => message.role !== "system");
         if (request) {
           this.mode = "splice";
           const delta = mainDelta(entries, request.leafId, leaf);
           const status = statusMessage(describeLive(live, delta, now), now, extraStatus);
-          return { messages: assembleContext(event.messages, delta.messages, roleMessage(now, this.quiz?.role()), status) };
+          // The provider still needs a leading system message before we replace its payload.
+          const head = event.messages[0];
+          const own = head?.role === "system" ? [head, ...conversation] : conversation;
+          return { messages: assembleContext(own, delta.messages, roleMessage(now, this.quiz?.role()), status) };
         }
         this.mode = "replay";
         const rebuilt = replaySnapshot();
@@ -555,8 +562,7 @@ export class SidebarAgent {
         // Main's transcript starts with its prompt and tools once it has sent anything; before that,
         // Sidebar's own leading system message stands in.
         if (replay[0]?.role === "system") {
-          const own = event.messages[0]?.role === "system" ? event.messages.slice(1) : event.messages;
-          return { messages: [...replay, ...assembleContext(own, [], role, status)] };
+          return { messages: [...replay, ...assembleContext(conversation, [], role, status)] };
         }
         return { messages: assembleContext(event.messages, replay, role, status) };
       });

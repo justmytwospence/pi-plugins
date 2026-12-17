@@ -73,6 +73,23 @@ describe("Sidebar's requests", () => {
     expect(out.messages[4].content[0].text).toContain("Main is idle");
   });
 
+  it.each([true, false])("keeps private tool changes out of main's tool history after a model switch (request=%s)", async (request) => {
+    const main = { role: "system", content: "", timestamp: 0, toolsAdded: [{ name: "read" }] };
+    const { cpi, cctx } = setup({ request, entries: [
+      { type: "message", id: "s0", parentId: null, timestamp: "", message: main },
+      { ...entries[0], parentId: "s0" }, entries[1],
+    ] });
+    const side = { ...main, toolsAdded: [{ name: "init_experiment" }] };
+    const remove = { role: "system", content: "", timestamp: 1, toolsRemoved: side.toolsAdded };
+    const first = { role: "user", content: "before", timestamp: 0 };
+    const next = { role: "user", content: "after", timestamp: 2 };
+    const messages = [side, first, remove, next, side];
+    const out = await cpi.emit("context_with_system", { messages }, cctx);
+    expect(out.messages.filter((m: any) => m.role === "system")).toEqual([request ? side : main]);
+    expect(out.messages.slice(-3, -1)).toEqual([first, next]);
+    expect(messages).toHaveLength(5);
+  });
+
   it("sends main's request unchanged with Sidebar's messages after it", async () => {
     const { cpi, cctx, aborted } = setup();
     await cpi.emit("context_with_system", { messages: [] }, cctx);
