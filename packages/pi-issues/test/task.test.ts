@@ -68,7 +68,7 @@ describe("startReport", () => {
   };
 
   it("tells the agent to spawn the herdr worktree session", () => {
-    expect(startReport(result, true)).toBe(
+    expect(startReport(result, "herdr")).toBe(
       [
         '#76 "Library panel" → branch `library` (created link on GitHub, from origin/dev), worktree /repo/.worktrees/library (created). In progress: #76.',
         "Next: start the worktree session with herdr action=spawn where=worktree branch=library and the task below as its task (fork=true instead when this conversation holds context the session needs).",
@@ -80,6 +80,12 @@ describe("startReport", () => {
   });
 
   it("outside herdr, points at the checkout", () => {
-    expect(startReport({ ...result, inProgress: [] }, false)).toContain("(created).\nNext: open a Pi session in /repo/.worktrees/library and give it the task below.");
+    expect(startReport({ ...result, inProgress: [] }, "none")).toContain("(created).\nNext: open a Pi session in /repo/.worktrees/library and give it the task below.");
+  });
+
+  it("with PiFi's session tool, names pifi_start_session", () => {
+    expect(startReport(result, "pifi")).toContain(
+      "\nNext: start the worktree session with pifi_start_session branch=library and the task below as its prompt (context=fork instead when this conversation holds context the session needs).\n",
+    );
   });
 });

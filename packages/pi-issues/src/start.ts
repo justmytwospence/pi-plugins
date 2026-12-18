@@ -116,12 +116,15 @@ export function renderTask(wf: Workflow, issues: Issue[], branch: string, path: 
   return lines.join("\n");
 }
 
-export function startReport(r: StartResult, inHerdr: boolean): string {
+export function startReport(r: StartResult, via: "pifi" | "herdr" | "none"): string {
   const issues = r.issues.map((i) => `#${i.number} "${i.title}"`).join(", ");
   const progress = r.inProgress.length ? ` In progress: ${r.inProgress.map((n) => `#${n}`).join(", ")}.` : "";
-  const next = inHerdr
-    ? `Next: start the worktree session with herdr action=spawn where=worktree branch=${r.branch} and the task below as its task (fork=true instead when this conversation holds context the session needs).`
-    : `Next: open a Pi session in ${r.path} and give it the task below.`;
+  const next =
+    via === "pifi"
+      ? `Next: start the worktree session with pifi_start_session branch=${r.branch} and the task below as its prompt (context=fork instead when this conversation holds context the session needs).`
+      : via === "herdr"
+        ? `Next: start the worktree session with herdr action=spawn where=worktree branch=${r.branch} and the task below as its task (fork=true instead when this conversation holds context the session needs).`
+        : `Next: open a Pi session in ${r.path} and give it the task below.`;
   return [
     `${issues} → branch \`${r.branch}\` (${r.linked} link on GitHub, from origin/${r.workflow.base}), worktree ${r.path} (${r.worktree}).${progress}`,
     next,

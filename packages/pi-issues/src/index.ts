@@ -3,7 +3,7 @@
 // It sequences standard tools and keeps no state of its own: `gh issue develop` links the branch to
 // the issue on GitHub, `git worktree add` checks it out in <repo>/.worktrees/<branch>, one
 // `setIssueStatus` call marks the issues In progress, and the agent opens the session there (with
-// pi-herdr's spawn, which finds the worktree). GitHub's own links carry the issue from then on.
+// the session tool the result names). GitHub's own links carry the issue from then on.
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { AutocompleteItem } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
@@ -34,9 +34,10 @@ export function startMessage(numbers: number[], branch: string): string {
   return `Start GitHub issue${s} ${numbers.map((n) => `#${n}`).join(" ")} on branch \`${branch}\` with the issue tool (action=start), then start its worktree session as the result says.`;
 }
 
-export default function piIssues(pi: ExtensionAPI, deps: { exec?: Exec; inHerdr?: () => boolean; titles?: TitleSource } = {}) {
+export default function piIssues(pi: ExtensionAPI, deps: { exec?: Exec; inHerdr?: () => boolean; hasPifi?: () => boolean; titles?: TitleSource } = {}) {
   const exec: Exec = deps.exec ?? ((cmd, args, cwd) => pi.exec(cmd, args, { cwd, timeout: 60_000 }));
   const inHerdr = deps.inHerdr ?? (() => process.env.HERDR_ENV === "1");
+  const hasPifi = deps.hasPifi ?? (() => { try { return pi.getAllTools().some((t) => t.name === "pifi_start_session"); } catch { return false; } });
   const titles = deps.titles ?? ghTitles(deps.exec ?? ((cmd, args, cwd) => pi.exec(cmd, args, { cwd, timeout: TITLE_TIMEOUT_MS })));
 
   // Issue and pull request numbers in the agent's replies get their titles (titles.ts). The message
@@ -57,7 +58,7 @@ export default function piIssues(pi: ExtensionAPI, deps: { exec?: Exec; inHerdr?
       "GitHub issues. start: link a branch to the issues on GitHub (`gh issue develop`, from the repo's base branch), check it out in <repo>/.worktrees/<branch>, set the issues In progress, and return the task for the worktree session. status: set the issues' status by name (Backlog, Todo, In progress, In review, Done, Not planned).",
     promptSnippet: "Start GitHub issues in linked-branch worktrees and set issue statuses",
     promptGuidelines: [
-      "Use issue action=start when the user asks to start, pick up or work on GitHub issues in a worktree, then start the session it names with herdr action=spawn where=worktree and the task it returns.",
+      "Use issue action=start when the user asks to start, pick up or work on GitHub issues in a worktree, then start the session it names as the result says.",
       "Use issue action=status to set GitHub issue statuses instead of gh project or GraphQL calls; a pull request whose body says `Closes #N` moves the issue to In review and, once merged into the default branch, to Done by itself.",
     ],
     parameters: PARAMS,
@@ -65,7 +66,7 @@ export default function piIssues(pi: ExtensionAPI, deps: { exec?: Exec; inHerdr?
       const text = (t: string) => ({ content: [{ type: "text" as const, text: t }], details: {} });
       if (params.action === "start") {
         const result = await startIssues(exec, ctx.cwd, params.issues, params.branch);
-        return text(startReport(result, inHerdr()));
+        return text(startReport(result, hasPifi() ? "pifi" : inHerdr() ? "herdr" : "none"));
       }
       const wanted = params.status?.trim();
       if (!wanted) throw new Error("status: give the status name");
