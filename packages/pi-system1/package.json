@@ -1,6 +1,6 @@
 {
   "name": "@justmytwospence/pi-system1",
-  "version": "0.1.167",
+  "version": "0.1.168",
   "description": "One native System 1 classifier switch for Jev, OpenAI Decisions and Gemini Decisions, with isolated API credentials.",
   "type": "module",
   "license": "MIT",
