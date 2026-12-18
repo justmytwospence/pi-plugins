@@ -71,7 +71,30 @@ describe("bashPathAccess", () => {
   });
 
   test("other programs are assumed to write what they name", () => {
-    expect(access("python3 ~/Projects/other/tool.py").writes).toEqual([`${P}/other/tool.py`]);
+    expect(access("make ~/Projects/other/tool.py").writes).toEqual([`${P}/other/tool.py`]);
+  });
+
+  test("a script interpreter's path words and directory are reads; a redirect writes only its own target", () => {
+    const S = "~/.pi/agent/sessions/--x--";
+    const jsonl = `${H}/.pi/agent/sessions/--x--/a.jsonl`;
+    expect(access("python3 ~/Projects/other/tool.py")).toEqual({ reads: [`${P}/other/tool.py`], writes: [] });
+    expect(access(`python3 /tmp/readsess.py ${S}/a.jsonl > /tmp/swipe.txt; wc -l /tmp/swipe.txt`)).toEqual({
+      reads: ["/tmp/readsess.py", jsonl],
+      writes: ["/tmp/swipe.txt"],
+    });
+    expect(access(`python3 /tmp/readsess.py "$HOME/.pi/agent/sessions/--x--/a.jsonl" | tee /tmp/swipe.txt | wc -l`)).toEqual({
+      reads: ["/tmp/readsess.py", jsonl],
+      writes: ["/tmp/swipe.txt"],
+    });
+    expect(access(`cd ${S}/; f=a.jsonl; python3 - "$f" <<'EOF'\nprint(1)\nEOF`)).toEqual({
+      reads: [`${H}/.pi/agent/sessions/--x--`],
+      writes: [],
+    });
+    // Real writes to the same place stay attributed.
+    expect(access(`echo x > ${S}/a.jsonl`).writes).toEqual([jsonl]);
+    expect(access(`cp a ${S}/`).writes).toEqual([`${H}/.pi/agent/sessions/--x--`]);
+    expect(access(`sed -i s/a/b/ ${S}/a.jsonl`).writes).toEqual([jsonl]);
+    expect(access(`python3 /tmp/r.py > ${S}/a.jsonl`).writes).toEqual([jsonl]);
   });
 
   test("ssh: the remote command names remote paths; local key, config, log and socket options count", () => {

@@ -1910,6 +1910,15 @@ const WRITES_LAST = new Set(["cp", "rsync", "install", "scp"]);
 const REDIRECT = /^[0-9&]*(>>?|<>?|<)/u;
 
 /**
+ * Script interpreters. The path words they are given (the script, the files it is pointed at, a
+ * `-`/heredoc script's arguments) and the directory they run in are read, not written: which
+ * files a script opens is unknowable from its command line, so naming them says nothing about
+ * writing them. What the command writes by shell syntax (redirects, `tee`, `cp`...) is still
+ * attributed to its own target.
+ */
+const INTERPRETERS = /^(python[0-9.]*|pypy[0-9]*|node|nodejs|deno|bun|ruby|perl|php|lua|Rscript|tsx|ts-node)$/u;
+
+/**
  * Whether a token names a local file: it has a slash or starts with `~`, `.` or `$HOME`, and is
  * not a URL, a package spec (`git:github.com/o/r`, `github:o/r`) or a remote (`nuc:/x`,
  * `user@nuc:~/x`): a `:` before the first slash, unless the token starts like a local path.
@@ -2006,7 +2015,7 @@ export function withoutKeywords(tokens: string[]): string[] {
  * the directory each part runs in (after `cd`), plus write redirects (never `/dev/null`), resolved
  * the same way. A read-only part reads what it names; `rm`, `mv`, `mkdir`, `touch`, `tee`, `ln`,
  * `chmod`... write it; `cp`, `rsync` and `install` write their last operand; `sed -i` writes its
- * files; any other program is assumed to write what it names. A part run in another directory
+ * files; a script interpreter (`INTERPRETERS`) reads what it names; any other program is assumed to write what it names. A part run in another directory
  * (`cd ../x && make`) reads that directory, or writes it when the part does more than read. Shell
  * keywords (`for ... in`, `do`, `then`, `done`) are not programs: a loop or `if` counts by the
  * commands in it. Commands in `$(...)`, backticks, `<(...)`, `>(...)`, `sh -c` and `eval` are
@@ -2069,7 +2078,8 @@ export function bashPathAccess(
       for (const w of wrap.commands) visit(w.words.map(shellQuote).join(" "), dir, origin);
       return;
     }
-    const readOnly = isReadOnlyPart(tokens, extra);
+    const interpreter = INTERPRETERS.test(path.basename(p.name));
+    const readOnly = interpreter || isReadOnlyPart(tokens, extra);
     if (dir !== origin) (readOnly ? reads : writes).add(dir);
     if (isExemptPart(p, exempt)) return;
     if (path.basename(p.name) === "ssh") {
