@@ -433,7 +433,7 @@ export default function piHerdr(pi: ExtensionAPI, dependencies: HerdrDependencie
     driftSoon = setTimeout(() => { driftSoon = undefined; void recomputeDrift(); }, ms);
     driftSoon.unref?.();
   }
-  // herdr removed a worktree child's checkout (the worktree-reaper plugin, or by hand): the child
+  // herdr removed a worktree child's checkout (PiFi, or by hand): the child
   // is closed and the parent hears of it with its next prompt.
   let worktreeWatch: { close(): void } | undefined;
   const stopWorktreeWatch = () => {
