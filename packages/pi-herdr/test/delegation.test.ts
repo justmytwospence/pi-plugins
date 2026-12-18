@@ -73,7 +73,8 @@ test("with orchestration off the tool offers no spawn, send, interrupt or close,
   expect(registered?.description).toContain("orchestration=false");
   expect(registered?.description).not.toContain("spawn takes");
   const guidelines = registered?.promptGuidelines?.join("\n") ?? "";
-  expect(guidelines).toContain("worktree-reaper");
+  expect(guidelines).not.toContain("worktree-reaper");
+  expect(guidelines).toContain("Moving a Herdr pane");
   expect(guidelines).toContain("action=crew");
   for (const gone of ["action=spawn", "action=send", "await_reply", "Broadcast"]) expect(guidelines).not.toContain(gone);
   for (const action of ["spawn", "send", "interrupt", "close"]) {

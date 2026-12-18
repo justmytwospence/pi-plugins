@@ -1185,7 +1185,7 @@ export default function piHerdr(pi: ExtensionAPI, dependencies: HerdrDependencie
       ? "Message, read and wait on any herdr agent; start persistent human-led pi sessions in herdr for interactive requests or user handoffs, not report-back subagents"
       : "See and read herdr agents, and coordinate this repository's worktree sessions (crew)",
     promptGuidelines: orchestration ? [
-      "To continue this conversation in a worktree (a user-requested feature or PR checkout), use herdr action=spawn where=worktree fork=true with the branch, and the next step as task: the child carries this conversation, its replies come back here, and this session stays in the main checkout. herdr's worktree-reaper removes the checkout and its space once the branch lands; do not remove worktrees yourself. When the user asks to clean up or remove a landed worktree, run `herdr plugin action invoke worktree-reaper.remove-landed`, which removes the checkout, branch and space together; never `git worktree remove`, which leaves an orphaned space behind. Moving a Herdr pane by hand does not change Pi's working directory or checkout.",
+      "To continue this conversation in a worktree (a user-requested feature or PR checkout), use herdr action=spawn where=worktree fork=true with the branch, and the next step as task: the child carries this conversation, its replies come back here, and this session stays in the main checkout. Moving a Herdr pane by hand does not change Pi's working directory or checkout.",
       "Start a herdr child (herdr action=spawn) only for an explicit interactive-session request or a clear persistent, human-led handoff that the user will continue independently. Duration, complexity, the user possibly wanting to watch, and a child's ability to report back are not reasons to use one instead of a headless subagent.",
       "For an interactive handoff sharing the current checkout and branch, use where=tab in the existing Herdr space. Tabs and splits share files; do not treat them as isolated parallel editors. Use where=split only for deliberate side-by-side interaction or when requested, and preserve focus unless asked to switch.",
       "Use where=worktree for an independent branch/checkout only when the user requests a worktree or branch isolation; otherwise ask before creating one. It opens the checkout in its own Herdr space (or adds a tab there if already open); a new checkout starts from origin's default branch. Do not create a new space or worktree merely because work is delegated, long, or parallel.",
@@ -1197,7 +1197,7 @@ export default function piHerdr(pi: ExtensionAPI, dependencies: HerdrDependencie
       "Use herdr action=crew only when the user wants this session to coordinate the repository's worktree sessions, or it already does: op=sync sets up or restores every worktree's space and session, op=status shows them all.",
       `Broadcast sparingly: send with \`names\` or \`cwd_prefix\` reaches up to ${MAX_BROADCAST} agents with the same message, only for something every one of them needs; a working agent in the set needs \`delivery\`, or nothing is sent.`,
     ] : [
-      "herdr's worktree-reaper removes a worktree's checkout and its space once the branch lands; do not remove worktrees yourself. When the user asks to clean up or remove a landed worktree, run `herdr plugin action invoke worktree-reaper.remove-landed`, which removes the checkout, branch and space together; never `git worktree remove`, which leaves an orphaned space behind. Moving a Herdr pane by hand does not change Pi's working directory or checkout.",
+      "Moving a Herdr pane by hand does not change Pi's working directory or checkout.",
       "Use herdr action=read for a look at another agent's screen or last reply, and action=wait to block until its turn ends.",
       "Use herdr action=crew only when the user wants this session to coordinate the repository's worktree sessions, or it already does: op=sync sets up or restores every worktree's space and session, op=status shows them all.",
     ],
@@ -1304,7 +1304,7 @@ export default function piHerdr(pi: ExtensionAPI, dependencies: HerdrDependencie
           const place = where === "worktree" ? `worktree ${rec.branch} (${rec.cwd})` : where === "split" ? "a split beside this pane" : "a new tab";
           const identity = agentLabel(await agents.get(rec.paneId).catch(() => undefined));
           if (params.fork) {
-            return text(`Continuing this conversation in worktree ${rec.branch} (${rec.cwd}) as child ${identity} (routing handle ${rec.name}, pane ${rec.paneId}); its replies arrive here as messages. This session stays in the main checkout. herdr's worktree-reaper removes the checkout and its space once the branch lands.`);
+            return text(`Continuing this conversation in worktree ${rec.branch} (${rec.cwd}) as child ${identity} (routing handle ${rec.name}, pane ${rec.paneId}); its replies arrive here as messages. This session stays in the main checkout.`);
           }
           return text(`Started herdr child ${identity} in ${place} and sent it the task. Routing handle: ${rec.name}; pane: ${rec.paneId}. Its reply arrives as a message when its turn ends; do not poll.`);
         }
