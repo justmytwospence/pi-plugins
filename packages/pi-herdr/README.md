@@ -235,6 +235,8 @@ Other extensions emit these on `pi.events` and pi-herdr does the Herdr work, so 
 | `herdr:background` | `{ active, label?, id? }` | background work that will wake the agent (shown in `$bg`) |
 | `herdr:working` | `{ active, label?, id? }` | work running outside the agent's turn (shown in `$bg`) |
 | `herdr:waiting` | `{ active, label?, id? }` | the turn is kept open only to wait on `label`; input ends the wait (shown in `$wait`) |
+| `agent:background` | `{ active, label?, id? }` | PiFi-neutral twin of `herdr:background`, emitted with it; PiFi reads either (pi-herdr does not listen to it) |
+| `agent:waiting` | `{ active, label?, id? }` | PiFi-neutral twin of `herdr:waiting`, emitted with it; PiFi reads either (pi-herdr does not listen to it) |
 | `herdr:token` | `{ key, value?, ttlMs? }` | set (`value`) or clear (no `value`) the pane token `$key`: 1-32 letters, digits, `_` or `-`; values cut to 80 characters; TTL default and maximum one day, minimum one second. Tokens sent before the session starts are applied when it does |
 | `herdr:notify` | `{ title, body?, sound?, unlessFocused? }` | a Herdr notification (`sound`: `none` default, `done`, `request`); `unlessFocused` skips it while the pane is focused |
 | `herdr:zoom` | `{ active }` | zoom the pane while any zoom hold is active (restored afterwards, unless it was zoomed already) |

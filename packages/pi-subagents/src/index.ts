@@ -457,6 +457,11 @@ export default function subagents(pi: ExtensionAPI) {
   let backgroundCount = 0;
   /** Numbers each async call's herdr:background hold. */
   let holdCount = 0;
+  /** A hold on the herdr channel and its PiFi-neutral `agent:` twin, same payload. */
+  const emitHold = (channel: "herdr:background" | "herdr:waiting", data: unknown) => {
+    pi.events.emit(channel, data);
+    pi.events.emit(channel.replace("herdr:", "agent:"), data);
+  };
   /** Tasks waiting for a free slot (parallel) or their turn (chain), by sync/async. */
   const queued = { async: 0, sync: 0 };
   /** Independent calls still planning, before their tasks enter the queued roster. */
@@ -770,7 +775,7 @@ export default function subagents(pi: ExtensionAPI) {
       const names = labels();
       if (names !== sentLabels) {
         sentLabels = names;
-        safely(() => pi.events.emit("herdr:waiting", { active: true, label: names, id }));
+        safely(() => emitHold("herdr:waiting", { active: true, label: names, id }));
       }
     };
     let reason: "done" | "message" | "aborted";
@@ -814,7 +819,7 @@ export default function subagents(pi: ExtensionAPI) {
         // UI gone.
       }
       safely(() => pi.events.emit(WORKING_MESSAGE_EVENT, { owner: id }));
-      if (sentLabels !== undefined) safely(() => pi.events.emit("herdr:waiting", { active: false, id }));
+      if (sentLabels !== undefined) safely(() => emitHold("herdr:waiting", { active: false, id }));
     }
     if (reason !== "done" || owner.aborted) return {};
     return deliver();
@@ -1280,10 +1285,10 @@ export default function subagents(pi: ExtensionAPI) {
   const adoptCall = (call: ParkedCall) => {
     const owner = lifetime.signal;
     const hold = `subagents:${++holdCount}`;
-    const release = () => safely(() => pi.events.emit("herdr:background", { active: false, id: hold }));
+    const release = () => safely(() => emitHold("herdr:background", { active: false, id: hold }));
     const active: ActiveCall = { mode: call.mode, runs: call.runs, notStarted: () => call.notStarted, park: () => undefined, release };
     activeCalls.add(active);
-    safely(() => pi.events.emit("herdr:background", { active: true, label: `subagents (${call.runs.length || call.notStarted})`, id: hold }));
+    safely(() => emitHold("herdr:background", { active: true, label: `subagents (${call.runs.length || call.notStarted})`, id: hold }));
     const callId = `subagent-call:${holdCount}`;
     const callName = callLabel(call.mode, call.runs.map(runLabel));
     pendingCalls.set(callId, callName);
@@ -1745,8 +1750,8 @@ export default function subagents(pi: ExtensionAPI) {
           backgroundCount++;
           // Released by id: without one, pi-herdr ends the oldest hold, which may be another extension's.
           const hold = `subagents:${++holdCount}`;
-          safely(() => pi.events.emit("herdr:background", { active: true, label: `subagents (${items.length})`, id: hold }));
-          active.release = () => safely(() => pi.events.emit("herdr:background", { active: false, id: hold }));
+          safely(() => emitHold("herdr:background", { active: true, label: `subagents (${items.length})`, id: hold }));
+          active.release = () => safely(() => emitHold("herdr:background", { active: false, id: hold }));
           const callId = `subagent-call:${holdCount}`;
           const callName = callLabel(mode, items.map((i) => taskLabel(i.task, i.label)));
           pendingCalls.set(callId, callName);
@@ -1756,7 +1761,7 @@ export default function subagents(pi: ExtensionAPI) {
               backgroundCount--;
               activeCalls.delete(active);
               pendingCalls.delete(callId);
-              safely(() => pi.events.emit("herdr:background", { active: false, id: hold }));
+              safely(() => emitHold("herdr:background", { active: false, id: hold }));
               if (owner.signal.aborted) return;
               const unread = list.filter((run) => run && !consumedResults.has(run.id));
               const content = unread.length ? `${finishedHeadline(mode, unread)}\n\n${unread.map(resultText).join("\n\n---\n\n")}` : undefined;
@@ -1766,7 +1771,7 @@ export default function subagents(pi: ExtensionAPI) {
             .catch((error: unknown) => {
               backgroundCount--;
               activeCalls.delete(active);
-              safely(() => pi.events.emit("herdr:background", { active: false, id: hold }));
+              safely(() => emitHold("herdr:background", { active: false, id: hold }));
               pendingCalls.delete(callId);
               if (owner.signal.aborted) return;
               const content = `Subagent ${mode} failed: ${error instanceof Error ? error.message : String(error)}`;

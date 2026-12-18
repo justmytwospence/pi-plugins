@@ -747,7 +747,7 @@ export default function piHerdr(pi: ExtensionAPI, dependencies: HerdrDependencie
     },
     deliver,
     hold: (rec, on) => {
-      const held = safely(() => pi.events.emit("herdr:background", on ? { active: true, label: `${rec.peer ? "agent" : "child"} ${rec.name}`, id: `child:${rec.name}` } : { active: false, id: `child:${rec.name}` }), on);
+      const held = safely(() => { const hold = on ? { active: true, label: `${rec.peer ? "agent" : "child"} ${rec.name}`, id: `child:${rec.name}` } : { active: false, id: `child:${rec.name}` }; pi.events.emit("herdr:background", hold); pi.events.emit("agent:background", hold); }, on);
       if (on && held) external(rec, "running", { summary: rec.peer ? `awaiting ${rec.name}'s reply${rec.machine ? ` on ${rec.machine}` : ""}` : "awaiting its reply" });
       return held;
     },

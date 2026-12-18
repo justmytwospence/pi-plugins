@@ -161,6 +161,7 @@ describe("pi-bg", () => {
     expect(r).toMatch(/Started build/);
     const hold = x.emitted.find((e) => e.channel === "herdr:background" && e.data.active);
     expect(hold?.data.label).toBe("build");
+    expect(x.emitted.find((e) => e.channel === "agent:background" && e.data.active)?.data).toEqual(hold?.data);
     // The pill under the prompt, not a footer status, shows it in the TUI.
     expect(x.status.get("bg")).toBeUndefined();
     expect(x.widgetLines()).toEqual([" ○ 1 task"]);

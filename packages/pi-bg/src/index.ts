@@ -19,10 +19,12 @@
 //
 // Other extensions, through pi.events (all optional; without listeners nothing happens):
 //   emits  herdr:background {active,label,id}  while an agent job runs that will wake the agent
-//                                              (pi-herdr shows it as the pane token $bg)
+//                                              (pi-herdr shows it as the pane token $bg);
+//                                              agent:background is its PiFi-neutral twin, emitted with it
 //          herdr:waiting {active,label,id}     while a turn is kept open only to wait (bg_wait, or a
 //                                              job at the turn's end); label names what it waits
-//                                              on (pi-herdr shows it as the pane token $wait)
+//                                              on (pi-herdr shows it as the pane token $wait);
+//                                              agent:waiting is its PiFi-neutral twin, emitted with it
 //          herdr:notify {title,body,sound,unlessFocused}  when a task the user started ends
 //          herdr:split {command,cwd}           /bg's "follow in a herdr split" (when pi-herdr answers herdr:probe)
 //          bg:tasks {tasks}                    a snapshot after every change (with `progress` when known)
@@ -473,6 +475,7 @@ export default function piBg(pi: ExtensionAPI) {
   const emit = (channel: string, data: unknown) => {
     try {
       pi.events.emit(channel, data);
+      if (channel === "herdr:background" || channel === "herdr:waiting") pi.events.emit(channel.replace("herdr:", "agent:"), data);
     } catch {
       // A failing listener must not break us.
     }

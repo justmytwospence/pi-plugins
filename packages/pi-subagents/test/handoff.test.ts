@@ -189,6 +189,7 @@ test.each(["after adoption", "while parked"])("a reload hands a running async ru
   expect(isParked(id)).toBe(true);
   // The old runtime let go of its herdr hold while it still could; the new one holds its own.
   expect(first.events.filter((e) => e.name === "herdr:background").map((e) => e.data.active)).toEqual([true, false]);
+  expect(first.events.filter((e) => e.name === "agent:background")).toEqual(first.events.filter((e) => e.name === "herdr:background").map((e) => ({ ...e, name: "agent:background" })));
   // Parked, its record still saying running does not read as lost.
   expect(recordedStatus({ id, status: "running" })).toBe("running");
 
