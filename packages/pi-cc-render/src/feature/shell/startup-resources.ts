@@ -1290,14 +1290,15 @@ export function buildModelsSection(
 	const now = waterfall?.now ?? Date.now();
 	const rank = (provider: string) => { const index = rungOf(provider); return index < 0 ? ladder.length : index; };
 	const ordered = [...providers].sort(([a], [b]) => rank(a) - rank(b) || compareNames(a, b));
-	const groups: ResourceGroup[] = ordered.map(([provider, list]) => {
+	// Each group with its waterfall rank, so a hybrid rung sits at its place in the order too.
+	const placed: Array<{ rank: number; group: ResourceGroup }> = ordered.map(([provider, list]) => {
 		const marks = list.map((model) => (isCurrent(model) ? CURRENT_MARK : undefined));
 		const prefixes = list.map((model) => (favoriteKeys.has(key(model)) ? FAVORITE_MARK : undefined));
 		const index = rungOf(provider);
 		const rung = index < 0 ? undefined : rungs[index];
 		const note = rung ? rungNote(rung, now) : undefined;
 		const skipped = rung !== undefined && rung.state !== "available";
-		return {
+		return { rank: rank(provider), group: {
 			label: index < 0 ? provider : `${index + 1} ${provider}${note ? ` · ${note}` : ""}`,
 			// A provider's model count says nothing worth the space; the section heading keeps the total.
 			uncounted: true,
@@ -1310,10 +1311,11 @@ export function buildModelsSection(
 			right: list.map((model) => formatContextWindow(model.contextWindow)),
 			...(marks.some(Boolean) ? { marks } : {}),
 			...(prefixes.some(Boolean) ? { prefixes } : {}),
-		};
+		} };
 	});
-	// An enabled hybrid family: one tier ladder across providers, after the provider groups. It takes the
-	// waterfall rung `hybrid:<id>` when there is one (numbered, noted, and dimmed unless it is available).
+	// An enabled hybrid family: one tier ladder across providers. With a waterfall rung `hybrid:<id>` it takes
+	// that rung's place in the order (numbered, noted, and dimmed unless it is available); without one it
+	// follows the provider groups.
 	const quotaOut = exhaustedProviders(rungs);
 	for (const hybrid of families.hybrids.filter((candidate) => candidate.enabled)) {
 		const rows: ModelEntry[] = [];
@@ -1325,10 +1327,10 @@ export function buildModelsSection(
 		const rungKey = `hybrid:${hybrid.id}`;
 		const rung = rungs.find((candidate) => candidate.provider === rungKey);
 		const index = ladder.findIndex((candidate) => candidate.provider === rungKey);
-		const note = rung ? rungNote(rung, Date.now()) : undefined;
+		const note = rung ? rungNote(rung, now) : undefined;
 		const dim = hybridBlocked(families, hybrid, quotaOut) || (rung !== undefined && rung.state !== "available");
 		const marks = rows.map((model) => (isCurrent(model) ? CURRENT_MARK : undefined));
-		groups.push({
+		placed.push({ rank: index < 0 ? ladder.length + 1 : index, group: {
 			label: index < 0 ? hybrid.name : `${index + 1} ${hybrid.name}${note ? ` · ${note}` : ""}`,
 			uncounted: true,
 			...(dim ? { tones: rows.map(() => "dim") } : {}),
@@ -1336,8 +1338,10 @@ export function buildModelsSection(
 			actions: rows.map((model) => ({ kind: "model", provider: model.provider, id: model.id })),
 			right: rows.map((model) => formatContextWindow(model.contextWindow)),
 			...(marks.some(Boolean) ? { marks } : {}),
-		});
+		} });
 	}
+	// Stable: equal ranks (unranked providers) keep their alphabetical order.
+	const groups = placed.sort((a, b) => a.rank - b.rank).map((entry) => entry.group);
 	// System 1's judgment models, in its waterfall order; they are not chat models, so they are not counted.
 	if (system1?.length) {
 		groups.push({

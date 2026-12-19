@@ -503,7 +503,14 @@ describe("startup resources", () => {
       expect(plain.count).toBe(3);
 
       const ranked = buildModelsSection(available, [], undefined, { rungs: rungs("available"), now: 0 })!;
-      expect(ranked.groups.map((candidate) => candidate.label)).toEqual(["2 anthropic", "3 openai", "1 Astra-Opus"]);
+      expect(ranked.groups.map((candidate) => candidate.label)).toEqual(["1 Astra-Opus", "2 anthropic", "3 openai"]);
+      const middle = [rungs("available")[1], rungs("available")[0], rungs("available")[2]] as never;
+      expect(buildModelsSection(available, [], undefined, { rungs: middle, now: 0 })!.groups.map((candidate) => candidate.label))
+        .toEqual(["1 anthropic", "2 Astra-Opus", "3 openai"]);
+      // Before the first assessment, the configured order places it too.
+      const order = [{ provider: "hybrid:astra-opus", model: "gpt-6.3-astra" }, { provider: "anthropic", model: "claude-opus-5-5" }, { provider: "openai", model: "gpt-6.1-sol" }];
+      expect(buildModelsSection(available, [], undefined, { order, now: 0 })!.groups.map((candidate) => candidate.label))
+        .toEqual(["1 Astra-Opus", "2 anthropic", "3 openai"]);
       expect(ranked.groups.find((candidate) => candidate.label === "1 Astra-Opus")!.tones).toBeUndefined();
 
       const blocked = buildModelsSection(available, [], undefined, { rungs: rungs("exhausted", "exhausted"), now: 0 })!;
