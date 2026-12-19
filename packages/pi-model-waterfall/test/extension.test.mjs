@@ -395,6 +395,19 @@ describe("hybrid waterfall rung", () => {
     assert.equal(queryWaterfall(f.pi.events).physical.provider, "anthropic");
     assert.match(queryWaterfall(f.pi.events).skipped[0].reason, /^openai: .*100% used/);
   });
+  it("yields at 80% on either provider, leaving that provider's own rung and members available", async () => {
+    families(); policy = { order: ["hybrid:astra-opus", "anthropic", "openai"] };
+    claude = quota("anthropic", 85);
+    const f = fixture(hybridModels()); await settle(f);
+    assert.equal(f.pi.setModel.mock.calls.length, 0);
+    assert.equal(queryWaterfall(f.pi.events).physical.provider, "anthropic");
+    assert.match(queryWaterfall(f.pi.events).skipped[0].reason, /^anthropic: .*85% used \(80% hybrid threshold\)/);
+    await vi.waitFor(() => assert.ok(queryWaterfall(f.pi.events).rungs));
+    const [hybrid, anthropic] = queryWaterfall(f.pi.events).rungs;
+    assert.equal(hybrid.state, "exhausted");
+    assert.deepEqual(hybrid.members.map(m => m.state), ["available", "available"]);
+    assert.equal(anthropic.state, "available");
+  });
   it("is unknown, and skipped, when the hybrid is missing or switched off", async () => {
     policy = { order: ["hybrid:astra-opus", "openai"] };
     let f = fixture(hybridModels()); await settle(f);

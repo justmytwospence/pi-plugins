@@ -24,10 +24,10 @@ A project order replaces the global order; a missing file or field retains the l
 
 ## Hybrid rungs
 
-An `order` entry `hybrid:<id>` names a hybrid family from `model-families.json` (see [pi-model-families](https://pi-plugins.vercel.app/plugins/pi-model-families/)). It is chosen only when **every provider the hybrid spans** passes the usual checks: with `astra-opus`, both the OpenAI and the Anthropic subscription must be verified, with every window known and below 95%. It then starts the session on the hybrid's top model (Astra).
+An `order` entry `hybrid:<id>` names a hybrid family from `model-families.json` (see [pi-model-families](https://pi-plugins.vercel.app/plugins/pi-model-families/)). It is chosen only when **every provider the hybrid spans** passes the usual checks: with `astra-opus`, both the OpenAI and the Anthropic subscription must be verified, with every window known and below **80%**, not the 95% a provider rung uses. A hybrid draws on two subscriptions at once, so it yields early: once either is at 80%, the session falls through to the next rung (Opus alone, say) while that provider still has room. It then starts the session on the hybrid's top model (Astra).
 
 ```json
 { "order": ["hybrid:astra-opus", "anthropic", "openai", "google-ai-ultra"] }
 ```
 
-A hybrid that is not defined, or is switched off, is `unknown` and skipped; it is not a configuration error. `/waterfall` lists the rung with one indented line per provider it gates on. The snapshot carries the rung as `provider: "hybrid:<id>"` with its per-provider `members`, and pi-subagents, pi-plan-mode and the splash read an `exhausted` member to switch the hybrid off while the session runs. The Anthropic check binds the gate model's own family window (an Opus window for Opus, not a Fable one).
+A hybrid that is not defined, or is switched off, is `unknown` and skipped; it is not a configuration error. `/waterfall` lists the rung with one indented line per provider it gates on. The snapshot carries the rung as `provider: "hybrid:<id>"` with its per-provider `members`, and pi-subagents, pi-plan-mode and the splash switch the hybrid off while the session runs when the rung itself is `exhausted` (a member at 80%) or a member is (its provider at 95%). Members report their provider's own 95% state, so a hybrid that yields does not take its providers out of subagent routing. The Anthropic check binds the gate model's own family window (an Opus window for Opus, not a Fable one).

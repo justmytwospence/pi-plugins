@@ -560,8 +560,10 @@ export function exhaustedProviders(rungs: readonly QuotaRung[] | undefined): Set
   return out;
 }
 
-/** Whether any provider of a member's route is exhausted: a hybrid needs every provider it spans. */
+/** Whether the hybrid is out of quota: its own rung, or any provider of a member's route, is exhausted. */
 export function hybridBlocked(table: FamilyTable, hybrid: ResolvedHybrid, exhausted: ReadonlySet<string>): boolean {
+  // The waterfall reports the hybrid's own rung (`hybrid:<id>`) exhausted at its tighter threshold.
+  if (exhausted.has(`hybrid:${hybrid.id}`)) return true;
   return hybrid.members.some((member) =>
     table.routes.find((route) => route.id === member.route)?.providers.some((provider) => exhausted.has(provider)),
   );

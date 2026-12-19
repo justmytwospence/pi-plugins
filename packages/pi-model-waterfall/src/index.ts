@@ -2,7 +2,7 @@ import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { clampThinkingLevel } from "@earendil-works/pi-ai";
 import { neonQuotaIssue, neonQuotaVariant, createProviderUsageCollector, MUSE_NO_USAGE_REASON, readCodexUsage, readGoogleAiUltraToken, readPiAnthropicUsage, type ProviderUsage, type UsageSource } from "@justmytwospence/pi-subscription-usage";
-import { chooseWaterfall, inspectAllowance, forPhysicalModel, DEFAULT_WATERFALL_ORDER, HYBRID_RUNG, SUPPORTED_WATERFALL_MODELS, type ResolvedRung, type WaterfallCandidate, type WaterfallEntry, type WaterfallProvider } from "./decision.ts";
+import { chooseWaterfall, inspectAllowance, HYBRID_THRESHOLD, forPhysicalModel, DEFAULT_WATERFALL_ORDER, HYBRID_RUNG, SUPPORTED_WATERFALL_MODELS, type ResolvedRung, type WaterfallCandidate, type WaterfallEntry, type WaterfallProvider } from "./decision.ts";
 import { TIERS, familyName, hybridTierModels, loadFamilyTable, type ModelInfo } from "./model-families.ts";
 import { loadWaterfallConfig } from "./config.ts";
 import { WATERFALL_CHANNEL, type WaterfallRequest, type WaterfallRung, type WaterfallSnapshot } from "./waterfall-contract.ts";
@@ -44,13 +44,18 @@ export function resolveRungs(order: readonly WaterfallEntry[], registry: { getAl
   });
 }
 
-/** Classify one checked rung for display: why it would or would not be chosen now. */
-export function rungState(candidate: WaterfallCandidate, now: number): WaterfallRung {
+/**
+ * Classify one checked rung for display: why it would or would not be chosen now. A hybrid's members
+ * report their provider's own state (95%), which other plugins read as provider exhaustion; the hybrid
+ * itself is exhausted once any member reaches HYBRID_THRESHOLD.
+ */
+export function rungState(candidate: WaterfallCandidate, now: number, threshold?: number): WaterfallRung {
   if (candidate.parts) {
     const members = candidate.parts.map(part => rungState(part, now));
+    const gates = candidate.parts.map(part => ({ ...rungState(part, now, HYBRID_THRESHOLD), provider: part.provider }));
     const base = { provider: candidate.rung ?? candidate.provider, model: candidate.model, members };
     const tightest = members.flatMap(member => member.tightest ? [member.tightest] : []).sort((a, b) => b.used - a.used)[0];
-    const exhausted = members.filter(member => member.state === "exhausted");
+    const exhausted = gates.filter(member => member.state === "exhausted");
     const prefixed = (member: WaterfallRung) => member.reason ? `${member.provider}: ${member.reason}` : undefined;
     if (exhausted.length) {
       const resets = exhausted.flatMap(member => member.resetAt === undefined ? [] : [member.resetAt]);
@@ -67,7 +72,7 @@ export function rungState(candidate: WaterfallCandidate, now: number): Waterfall
     return { provider, model, state: "unknown", reason };
   }
   if (candidate.noUsage) return { provider, model, state: "available" };
-  const inspected = inspectAllowance(candidate.reading, now);
+  const inspected = inspectAllowance(candidate.reading, now, threshold);
   // Scoped blocking metadata describes Google's binding allowance, not inference rejection.
   const { blockingQuota, ...state } = inspected;
   return { provider, model, ...state, ...(provider === "google" && blockingQuota ? { blockingQuota } : {}) };

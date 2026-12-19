@@ -4,7 +4,8 @@ export const WATERFALL_CHANNEL = "pi-plugins.model-waterfall.v1";
 export interface WaterfallRung {
   provider: string;
   model: string;
-  /** available: would be chosen now; exhausted: an applicable window is at 95% or more;
+  /** available: would be chosen now; exhausted: an applicable window is at 95% or more (a hybrid
+   * rung: any member's at 80% or more, while its members keep their own 95% state);
    * disabled: deliberately not a candidate; unknown: credentials or quota cannot be verified. */
   state: "available" | "exhausted" | "disabled" | "unknown";
   reason?: string;

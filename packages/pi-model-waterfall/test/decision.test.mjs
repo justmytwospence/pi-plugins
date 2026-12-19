@@ -100,6 +100,13 @@ describe("subscription waterfall decision", () => {
     assert.equal(decision.chosen?.provider, "google");
     assert.equal(decision.skipped[0].provider, "hybrid:astra-opus");
     assert.match(decision.skipped[0].reason, /^anthropic: week allowance is 96% used/);
+    // A hybrid yields at 80% on either member, while that provider's own rung stays eligible up to 95%.
+    const tight = hybrid(candidate("openai", [window(80)]), candidate("anthropic", [window(10)]));
+    const fallback = chooseWaterfall([tight, candidate("openai", [window(80)])], now);
+    assert.equal(fallback.chosen?.provider, "openai");
+    assert.equal(fallback.chosen?.rung, undefined);
+    assert.match(fallback.skipped[0].reason, /^openai: 5h allowance is 80% used \(80% hybrid threshold\)/);
+    assert.equal(chooseWaterfall([hybrid(candidate("openai", [window(79)]), candidate("anthropic", [window(79)]))], now).chosen?.rung, "hybrid:astra-opus");
     const unverified = hybrid(candidate("openai", [window(10)]), candidate("anthropic", [window(10)], false));
     assert.match(chooseWaterfall([unverified], now).skipped[0].reason, /^anthropic: /);
   });

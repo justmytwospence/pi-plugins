@@ -274,6 +274,9 @@ describe("hybrid families", () => {
       expect(hybridBlocked(table, table.hybrids[0]!, new Set([provider]))).toBe(true);
     }
     expect(hybridBlocked(table, table.hybrids[0]!, new Set(["google"]))).toBe(false);
+    // The waterfall's own hybrid rung, exhausted at its tighter threshold, blocks it too.
+    expect(hybridBlocked(table, table.hybrids[0]!, new Set(["hybrid:astra-opus"]))).toBe(true);
+    expect(activeHybrid(table, "openai", "gpt-6.3-astra", new Set(["hybrid:astra-opus"]))).toBeUndefined();
   });
   it("reads exhausted rungs and their members", () => {
     expect([...exhaustedProviders([

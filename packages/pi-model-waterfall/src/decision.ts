@@ -19,6 +19,13 @@ export function waterfallModels(order: readonly WaterfallProvider[]) {
 /** An `order` entry: a supported provider, or `hybrid:<id>` naming a hybrid family from model-families.json. */
 export type WaterfallEntry = WaterfallProvider | `hybrid:${string}`;
 export const HYBRID_RUNG = /^hybrid:[a-z0-9][a-z0-9-]*$/;
+/** A provider rung is skipped once an applicable window reaches this percentage. */
+export const PROVIDER_THRESHOLD = 95;
+/**
+ * A hybrid rung is skipped once any member's window reaches this, earlier than a provider rung:
+ * it draws on two subscriptions at once, so it yields while each still has room on its own.
+ */
+export const HYBRID_THRESHOLD = 80;
 /** One configured rung with the models it gates on; a hybrid's gates are one model per member provider. */
 export interface ResolvedRung {
   /** The provider, or `hybrid:<id>`. */
@@ -66,7 +73,7 @@ export type AllowanceInspection = {
   /** The most-used applicable window, once every window is validated. */
   tightest?: { label: string; used: number };
 };
-export function inspectAllowance(reading: ProviderUsage | undefined, now: number): AllowanceInspection {
+export function inspectAllowance(reading: ProviderUsage | undefined, now: number, threshold = PROVIDER_THRESHOLD): AllowanceInspection {
   const unknown = (reason: string): AllowanceInspection => ({ state: "unknown", reason });
   if (!reading || reading.state !== "ready") return unknown(reading?.reason ?? "Subscription allowance is unavailable.");
   if (reading.observedAt === undefined || !Number.isFinite(reading.observedAt) || reading.observedAt > now + 30_000 ||
@@ -82,10 +89,11 @@ export function inspectAllowance(reading: ProviderUsage | undefined, now: number
   // Validate every applicable observation before claiming exhaustion/reset metadata.
   const peak = reading.windows.reduce((max, window) => window.used! > max.used! ? window : max);
   const tightest = { label: peak.label, used: peak.used! };
-  const spent = reading.windows.filter(window => window.used! >= 95);
+  const spent = reading.windows.filter(window => window.used! >= threshold);
   const first = spent[0];
   if (first) {
-    return { state: "exhausted", reason: `${first.label} allowance is ${first.used}% used (95% waterfall threshold).`,
+    const kind = threshold === PROVIDER_THRESHOLD ? "waterfall" : "hybrid";
+    return { state: "exhausted", reason: `${first.label} allowance is ${first.used}% used (${threshold}% ${kind} threshold).`,
       resetAt: Math.max(...spent.map(window => window.reset!)),
       ...(first.scope ? { blockingQuota: { scope: first.scope, label: first.label } } : {}), tightest };
   }
@@ -95,23 +103,23 @@ export function inspectAllowance(reading: ProviderUsage | undefined, now: number
 }
 
 /** Compatibility wrapper used by selection; inspection also supplies display state. */
-export function evaluateAllowance(reading: ProviderUsage | undefined, now: number): string | undefined {
-  return inspectAllowance(reading, now).reason;
+export function evaluateAllowance(reading: ProviderUsage | undefined, now: number, threshold = PROVIDER_THRESHOLD): string | undefined {
+  return inspectAllowance(reading, now, threshold).reason;
 }
 
-/** Why a candidate is not eligible, or undefined when it is. A hybrid needs every part eligible. */
-export function candidateReason(candidate: WaterfallCandidate, now: number): string | undefined {
+/** Why a candidate is not eligible, or undefined when it is. A hybrid needs every part eligible, below HYBRID_THRESHOLD. */
+export function candidateReason(candidate: WaterfallCandidate, now: number, threshold = PROVIDER_THRESHOLD): string | undefined {
   if (candidate.parts) {
     for (const part of candidate.parts) {
-      const reason = candidateReason(part, now);
+      const reason = candidateReason(part, now, HYBRID_THRESHOLD);
       if (reason) return `${part.provider}: ${reason}`;
     }
     return undefined;
   }
-  return !candidate.verified ? candidate.reason ?? "Subscription routing is not verified." : candidate.noUsage ? undefined : evaluateAllowance(candidate.reading, now);
+  return !candidate.verified ? candidate.reason ?? "Subscription routing is not verified." : candidate.noUsage ? undefined : evaluateAllowance(candidate.reading, now, threshold);
 }
 
-/** The first verified rung with all of its applicable windows below 95% wins. */
+/** The first verified rung with all of its applicable windows below its threshold (95%, or 80% for a hybrid) wins. */
 export function chooseWaterfall(candidates: readonly WaterfallCandidate[], now: number): WaterfallDecision {
   const skipped: WaterfallDecision["skipped"] = [];
   for (const candidate of candidates) {
