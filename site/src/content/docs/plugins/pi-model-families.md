@@ -17,7 +17,7 @@ plugin: pi-model-families
 
 ## How families are ranked
 
-Each route (plain Gemini, Antigravity Gemini, Antigravity Claude, Anthropic, OpenAI, Muse Code) lists its families in preference order with the tiers each fills. A new generation of a known family is picked up with no change. Provider route and ID shape are part of the table, so an Antigravity model never becomes a direct API pick.
+Each route (plain Gemini, Antigravity Gemini, Antigravity Claude, Anthropic, OpenAI, Muse Code) lists its families in preference order with the tiers each fills. A new generation of a known family is picked up with no change. Google dropped version numbers with Helium, so a Gemini family can be marked `unnumbered` (Helium, ranked ahead of Hydrogen): its bare ID (`gemini-helium`) is a release, newer than any numbered one, while a bare alias of another family (`gemini-flash`) never routes. Discovery only sees numbered IDs. Provider route and ID shape are part of the table, so an Antigravity model never becomes a direct API pick.
 
 Within the chosen family, the newest registered numeric generation wins regardless of the parent model's generation, on the same provider and route. Older registered candidates remain available as fallbacks. This plugin does not change Pi's main enabled-model scope.
 

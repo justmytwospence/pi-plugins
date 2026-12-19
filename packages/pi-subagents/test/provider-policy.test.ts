@@ -37,6 +37,13 @@ test("plain and Antigravity Gemini are distinct stable, numeric-only Google rout
   expect(offered(ag, agIds, "premium")).toEqual(["antigravity-gemini-4-carbon"]);
 });
 
+test("unnumbered Helium leads the balanced Gemini tier, ahead of Hydrogen; bare aliases stay out", () => {
+  const ids = ["gemini-3.8-flash", "gemini-4-hydrogen", "gemini-helium", "gemini-flash", "gemini-helium-latest", "gemini-4-neon"];
+  expect(offered("google-ai-ultra/gemini-4-neon", ids, "balanced")).toEqual(["gemini-helium", "gemini-4-hydrogen", "gemini-3.8-flash"]);
+  const agIds = ["antigravity-gemini-helium", "antigravity-gemini-4-hydrogen", "antigravity-gemini-3.8-flash"];
+  expect(offered("google/antigravity-gemini-4-neon", agIds, "fast")).toEqual(agIds);
+});
+
 test("Antigravity Claude stays under google and never assumes a premium Fable", () => {
   const parent = "google/antigravity-claude-opus-5-5";
   expect(providerPolicy(parent, table)).toMatchObject({ profileProvider: "anthropic" });

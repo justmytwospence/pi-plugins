@@ -4,7 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   BUILTIN_ROUTES, type FamiliesFile, type ModelInfo, activeHybrid, exhaustedProviders, hybridBlocked, hybridTierModels, setHybridEnabled, parentRoute, compareGeneration, confirmFamily, derivePairs, describeTable, familyOf, familyTable,
-  ignoreFamily, isIgnoredModel, loadFamilyTable, markSeen, modelFamiliesPath, parseId, readFamiliesFile, routeOf, tierModels, writeFamiliesFile,
+  formatId, ignoreFamily, isIgnoredModel, loadFamilyTable, markSeen, modelFamiliesPath, parseId, readFamiliesFile, routeOf, tierModels, writeFamiliesFile,
 } from "../src/model-families.ts";
 
 const m = (provider: string, id: string, input = 0, output = 0): ModelInfo => ({ provider, id, cost: { input, output } });
@@ -38,6 +38,21 @@ describe("ids and routes", () => {
     expect(parseId(route("anthropic"), "claude-opus-5-5")).toEqual({ family: "opus", generation: [5, 5] });
     expect(compareGeneration([4], [3, 8])).toBeGreaterThan(0);
   });
+  it("admits unnumbered Gemini ids as newer than any numbered generation", () => {
+    expect(parseId(route("google/gemini"), "gemini-helium")).toEqual({ family: "helium", generation: [] });
+    expect(parseId(route("google/antigravity-gemini"), "antigravity-gemini-helium")).toEqual({ family: "helium", generation: [] });
+    // Only a family marked unnumbered: a bare "gemini-flash" is a moving alias, not a release.
+    for (const id of ["gemini-helium-latest", "gemini-helium-preview", "gemini-helium-2", "gemini-flash", "gemini-pro"])
+      expect(parseId(route("google/gemini"), id), id).toBeUndefined();
+    expect(parseId(route("google/antigravity-gemini"), "antigravity-gemini-hydrogen")).toBeUndefined();
+    expect(parseId(route("anthropic"), "claude-opus")).toBeUndefined();
+    expect(compareGeneration([], [9, 9])).toBeGreaterThan(0);
+    expect(compareGeneration([4], [])).toBeLessThan(0);
+    expect(compareGeneration([], [])).toBe(0);
+    expect(formatId(route("google/gemini"), "helium", [])).toBe("gemini-helium");
+    expect(formatId(route("google/gemini"), "neon", [4])).toBe("gemini-4-neon");
+    expect(formatId(route("anthropic"), "opus", [])).toBe("claude-opus");
+  });
   it("sends each google id to its own route", () => {
     expect(routeOf(BUILTIN_ROUTES, "google", "antigravity-claude-opus-5-5")?.id).toBe("google/antigravity-claude");
     expect(routeOf(BUILTIN_ROUTES, "google", "antigravity-gemini-4-argon")?.id).toBe("google/antigravity-gemini");
@@ -68,7 +83,7 @@ describe("discovery", () => {
       ["hydrogen", ["fast", "balanced"], "priced like Flash"],
     ]);
     const placed = table.routes[0]!.families.map((f) => `${f.id}:${f.source}`);
-    expect(placed).toEqual(["neon:builtin", "pro:builtin", "carbon:provisional", "hydrogen:provisional", "flash:builtin"]);
+    expect(placed).toEqual(["neon:builtin", "pro:builtin", "helium:builtin", "carbon:provisional", "hydrogen:provisional", "flash:builtin"]);
   });
   it("skips families below the route's newest generation and ignored families", () => {
     const withIgnored = familyTable([
@@ -129,6 +144,25 @@ describe("tiers and pairs", () => {
     expect(tierModels(table, "anthropic/claude-opus-5-5", anthropic, "balanced")).toEqual(["anthropic/claude-sonnet-5-5"]);
     expect(tierModels(table, "lmstudio/qwen", anthropic, "fast")).toEqual([]);
   });
+  it("prefers Helium over Hydrogen where it exists, and keeps Hydrogen where it does not", () => {
+    const withHelium = [...google, m("google", "gemini-helium", 1.5, 7.5), m("google", "antigravity-gemini-helium")];
+    const helium = familyTable(withHelium);
+    expect(tierModels(helium, "google/gemini-4-neon", withHelium, "balanced")).toEqual([
+      "google/gemini-helium", "google/gemini-4-hydrogen", "google/gemini-3.8-flash",
+    ]);
+    expect(tierModels(helium, "google/antigravity-gemini-4-neon", withHelium, "fast")[0]).toBe("google/antigravity-gemini-helium");
+    expect(helium.routes.find((r) => r.id === "google/antigravity-gemini")!.families.find((f) => f.id === "helium")!.price).toBe(9);
+    expect(helium.discoveries).toEqual([]);
+    // Ultra lists Helium; Antigravity does not yet, so it keeps Hydrogen.
+    const ultraOnly = [...google, m("google-ai-ultra", "gemini-helium", 1.5, 7.5)];
+    expect(tierModels(familyTable(ultraOnly), "google/antigravity-gemini-4-neon", ultraOnly, "balanced")[0]).toBe("google/antigravity-gemini-4-hydrogen");
+    expect(tierModels(familyTable(ultraOnly), "google-ai-ultra/gemini-4-neon", ultraOnly, "balanced")).toEqual(["google-ai-ultra/gemini-helium"]);
+  });
+  it("discovers numbered families only, never an unnumbered alias", () => {
+    const odd = [...google, m("google", "gemini-xenon", 1.5, 7.5)];
+    expect(familyTable(odd).discoveries).toEqual([]);
+    expect(familyTable([...google, m("google", "gemini-4-xenon", 1.5, 7.5), m("google", "gemini-helium", 1.5, 7.5)]).discoveries.map((d) => d.family)).toEqual(["xenon"]);
+  });
   it("orders numeric generations newest first regardless of parent, without crossing providers", () => {
     const siblings = [...openai, m("openai", "gpt-6.2-sol"), m("openai", "gpt-6.9-sol"), m("openai", "gpt-6.10-sol"), m("openai-codex", "gpt-7-sol")];
     const expected = ["openai/gpt-6.10-sol", "openai/gpt-6.9-sol", "openai/gpt-6.2-sol", "openai/gpt-6.1-sol", "openai/gpt-6-sol"];
@@ -149,11 +183,11 @@ describe("tiers and pairs", () => {
       ["openai/astraplan-terra", "Astra plan, Terra build", ["openai"]],
       ["openai/solplan", "Sol plan, Terra build", ["openai"]],
       ["google/carbonplan", "Carbon plan, Neon build", ["google/antigravity-gemini", "google/gemini"]],
-      ["google/carbonplan-hydrogen", "Carbon plan, Hydrogen build", ["google/antigravity-gemini", "google/gemini"]],
-      ["google/neonplan", "Neon plan, Hydrogen build", ["google/antigravity-gemini", "google/gemini"]],
+      ["google/carbonplan-helium", "Carbon plan, Helium build", ["google/antigravity-gemini", "google/gemini"]],
+      ["google/neonplan", "Neon plan, Helium build", ["google/antigravity-gemini", "google/gemini"]],
       ["google-ai-ultra/carbonplan", "Carbon plan, Neon build", ["google/gemini"]],
-      ["google-ai-ultra/carbonplan-hydrogen", "Carbon plan, Hydrogen build", ["google/gemini"]],
-      ["google-ai-ultra/neonplan", "Neon plan, Hydrogen build", ["google/gemini"]],
+      ["google-ai-ultra/carbonplan-helium", "Carbon plan, Helium build", ["google/gemini"]],
+      ["google-ai-ultra/neonplan", "Neon plan, Helium build", ["google/gemini"]],
     ]);
   });
   it("excludes provisional families and honors user pair overrides", () => {

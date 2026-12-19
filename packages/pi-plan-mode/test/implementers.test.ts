@@ -126,6 +126,28 @@ test("Carbon stays on its Antigravity lane", () => {
   );
 });
 
+test("Neon and Carbon offer Helium ahead of Hydrogen where it is registered", () => {
+  assert.deepEqual(
+    ids(
+      "google-ai-ultra/gemini-4-neon",
+      catalog("google-ai-ultra/gemini-4-neon", "google-ai-ultra/gemini-4-hydrogen", "google-ai-ultra/gemini-helium"),
+    ),
+    ["google-ai-ultra/gemini-helium"],
+  );
+  assert.deepEqual(
+    ids(
+      "google-ai-ultra/gemini-4-carbon",
+      catalog(
+        "google-ai-ultra/gemini-4-carbon",
+        "google-ai-ultra/gemini-4-neon",
+        "google-ai-ultra/gemini-4-hydrogen",
+        "google-ai-ultra/gemini-helium",
+      ),
+    ),
+    ["google-ai-ultra/gemini-4-neon", "google-ai-ultra/gemini-helium"],
+  );
+});
+
 test("a route's pairs override picks the one-tier-down worker", () => {
   const dir = mkdtempSync(join(tmpdir(), "implementers-families-"));
   const previous = process.env.PI_CODING_AGENT_DIR;

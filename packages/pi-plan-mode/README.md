@@ -94,8 +94,8 @@ You plan on the model you are on. At approval you choose who implements, as Clau
 | Opus | Sonnet | Haiku |
 | Astra | Sol | Terra |
 | Sol | Terra | Luna |
-| Carbon | Neon | Hydrogen |
-| Neon | Hydrogen | Flash-lite or the next fast family |
+| Carbon | Neon | Helium (else Hydrogen) |
+| Neon | Helium (else Hydrogen) | Flash-lite or the next fast family |
 
 If your model belongs to an enabled hybrid family (see pi-model-families) whose providers all have quota, its tiers offer the workers first, across providers (Astra offers Opus, then Sonnet). A worker is the newest available generation of its family on your model's provider and route (preferring your model's generation); a tier with no available model is skipped. Sonnet, Terra and the other balanced or fast models implement on themselves. Provisional (newly discovered) families are never offered until confirmed with `/families`, and a route's `pairs` override in `model-families.json` picks the one-tier-down family.
 

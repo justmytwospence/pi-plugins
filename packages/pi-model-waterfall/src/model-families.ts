@@ -15,6 +15,11 @@ export interface FamilyDef {
   id: string;
   name?: string;
   tiers: Tier[];
+  /**
+   * Its ids carry no version number ("gemini-helium"): Google dropped them with Helium. Without this an
+   * unnumbered id is a moving alias ("gemini-flash") and never routes.
+   */
+  unnumbered?: boolean;
 }
 export interface PairOverride {
   planner: string;
@@ -29,10 +34,10 @@ export interface RouteDef {
   profileProvider: string;
   /** Route membership: the model id starts with this. */
   prefix: string;
-  /** Regex source with named groups `family` and `gen`. */
+  /** Regex source with named groups `family` and `gen`; `gen` is optional where a family is `unnumbered`. */
   match: string;
   genSeparator: "." | "-";
-  /** "gemini-{gen}-{family}"; used to find the API twin that prices a subscription route. */
+  /** "gemini-{gen}-{family}"; used to find the API twin that prices a subscription route (see formatId). */
   format: string;
   /** Route id whose models price this route's (Antigravity to API). */
   priceFrom?: string;
@@ -77,6 +82,7 @@ export interface ResolvedFamily {
   tiers: Tier[];
   source: "builtin" | "user" | "provisional";
   price?: number;
+  unnumbered?: boolean;
 }
 export interface TableRoute extends Omit<RouteDef, "families"> {
   families: ResolvedFamily[];
@@ -159,7 +165,7 @@ export const BUILTIN_ROUTES: readonly RouteDef[] = [
     providers: ["google"],
     profileProvider: "google",
     prefix: "antigravity-gemini-",
-    match: String.raw`^antigravity-gemini-(?<gen>\d+(?:\.\d+)*)-(?<family>[a-z]+)$`,
+    match: String.raw`^antigravity-gemini-(?:(?<gen>\d+(?:\.\d+)*)-)?(?<family>[a-z]+)$`,
     genSeparator: ".",
     format: "antigravity-gemini-{gen}-{family}",
     priceFrom: "google/gemini",
@@ -168,6 +174,7 @@ export const BUILTIN_ROUTES: readonly RouteDef[] = [
       { id: "carbon", tiers: ["premium"] },
       { id: "neon", tiers: ["strong"] },
       { id: "pro", tiers: ["strong"] },
+      { id: "helium", tiers: ["fast", "balanced"], unnumbered: true },
       { id: "hydrogen", tiers: ["fast", "balanced"] },
       { id: "flash", tiers: ["fast", "balanced"] },
     ],
@@ -178,7 +185,7 @@ export const BUILTIN_ROUTES: readonly RouteDef[] = [
     providers: ["google-ai-ultra", "google"],
     profileProvider: "google",
     prefix: "gemini-",
-    match: String.raw`^gemini-(?<gen>\d+(?:\.\d+)*)-(?<family>[a-z]+(?:-lite)?)$`,
+    match: String.raw`^gemini-(?:(?<gen>\d+(?:\.\d+)*)-)?(?<family>[a-z]+(?:-lite)?)$`,
     genSeparator: ".",
     format: "gemini-{gen}-{family}",
     derivePairs: true,
@@ -186,6 +193,7 @@ export const BUILTIN_ROUTES: readonly RouteDef[] = [
       { id: "carbon", tiers: ["premium"] },
       { id: "neon", tiers: ["strong"] },
       { id: "pro", tiers: ["strong"] },
+      { id: "helium", tiers: ["balanced"], unnumbered: true },
       { id: "hydrogen", tiers: ["balanced"] },
       { id: "flash", tiers: ["balanced"] },
       { id: "flash-lite", tiers: ["fast"] },
@@ -223,6 +231,18 @@ export function familyName(id: string): string {
     .join("-");
 }
 
+/** A route's id for a family and generation; the unnumbered generation drops `{gen}` and one separator. */
+export function formatId(
+  route: Pick<RouteDef, "format" | "genSeparator">,
+  family: string,
+  generation: number[],
+): string {
+  const withGen = generation.length
+    ? route.format.replace("{gen}", generation.join(route.genSeparator))
+    : route.format.replace(/-\{gen\}-|-\{gen\}|\{gen\}-/u, (match) => (match === "-{gen}-" ? "-" : ""));
+  return withGen.replace("{family}", family);
+}
+
 const regexCache = new Map<string, RegExp>();
 function regexOf(source: string): RegExp {
   let regex = regexCache.get(source);
@@ -233,19 +253,29 @@ function regexOf(source: string): RegExp {
   return regex;
 }
 
-/** A model id's family and generation on a route; undefined for other shapes and dated snapshots. */
+/**
+ * A model id's family and generation on a route; undefined for other shapes and dated snapshots.
+ * An unnumbered id parses only for a family the route marks `unnumbered` (Google dropped version
+ * numbers with Helium); its generation is empty, which compareGeneration ranks above every numbered one.
+ */
 export function parseId(
-  route: Pick<RouteDef, "match" | "genSeparator">,
+  route: Pick<RouteDef, "match" | "genSeparator"> & { families?: readonly Pick<FamilyDef, "id" | "unnumbered">[] },
   id: string,
 ): { family: string; generation: number[] } | undefined {
   const groups = regexOf(route.match).exec(id)?.groups;
-  if (!groups?.family || !groups.gen) return undefined;
+  if (!groups?.family) return undefined;
+  if (!groups.gen)
+    return route.families?.some((family) => family.id === groups.family && family.unnumbered)
+      ? { family: groups.family, generation: [] }
+      : undefined;
   const parts = groups.gen.split(route.genSeparator);
   if (parts.some((part) => part.length >= 8)) return undefined;
   return { family: groups.family, generation: parts.map(Number) };
 }
 
+/** Newer is greater; the empty (unnumbered) generation is newer than any numbered one. */
 export function compareGeneration(left: number[], right: number[]): number {
+  if (!left.length || !right.length) return (left.length ? 0 : 1) - (right.length ? 0 : 1);
   for (let index = 0; index < Math.max(left.length, right.length); index++) {
     const difference = (left[index] ?? 0) - (right[index] ?? 0);
     if (difference !== 0) return difference;
@@ -407,6 +437,7 @@ export function familyTable(
       name: family.name ?? familyName(family.id),
       tiers: [...family.tiers],
       source: "builtin",
+      ...(family.unnumbered ? { unnumbered: true } : {}),
     }));
     for (const add of user?.add ?? []) {
       if (families.some((family) => family.id === add.id)) continue;
@@ -415,6 +446,7 @@ export function familyTable(
         name: add.name ?? familyName(add.id),
         tiers: [...add.tiers],
         source: "user",
+        ...(add.unnumbered === true ? { unnumbered: true } : {}),
       };
       const index = add.before ? families.findIndex((family) => family.id === add.before) : -1;
       families.splice(index < 0 ? families.length : index, 0, entry);
@@ -449,7 +481,7 @@ export function familyTable(
       if (own !== undefined || !route.priceFrom) return own;
       const twin = resolved.find((candidate) => candidate.id === route.priceFrom);
       if (!twin) return undefined;
-      const id = twin.format.replace("{family}", family).replace("{gen}", newest.generation.join(twin.genSeparator));
+      const id = formatId(twin, family, newest.generation);
       for (const provider of twin.providers) {
         const price = priceOfInfo(byKey.get(`${provider}/${id}`));
         if (price !== undefined) return price;
@@ -463,7 +495,8 @@ export function familyTable(
     for (const [family, list] of members)
       if (ranked.has(family))
         for (const entry of list)
-          if (!frontier || compareGeneration(entry.generation, frontier) > 0) frontier = entry.generation;
+          if (entry.generation.length && (!frontier || compareGeneration(entry.generation, frontier) > 0))
+            frontier = entry.generation;
     for (const [family] of members) {
       if (ranked.has(family) || route.ignore?.includes(family)) continue;
       const newest = newestOf(family)!;
