@@ -1,9 +1,4 @@
 {
-  "mcp": {
-    "vercel": {
-      "enabled": true
-    }
-  },
   "permission": {
     "external_directory": {
       "{env:HOME}/Projects/herdr-*/**": "allow",

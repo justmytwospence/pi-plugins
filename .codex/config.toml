@@ -1,8 +1,5 @@
 default_permissions = "project"
 
-[mcp_servers.vercel]
-enabled = true
-
 [permissions.project]
 extends = "self"
 
