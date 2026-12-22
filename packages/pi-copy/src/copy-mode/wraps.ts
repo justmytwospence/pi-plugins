@@ -46,9 +46,10 @@ const sameRows = (a: readonly string[], b: readonly string[]) => a.length === b.
  * Soft wraps of the document Pi's transcript view renders at `width`. Finding the text leaves is
  * cheap (renders are cached); the wide render of a leaf happens only when a yank reaches its rows,
  * from a copy taken now, so a message that streams on meanwhile does not change the answer.
- * `expected` holds the rows on screen: a document that no longer draws them has no known wraps.
+ * `expected` holds the rows on screen: rows the document no longer draws there have no known wraps.
+ * `range` (first row, row after the last) leaves everything outside it unread and hard.
  */
-export function transcriptJoins(document: unknown, width: number, total: number, expected?: readonly string[]): Joins {
+export function transcriptJoins(document: unknown, width: number, total: number, expected?: readonly string[], range?: readonly [number, number]): Joins {
   const leaves: Leaf[] = [];
   let visited = 0;
   // Returns the node's rows; text leaves found under it are recorded at their offsets.
@@ -56,6 +57,7 @@ export function transcriptJoins(document: unknown, width: number, total: number,
     if (depth > 32 || ++visited > 20_000) throw new RangeError("Transcript tree limit");
     const rows = node.render(w);
     if (!Array.isArray(rows)) throw new TypeError("Invalid render");
+    if (range && (start >= range[1] || start + rows.length <= range[0])) return rows;
     if (isTextLeaf(node)) {
       leaves.push({ start, rows, node: throwaway(node), width: w });
       return rows;
@@ -67,15 +69,19 @@ export function transcriptJoins(document: unknown, width: number, total: number,
     // offsets on; anything else (padding, borders, transforms) is opaque.
     const mark = leaves.length;
     const composed: string[] = [];
-    for (const child of children) composed.push(...walk(child, w, start + composed.length, depth + 1));
+    for (const child of children) for (const row of walk(child, w, start + composed.length, depth + 1)) composed.push(row);
     if (!sameRows(composed, rows)) leaves.length = mark;
     return rows;
   };
   try {
     if (!renderable(document)) return HARD;
-    const rows = walk(document, width, 0, 0);
-    if (rows.length !== total || (expected && !sameRows(rows, expected))) return HARD;
+    if (walk(document, width, 0, 0).length !== total && !expected) return HARD;
   } catch { return HARD; }
+  const drawn = (leaf: Leaf, at: number) => {
+    if (!expected) return true;
+    const row = expected[leaf.start + at];
+    return row !== undefined && (row === leaf.rows[at] || plainRow(row) === plainRow(leaf.rows[at]!));
+  };
   const memo = new Map<Leaf, readonly (Join | undefined)[]>();
   return (row) => {
     // Leaves are recorded in row order; find the last that starts at or before `row`.
@@ -87,7 +93,8 @@ export function transcriptJoins(document: unknown, width: number, total: number,
     if (!found || row + 1 >= found.start + found.rows.length) return undefined;
     let joins = memo.get(found);
     if (!joins) memo.set(found, joins = leafJoins(found));
-    return joins[row - found.start];
+    const at = row - found.start;
+    return joins[at] && drawn(found, at) && drawn(found, at + 1) ? joins[at] : undefined;
   };
 }
 
@@ -123,8 +130,10 @@ export function alignJoins(narrow: readonly string[], wide: readonly string[]): 
   const blank = (rows: readonly string[], i: number) => !rows[i]!.trim();
   let n = 0, w = 0;
   while (n < narrow.length && w < wide.length) {
-    if (blank(narrow, n)) { n++; if (blank(wide, w)) w++; continue; }
+    if (blank(narrow, n) && blank(wide, w)) { n++; w++; continue; }
     if (blank(wide, w)) { w++; continue; }
+    // An indented word too long for the row starts on the next one, leaving its indent alone here.
+    if (blank(narrow, n) && !/^\s/u.test(wide[w]!)) { n++; continue; }
     const run = matchRun(narrow, n, wide[w]!);
     if (run) {
       for (let i = 0; i < run.length; i++) joins[n + i] = run[i];
@@ -132,6 +141,7 @@ export function alignJoins(narrow: readonly string[], wide: readonly string[]): 
       w++;
       continue;
     }
+    if (blank(narrow, n)) { n++; continue; }
     while (n < narrow.length && !blank(narrow, n)) n++;
     while (w < wide.length && !blank(wide, w)) w++;
   }

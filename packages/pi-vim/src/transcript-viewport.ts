@@ -35,7 +35,7 @@ export function transcriptDocument(view: TranscriptView): object | undefined {
   return doc && typeof doc === "object" && typeof (doc as { render?: unknown }).render === "function" ? doc : undefined;
 }
 /** Private host geometry is deliberately isolated here; no new layout is performed. */
-function transcriptViewBox(tui: unknown, view: TranscriptView): Box | undefined {
+export function transcriptViewBox(tui: unknown, view: TranscriptView): Box | undefined {
   const host = tui as Host | undefined;
   const pending: Box[] = host?.currentLayout?.root ? [host.currentLayout.root] : [];
   const seen = new Set<Box>();

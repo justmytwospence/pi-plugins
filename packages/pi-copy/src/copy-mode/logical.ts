@@ -11,6 +11,9 @@ export interface Part { row: number; skip: number; from: number; to: number }
 /** Rows `first` to `last` (inclusive), joined. */
 export interface LogicalLine { first: number; last: number; text: string; parts: Part[] }
 
+/** Rows as plain text; an array, or something that reads them on demand. */
+export interface Rows { readonly length: number; at(row: number): string | undefined }
+
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 /** One unit, one cell, one character: the common case needs no segmentation. */
 const SIMPLE = /^[\x20-\x7e]*$/;
@@ -78,7 +81,7 @@ export class LogicalDocument {
   private readonly runs = new Map<number, LogicalLine>();
   private index: { lines: LogicalLine[]; text: string[]; ordinal: Map<LogicalLine, number> } | undefined;
 
-  constructor(readonly plain: readonly string[], readonly joins: Joins = HARD) {}
+  constructor(readonly plain: Rows, readonly joins: Joins = HARD) {}
 
   /** The logical line a row belongs to. Reads only the wraps next to it. */
   line(row: number): LogicalLine {
@@ -86,14 +89,14 @@ export class LogicalDocument {
     if (known) return known;
     let first = row;
     while (first > 0 && this.joins(first - 1)) first--;
-    let text = this.plain[first] ?? "";
+    let text = this.plain.at(first) ?? "";
     const parts: Part[] = [{ row: first, skip: 0, from: 0, to: text.length }];
     let last = first;
     for (let join = this.joins(last); join && last + 1 < this.plain.length; join = this.joins(last)) {
       last++;
       text += join.gap;
       const from = text.length;
-      text += this.plain[last]!.slice(join.skip);
+      text += (this.plain.at(last) ?? "").slice(join.skip);
       parts.push({ row: last, skip: join.skip, from, to: text.length });
     }
     const line = { first, last, text, parts };
@@ -137,6 +140,6 @@ export class LogicalDocument {
   bounds(a: Pos, b: Pos): [Pos, Pos] {
     const [s, e] = a.row <= b.row ? [a, b] : [b, a];
     const last = this.line(e.row).last;
-    return [{ row: this.line(s.row).first, col: 0 }, { row: last, col: Math.max(0, (this.plain[last]?.length ?? 0) - 1) }];
+    return [{ row: this.line(s.row).first, col: 0 }, { row: last, col: Math.max(0, (this.plain.at(last)?.length ?? 0) - 1) }];
   }
 }

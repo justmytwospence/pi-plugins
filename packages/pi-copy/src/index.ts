@@ -1,8 +1,10 @@
 // pi-copy: `/yank` (and ctrl+shift+x) opens a picker of things to copy from the session: whole
 // messages and the pieces inside them, found in code. Jev, through Pi's own classifier models,
 // ranks what you most likely want to copy now and filters out prose that is only explanation.
-// Pi's built-in `/copy` (last reply) and ctrl+x are left as they are: the interactive editor handles
-// `/copy` before extension commands, so this command cannot replace it.
+// `/copy-mode` (copy-mode/) is a vim-style copy mode over the transcript, and mouse selections in
+// Pi's fullscreen transcript copy wrapped lines whole (fullscreen-selection.ts).
+// Pi's built-in `/copy` (last reply) and the ctrl+x key are left as they are: the interactive editor
+// handles `/copy` before extension commands, so this command cannot replace it.
 import { copyToClipboard } from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { loadConfig } from "./config.ts";
@@ -15,6 +17,7 @@ import { type Segment, extractSegments, segmentKey } from "./segments.ts";
 import { clip, messageText } from "./transcript.ts";
 import { type Snapshot, snapshotSession, snapshotTranscript } from "./copy-mode/snapshot.ts";
 import { CopyModeView } from "./copy-mode/view.ts";
+import { installSelection } from "./fullscreen-selection.ts";
 import { collectUserWords } from "./transcript-index.ts";
 
 /** Event other extensions (pi-vim's `/` and `?`) emit to open copy mode; `handled` is set when it opens. */
@@ -30,6 +33,8 @@ export interface CopyConfig extends Record<string, unknown> {
   shortcut: string;
   /** Opens copy mode (vim-style search and yank over the whole transcript). */
   copyModeShortcut: string;
+  /** Join wrapped rows in Pi's own fullscreen mouse selection. */
+  nativeSelection: boolean;
 }
 
 export const DEFAULT_CONFIG: CopyConfig = {
@@ -38,6 +43,7 @@ export const DEFAULT_CONFIG: CopyConfig = {
   maxTurns: 30,
   shortcut: "ctrl+shift+x",
   copyModeShortcut: "alt+s",
+  nativeSelection: true,
 };
 
 export default function piCopy(pi: ExtensionAPI) {
@@ -143,6 +149,7 @@ export default function piCopy(pi: ExtensionAPI) {
 
   let current: ExtensionContext | undefined;
   let copyModeOpen = false;
+  let releaseSelection: (() => void) | undefined;
 
   /** Copy mode over the whole transcript; `search` opens it with the search line active. */
   const openCopyMode = async (ctx: ExtensionContext, search?: "forward" | "backward") => {
@@ -190,6 +197,8 @@ export default function piCopy(pi: ExtensionAPI) {
   });
 
   pi.on("session_shutdown", () => {
+    releaseSelection?.();
+    releaseSelection = undefined;
     current = undefined;
     invalidateRankings();
   });
@@ -199,6 +208,8 @@ export default function piCopy(pi: ExtensionAPI) {
     config = loadConfig("copy", DEFAULT_CONFIG, ctx.cwd);
     invalidateRankings();
     cacheSelection = resolveSystem1Target(config.jev).key;
+    releaseSelection?.();
+    releaseSelection = ctx.mode === "tui" && config.nativeSelection ? installSelection(ctx.ui) : undefined;
   });
 
   pi.registerCommand("yank", {

@@ -105,6 +105,9 @@ test("alignment only joins rows that spell a wide row, and resynchronizes at bla
   expect(alignJoins(["x", "y", "", "one", "two"], ["drawn differently", "", "one two"]))
     .toEqual([undefined, undefined, undefined, { gap: " ", skip: 0 }, undefined]);
   expect(alignJoins(["", "foo"], ["foo"])).toEqual([undefined, undefined]);
+  // An indented word longer than the row leaves its indent alone on the row before.
+  expect(alignJoins(["", "  abc", "  def"], ["    abcdef"])).toEqual([{ gap: "    ", skip: 2 }, { gap: "", skip: 2 }, undefined]);
+  expect(alignJoins(["", "  foo"], ["", "  foo"])).toEqual([undefined, undefined]);
 });
 
 test("the session-text fallback joins the rows it cut at a column", () => {

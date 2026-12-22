@@ -1,5 +1,9 @@
-import { expect, test } from "vitest";
-import piCopy from "../src/index.ts";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { TuiAltScreen } from "@earendil-works/pi-tui";
+import { expect, test, vi } from "vitest";
+import piCopy, { DEFAULT_CONFIG } from "../src/index.ts";
 import { harness, userEntry } from "./harness.ts";
 import { USER_WORDS_CHANNEL } from "../src/transcript-contract.ts";
 
@@ -61,4 +65,29 @@ test("no picker, no hold: outside the terminal UI or with nothing to copy", asyn
   await empty.h.commands.get("yank").handler("", empty.ctx);
   expect(empty.h.events).toEqual([]);
   expect(empty.ctx.ui.notes[0]?.message).toBe("Nothing to copy yet.");
+});
+
+test("the mouse selection patch follows the session, the terminal UI and its setting", async () => {
+  const native = Object.getOwnPropertyDescriptor(TuiAltScreen.prototype, "getActiveSelectionText")!.value;
+  const patched = () => Object.getOwnPropertyDescriptor(TuiAltScreen.prototype, "getActiveSelectionText")!.value !== native;
+  const dir = mkdtempSync(path.join(tmpdir(), "pi-copy-"));
+  vi.stubEnv("PI_CODING_AGENT_DIR", dir);
+  try {
+    expect(DEFAULT_CONFIG.nativeSelection).toBe(true);
+    const h = harness();
+    piCopy(h.pi);
+    const ctx = h.ctx();
+    ctx.ui.setWidget = (_key: string, factory?: (tui: unknown) => unknown) => { factory?.({}); };
+    expect(patched()).toBe(false);
+    await h.emit("session_start", {}, { ...ctx, mode: "rpc" });
+    expect(patched()).toBe(false);
+    await h.emit("session_start", {}, ctx);
+    await h.emit("session_start", {}, ctx);
+    expect(patched()).toBe(true);
+    await h.emit("session_shutdown", {}, ctx);
+    expect(patched()).toBe(false);
+    writeFileSync(path.join(dir, "copy.json"), JSON.stringify({ nativeSelection: false }));
+    await h.emit("session_start", {}, ctx);
+    expect(patched()).toBe(false);
+  } finally { vi.unstubAllEnvs(); rmSync(dir, { recursive: true, force: true }); }
 });

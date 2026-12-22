@@ -10,7 +10,7 @@ The global [System 1](/plugins/pi-system1/) configuration (`/system1`) sets an o
 
 - **Use it for:** Copy a message fragment, code block, command, path or URL instead of a whole response.
 - **Enable:** Select `packages/pi-copy/src/index.ts` with [`pi config`](/guides/install/#enable-an-explicit-subset).
-- **Controls:** `/yank`, Ctrl+Shift+X; `/copy-mode`, Alt+S (or `/` `?` in pi-vim Normal mode) for vim-style copy mode over the whole transcript. Pi `/copy` remains separate.
+- **Controls:** `/yank`, Ctrl+Shift+X; `/copy-mode`, Alt+S (or `/` `?` in pi-vim Normal mode) for vim-style copy mode over the whole transcript. Pi `/copy` remains separate. Mouse selections in the fullscreen transcript copy wrapped lines whole.
 - **Settings:** `copy.json` user/project layers; last 30 turns, 120-piece ceiling, classifier ranking on when available; `shortcut` registers at load.
 - **Requirements, cost & privacy:** TUI and Pi clipboard support. Local recency/filtering is free; optional ranking sends candidate excerpts and recent requests externally.
 - **Integrations & limits:** Optional Herdr blocked state; handles Ctrl+J/K itself. No judgments means recency; clipboard success cannot prove OSC 52 delivery.
@@ -49,6 +49,30 @@ A line Pi wrapped to fit the screen counts as one line for whole-line yanks, sea
 
 Outside fullscreen mode (`tuiMode: "regular"`, where the terminal's own scrollback and copy mode work), it falls back to the session's text, marked `(session text)`. The snapshot does not follow output that arrives while it is open.
 
+## Mouse selection
+
+In fullscreen mode Pi draws every row itself, so a drag used to copy a line break wherever the pane ran out of columns. With pi-copy, Pi's own mouse selection copies wrapped lines whole, at any pane width. Real line breaks, blank lines and indentation stay.
+
+| mouse | copies |
+|---|---|
+| drag | exactly what is selected, with wrapped rows joined |
+| double click | the word; the whole URL or path when a wrap split it |
+| triple click | the whole line, every row of it |
+
+Everything else is Pi's: highlighting, links, scrolling while you drag, the `Copied!` notice and the clipboard. With `fullscreenCopyOnSelect` on (Pi's default) releasing the button copies, and `ctrl+x` still copies the last reply. With it off, `ctrl+x` copies the selection. Changing the pane's width drops the selection, because its rows no longer exist.
+
+Two rows are joined under the same rule as in copy mode: only when pi-copy can prove the break was a wrap. Text it cannot prove, other panels and dialogs copy as Pi copies them. The feature wraps private methods of Pi's fullscreen renderer; if a Pi release changes them, selection falls back to Pi's own behavior. Set `nativeSelection` to `false` and `/reload` to turn it off.
+
+### Which program owns the selection
+
+Only a selection Pi makes can be joined. A terminal or multiplexer sees finished rows:
+
+- Holding the terminal's override key while dragging (often Shift) makes a terminal selection, with a line break per row.
+- The copy modes of tmux and Herdr, and selections in any terminal while Pi runs with `tuiMode: "regular"`, also copy rows. Use `/copy-mode` or `/yank` there.
+- Pi needs mouse input to reach it. In tmux that takes `set -g mouse on`.
+
+Where the text lands is a separate question. On your own machine Pi writes the system clipboard. Over SSH it sends OSC 52, which every terminal and multiplexer on the way has to allow, and which Pi cannot confirm.
+
 ## Requirements, privacy, and costs
 
 Extraction, filtering, and recency ordering happen locally. **Classifier ranking is optional and can incur charges**, and is enabled by default when the configured classifier and credentials are available. The Jev default is Pi's `typesafe` provider with `jev-latest`. Pi resolves credentials, including `TYPESAFE_API_KEY` for that provider. Classifier integration requires Pi 0.99 or newer; that component requirement is not a compatibility promise for every other suite entry.
@@ -77,7 +101,9 @@ Settings load from `~/.pi/agent/copy.json`, then the project's `copy.json` in it
     "wantWeight": 0.6
   },
   "maxTurns": 30,
-  "shortcut": "ctrl+shift+x"
+  "shortcut": "ctrl+shift+x",
+  "copyModeShortcut": "alt+s",
+  "nativeSelection": true
 }
 ```
 
@@ -91,7 +117,7 @@ To avoid classifier requests, use this partial override:
 }
 ```
 
-Settings are reread when the picker opens, except that the shortcut is registered when the extension loads. **Source/README discrepancy:** the README describes the shortcut as global-only, but the implementation calls the merged loader with `process.cwd()` at registration. A project file present in that startup directory can therefore affect registration. A later working-directory change does not re-register the key. Set the shortcut globally for a predictable baseline and check startup project overrides when diagnosing conflicts.
+Settings are reread when the picker opens, except that the shortcuts are registered when the extension loads and `nativeSelection` is read when a session starts. **Source/README discrepancy:** the README describes the shortcut as global-only, but the implementation calls the merged loader with `process.cwd()` at registration. A project file present in that startup directory can therefore affect registration. A later working-directory change does not re-register the key. Set the shortcut globally for a predictable baseline and check startup project overrides when diagnosing conflicts.
 
 The picker opens without waiting for ranking. Suggested combines likelihood and recency, with default weights of 0.6 and 0.4; prose below the copyability threshold is excluded only from Suggested. All stays newest-first. Judgments are cached by content and effective classifier target within the session and cleared on session start. The 120-piece limit is a ceiling, not a promise: the estimated 60,000-character budget can select fewer. Disabling new requests does not explicitly clear already cached judgments in the running session.
 

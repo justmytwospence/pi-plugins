@@ -1,6 +1,6 @@
 # pi-copy
 
-A Pi extension: `/yank` (or `ctrl+shift+x`) opens a scrollable picker of things you might want to copy from the session, and copies the one you pick to the clipboard. `/copy-mode` (or `alt+s`) is a vim-style copy mode over the whole transcript: search, hints, jumps and yank.
+A Pi extension: `/yank` (or `ctrl+shift+x`) opens a scrollable picker of things you might want to copy from the session, and copies the one you pick to the clipboard. `/copy-mode` (or `alt+s`) is a vim-style copy mode over the whole transcript: search, hints, jumps and yank. Mouse selections in Pi's fullscreen transcript copy wrapped lines whole.
 
 The picker opens at once in recency order. If a classifier model is available, the classifier then ranks the newest pieces by how likely you are to want to copy each one now, and the list reorders in place. Pi's built-in `/copy` (the last reply) and `ctrl+x` are left as they are.
 
@@ -97,6 +97,30 @@ A line Pi wrapped to fit the screen counts as one line for whole-line yanks, sea
 
 Outside fullscreen mode (`tuiMode: "regular"`, where the terminal's own scrollback and copy mode work), it falls back to the session's text, marked `(session text)`. The snapshot does not follow output that arrives while it is open.
 
+## Mouse selection
+
+In fullscreen mode Pi draws every row itself, so a drag used to copy a line break wherever the pane ran out of columns. With pi-copy, Pi's own mouse selection copies wrapped lines whole, at any pane width. Real line breaks, blank lines and indentation stay.
+
+| mouse | copies |
+|---|---|
+| drag | exactly what is selected, with wrapped rows joined |
+| double click | the word; the whole URL or path when a wrap split it |
+| triple click | the whole line, every row of it |
+
+Everything else is Pi's: highlighting, links, scrolling while you drag, the `Copied!` notice and the clipboard. With `fullscreenCopyOnSelect` on (Pi's default) releasing the button copies, and `ctrl+x` still copies the last reply. With it off, `ctrl+x` copies the selection. Changing the pane's width drops the selection, because its rows no longer exist.
+
+Two rows are joined under the same rule as in copy mode: only when pi-copy can prove the break was a wrap. Text it cannot prove, other panels and dialogs copy as Pi copies them. The feature wraps private methods of Pi's fullscreen renderer; if a Pi release changes them, selection falls back to Pi's own behavior. Set `nativeSelection` to `false` and `/reload` to turn it off.
+
+### Which program owns the selection
+
+Only a selection Pi makes can be joined. A terminal or multiplexer sees finished rows:
+
+- Holding the terminal's override key while dragging (often Shift) makes a terminal selection, with a line break per row.
+- The copy modes of tmux and Herdr, and selections in any terminal while Pi runs with `tuiMode: "regular"`, also copy rows. Use `/copy-mode` or `/yank` there.
+- Pi needs mouse input to reach it. In tmux that takes `set -g mouse on`.
+
+Where the text lands is a separate question. On your own machine Pi writes the system clipboard. Over SSH it sends OSC 52, which every terminal and multiplexer on the way has to allow, and which Pi cannot confirm.
+
 ## Configuration
 
 `~/.pi/agent/copy.json` (or `$PI_CODING_AGENT_DIR/copy.json`), with this project's `copy.json` in its settings directory under `~/.pi/agent/projects/` ([Project settings](https://pi-plugins.vercel.app/guides/project-config/)) merged on top. Objects merge key by key; other values replace only when the type matches. Unreadable or invalid files are ignored. Defaults:
@@ -107,11 +131,12 @@ Outside fullscreen mode (`tuiMode: "regular"`, where the terminal's own scrollba
   "rank": { "maxPieces": 120, "pieceChars": 600, "stateBudgetChars": 60000, "copyableThreshold": 0.3, "wantWeight": 0.6 },
   "maxTurns": 30,
   "shortcut": "ctrl+shift+x",
-  "copyModeShortcut": "alt+s"
+  "copyModeShortcut": "alt+s",
+  "nativeSelection": true
 }
 ```
 
-Settings are reread each time the picker opens. `shortcut` and `copyModeShortcut` (empty to register none) are read once when the extension loads (the global file, plus this project's `copy.json`, for the directory Pi was started from); a change takes effect after `/reload` or a restart.
+Settings are reread each time the picker opens. `shortcut` and `copyModeShortcut` (empty to register none) are read once when the extension loads (the global file, plus this project's `copy.json`, for the directory Pi was started from); a change takes effect after `/reload` or a restart. `nativeSelection` is read when a session starts.
 
 ## Requirements and costs
 

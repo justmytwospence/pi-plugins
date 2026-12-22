@@ -68,6 +68,9 @@ const load = path => jiti.import(resolve(root, path));
 const { transcriptCheckpoint, TRANSCRIPT_ROWS } = await load('packages/pi-vim/src/transcript-contract.ts');
 const { captureTranscript, scrollToCheckpoint } = await load('packages/pi-vim/src/transcript-viewport.ts');
 const { snapshotTranscript } = await load('packages/pi-copy/src/copy-mode/snapshot.ts');
+const { CopyModeView } = await load('packages/pi-copy/src/copy-mode/view.ts');
+const { installSelection } = await load('packages/pi-copy/src/fullscreen-selection.ts');
+const { install: installProseWidth } = await load('packages/pi-prose-width/src/index.ts');
 const { default: sticky, PIN_CHANNEL } = await load('packages/pi-sticky-last-prompt/src/index.ts');
 const { default: clearScreen } = await load('packages/pi-clear-screen/src/index.ts');
 const { SplitRoot, dividerLines } = await load('packages/pi-sidebar/src/layout.ts');
@@ -195,7 +198,7 @@ function fixture(width, sidebar, style) {
     chat.addChild(new Text(paragraph('unmarked tail'), 0, 0));
     return { prompt, first, second, artifact, response };
   }
-  return { terminal, reference, emit, notices, frame, mount, populate, ...mounted,
+  return { terminal, reference, ui: ctx.ui, emit, notices, frame, mount, populate, ...mounted,
     get renderer() { return renderer; },
     bar() {
       const bars = renderer.overlayStack.filter(entry => entry.component.constructor.name === 'PinBar');
@@ -412,6 +415,95 @@ test('frozen copy geometry rejects resize, document/session and renderer replace
     scrollToCheckpoint(f.reference, context, -1); f.frame();
     assert.ok(fresh.scroll.scrollTop < freshTop, 'new navigation resolves the live renderer through the same Proxy');
   } finally { await f.close(); }
+});
+
+// What a mouse selection and copy mode put on the clipboard: the same text at every width, prose
+// measure, Sidebar state and renderer style. OSC 52 writes to the memory terminal stand in for it.
+const REPLY = {
+  paragraph: 'A **styled** paragraph that runs on, with `inline code` and   spaces, until it has to wrap in any pane we try, even at the widest one here, where a measure of eighty columns still cuts it.',
+  item: 'a list item long enough to wrap more than once at the narrow widths, and at the measure as well as here',
+  quote: 'a quoted line that is also long enough to wrap at the narrow widths, and at the measure as well as here',
+  command: 'docker run --rm  --volume "$HOME/data:/data"   --env NAME=value registry.example.com/team/image:latest --verbose',
+  nested: '    curl https://example.com/api/v1/some/long/collection/with/items?page=2&limit=100&sort=descending',
+  url: 'https://example.com/a/very/long/address/that/does/not/fit/on/one/row/of/any/narrow/pane/at/all?query=1#part',
+};
+const replyText = [REPLY.paragraph, '', 'Second paragraph.', '', `- ${REPLY.item}`, '- short', '', `> ${REPLY.quote}`, '',
+  '```sh', REPLY.command, '', REPLY.nested, '```', '', REPLY.url, '', 'The end.'].join('\n');
+const shown = REPLY.paragraph.replaceAll('**', '').replaceAll('`', '');
+const expectedLines = [shown, '', 'Second paragraph.', '', `- ${REPLY.item}`, '- short', '', `│ ${REPLY.quote}`, '',
+  '```sh', `  ${REPLY.command}`, '', `  ${REPLY.nested}`, '```', '', REPLY.url, '', 'The end.'];
+function clipboard(f) {
+  return f.terminal.writes.flatMap(data => [...data.matchAll(/\x1b\]52;c;([^\x07]*)\x07/g)].map(m => Buffer.from(m[1], 'base64').toString()));
+}
+function locate(f, text) {
+  const rows = f.renderer.getScreenLines().map(plain);
+  const y = rows.findIndex(row => row.includes(text));
+  assert.ok(y >= 0, `on screen: ${text}\n${rows.join('\n')}`);
+  return [rows[y].indexOf(text), y];
+}
+const mouse = (f, button, [x, y], end = 'M') => { f.terminal.input(`\x1b[<${button};${x + 1};${y + 1}${end}`); f.renderer.renderNow(); };
+function drag(f, from, to) { mouse(f, 0, from); mouse(f, 32, to); mouse(f, 0, to, 'm'); return clipboard(f).at(-1); }
+const full = process.env.PI_TEST_FULL === '1';
+const matrix = full
+  ? [32, 46, 80, 120, 180].flatMap(width => [0, 40, 80].flatMap(measure => ['closed', 'open'].flatMap(sidebar => ['on', 'compact'].map(style => [width, measure, sidebar, style]))))
+  : [[32, 80, 'closed', 'on'], [46, 0, 'closed', 'on'], [120, 40, 'open', 'compact'], [180, 80, 'closed', 'on'], [180, 80, 'open', 'compact']];
+for (const [width, measure, sidebar, style] of matrix) {
+  test(`copying a reply ${width} measure ${measure} Sidebar ${sidebar} CC ${style}`, async () => {
+    const f = fixture(width, sidebar, style);
+    f.terminal.rows = 200;
+    const prose = installProseWidth(measure);
+    const release = installSelection(f.ui);
+    try {
+      await f.emit('session_start');
+      const message = assistantMessage(replyText);
+      const response = new AssistantMessageComponent(message, false);
+      f.chat.addChild(response); response.updateContent(message, false);
+      f.frame();
+      const from = locate(f, 'A styled'), end = locate(f, 'The end.');
+      const got = drag(f, from, [end[0] + 7, end[1]]);
+      // Pi copies each line with the transcript's left margin; the first starts at the pointer.
+      const margin = ' '.repeat(from[0]);
+      assert.equal(got, expectedLines.map((line, i) => i && line ? margin + line : line).join('\n'));
+
+      const snapshot = snapshotTranscript(f.reference, width, context);
+      const copied = [];
+      const view = new CopyModeView(snapshot, { fg: (_c, s) => s, bold: s => s }, () => 200,
+        { copy: async text => { copied.push(text); }, insert() {}, done() {}, requestRender() {} });
+      const keys = text => { for (const key of text) view.handleInput(key); };
+      keys('gg/A styled\rVGy');
+      assert.equal(copied.at(-1), expectedLines.join('\n'), 'copy mode yanks the same lines');
+      keys('gg/very.long\rf');
+      keys(view.hints.find(hint => hint.text === REPLY.url).label);
+      assert.equal(copied.at(-1), REPLY.url);
+    } finally { release(); prose.dispose(); await f.close(); }
+  });
+}
+
+test('auto-copy off: Ctrl+X copies the selection, joined, through Pi itself', async () => {
+  const f = fixture(46, 'closed', 'on');
+  const release = installSelection(f.ui);
+  try {
+    await f.emit('session_start');
+    const message = assistantMessage(replyText);
+    const response = new AssistantMessageComponent(message, false);
+    f.chat.addChild(response); response.updateContent(message, false);
+    f.terminal.rows = 200; f.renderer.setCopyOnSelect(false); f.frame();
+    const from = locate(f, 'A styled');
+    assert.equal(drag(f, from, locate(f, 'Second')), undefined, 'nothing is copied on release');
+    await sdk.InteractiveMode.prototype.handleCopyCommand.call({ ui: f.renderer }, { preferSelection: true, flashConfirmation: true });
+    assert.equal(clipboard(f).at(-1), `${shown}\n\n${' '.repeat(from[0])}S`);
+    // The renderer Pi swaps in behind its reference is covered without installing again.
+    const fresh = f.replaceRenderer();
+    const next = new AssistantMessageComponent(message, false);
+    fresh.chat.addChild(next); next.updateContent(message, false); f.frame();
+    assert.equal(drag(f, locate(f, 'A styled'), locate(f, 'Second')), `${shown}\n\n${' '.repeat(from[0])}S`);
+    // A new width rewraps the text under the selection, so Pi drops it.
+    f.renderer.setCopyOnSelect(false);
+    drag(f, locate(f, 'A styled'), locate(f, 'Second'));
+    assert.equal(f.renderer.hasActiveSelection(), true);
+    f.terminal.columns = 80; f.frame();
+    assert.equal(f.renderer.hasActiveSelection(), false);
+  } finally { release(); await f.close(); }
 });
 
 after(() => {
