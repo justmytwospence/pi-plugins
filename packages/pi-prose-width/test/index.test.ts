@@ -1,9 +1,10 @@
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { Markdown, type MarkdownTheme, stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
+import { Markdown, type MarkdownTheme, stripTerminalSequences, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import extension, { configuredMeasure, install as acquire, parseMeasure, type Installation } from "../src/index.ts";
+import { wrapCodeLine, wrapDisplay } from "../src/wrap.ts";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 const leases: Installation[] = [];
@@ -65,6 +66,110 @@ describe("rendering", () => {
     expect(widest(md.render(120))).toBeGreaterThan(72);
     install(40);
     expect(widest(md.render(120))).toBeLessThanOrEqual(40);
+  });
+});
+
+describe("long URLs and paths", () => {
+  const URL = "https://example.com/some/long/collection/of/items?page=2&limit=100&sort=descending#results";
+  const plain = (rows: string[]) => rows.map((row) => stripTerminalSequences(row));
+
+  test("break after a separator in the row's second half", () => {
+    expect(wrapDisplay(URL, 30)).toEqual(["https://example.com/some/long/", "collection/of/items?page=2&", "limit=100&sort=descending#", "results"]);
+    expect(wrapDisplay("C:\\Users\\someone\\Documents\\report.txt", 20)).toEqual(["C:\\Users\\someone\\", "Documents\\report.txt"]);
+    // No separator worth breaking at, and none inside `://`: as much as fits.
+    expect(wrapDisplay(`https://${"x".repeat(30)}`, 14)).toEqual([`https://${"x".repeat(6)}`, "x".repeat(14), "x".repeat(10)]);
+    expect(wrapDisplay(`averyveryverylongscheme://${"y".repeat(10)}`, 24)[0]).toBe("averyveryverylongscheme:");
+  });
+
+  test("leave alone what fits a row and what Pi already wraps well", () => {
+    expect(wrapDisplay("see src/some/file.ts now", 40)).toEqual(["see src/some/file.ts now"]);
+    // It fits the next row, so it moves there whole.
+    expect(wrapDisplay("a few words and then src/some/file.ts", 24)).toEqual(["a few words and then", "src/some/file.ts"]);
+    for (const text of [LONG, "x".repeat(90), `${"x".repeat(50)} and/or`]) expect(wrapDisplay(text, 30)).toEqual(wrapTextWithAnsi(text, 30));
+    expect(wrapDisplay(URL, 7)).toEqual(wrapTextWithAnsi(URL, 7));
+    expect(wrapDisplay(`\x1b[2K${URL}`, 30).join("")).toContain("\x1b[2K");
+  });
+
+  test("keep the words around them, and wide characters", () => {
+    expect(wrapDisplay(`Open ${URL} and read on until the end`, 30)).toEqual([
+      "Open", "https://example.com/some/long/", "collection/of/items?page=2&", "limit=100&sort=descending#", "results and read on until the", "end"]);
+    const wide = `https://example.com/${"\u65e5\u672c/".repeat(8)}`;
+    for (let width = 8; width < 50; width++) {
+      const rows = wrapDisplay(wide, width);
+      expect(rows.join("")).toBe(wide);
+      expect(widest(rows)).toBeLessThanOrEqual(width);
+    }
+  });
+
+  test("styles and links end with each row and start again on the next", () => {
+    const target = "https://x.io/target";
+    const rows = wrapDisplay(`\x1b[1msee\x1b[22m \x1b]8;;${target}\x1b\\\x1b[4;34m${URL}\x1b[24;39m\x1b]8;;\x1b\\ after`, 30);
+    expect(plain(rows).join("|")).toBe("see|https://example.com/some/long/|collection/of/items?page=2&|limit=100&sort=descending#|results after");
+    for (const row of rows.slice(1, 4)) {
+      expect(row).toContain(`\x1b]8;;${target}\x1b\\`);
+      expect(row).toContain("\x1b[4;34m");
+      expect(row.endsWith("\x1b[24m\x1b]8;;\x1b\\")).toBe(true);
+    }
+    expect(rows.at(-1)!.indexOf("\x1b]8;;\x1b\\")).toBeLessThan(rows.at(-1)!.indexOf(" after"));
+  });
+
+  test("in paragraphs, headings, lists and quotes, narrower than the measure too", () => {
+    for (const [md, prefix] of [[URL, ""], [`- ${URL}`, "  "], [`> ${URL}`, "\u2502 "], [`1. a\n   - ${URL}`, "     "]] as const) {
+      const rows = lines(md, 40).filter((row) => /example|items|limit|results/.test(row));
+      expect(rows[0], md).toMatch(/\/$/);
+      for (const row of rows.slice(1)) expect(row.startsWith(prefix), row).toBe(true);
+      expect(widest(rows)).toBeLessThanOrEqual(40);
+    }
+  });
+});
+
+describe("wrapped code", () => {
+  const COMMAND = 'docker run --rm --volume "$HOME/data:/data" --env NAME=value registry.example.com/team/image:latest';
+
+  test("hangs under its line; lines that fit, fences and blank lines are untouched", () => {
+    expect(lines(`\`\`\`sh\n${COMMAND}\n\n    nested ${COMMAND}\nls\n\`\`\``, 46)).toEqual([
+      "```sh", "  docker run --rm --volume", '    "$HOME/data:/data" --env NAME=value',
+      "    registry.example.com/team/image:latest", "",
+      "      nested docker run --rm --volume", '        "$HOME/data:/data" --env NAME=value', "        registry.example.com/team/image:latest",
+      "  ls", "```"]);
+    const styled = `  \x1b[32m${"ab ".repeat(10)}\x1b[39m`;
+    expect(wrapCodeLine(styled, 60)).toEqual([styled]);
+  });
+
+  test("in lists and quotes, with the words after a long one kept", () => {
+    expect(lines(`- item\n\n  \`\`\`sh\n  ${COMMAND}\n  \`\`\``, 46)).toContain('      "$HOME/data:/data" --env NAME=value');
+    expect(lines(`> \`\`\`sh\n> ${COMMAND}\n> \`\`\``, 46)).toContain('\u2502     "$HOME/data:/data" --env NAME=value');
+    expect(wrapCodeLine(`    ${"x".repeat(30)} tail`, 26)).toEqual([`    ${"x".repeat(20)}`, `      ${"x".repeat(10)} tail`]);
+  });
+
+  test("keeps its colors, never overflows and gives up the indent where there is no room", () => {
+    const line = `    \x1b[33mconst\x1b[39m value = \x1b[32m"${"text ".repeat(12)}"\x1b[39m;`;
+    for (let width = 1; width < 90; width++) {
+      const rows = wrapCodeLine(line, width);
+      expect(widest(rows), String(width)).toBeLessThanOrEqual(width);
+      expect(stripTerminalSequences(rows.join("")).replace(/\s/g, "")).toBe(stripTerminalSequences(line).replace(/\s/g, ""));
+    }
+    expect(wrapCodeLine(line, 40)[1]).toMatch(/^ {6}\x1b\[32m/);
+    expect(stripTerminalSequences(wrapCodeLine(`  ${"word ".repeat(6)}`, 11)[1]!)).toMatch(/^word/);
+  });
+
+  test("off, or opted out, wraps as Pi does", () => {
+    const md = `\`\`\`sh\n${COMMAND}\n\`\`\`\n\nhttps://example.com/${"path/".repeat(12)}`;
+    const lease = install(0);
+    const native = lines(md, 46);
+    lease.setMeasure(72);
+    expect(lines(md, 46)).not.toEqual(native);
+    const marked = new Markdown(md, 0, 0, theme) as Markdown & Record<symbol, unknown>;
+    marked[Symbol.for("pi-prose-width.skip")] = true;
+    expect(marked.render(46).map((l) => stripTerminalSequences(l).trimEnd())).toEqual(native);
+  });
+
+  test("a code block drawn some other way is left as it came", () => {
+    const odd = { ...theme, codeBlockBorder: () => "----" };
+    const md = `\`\`\`\n${COMMAND}\n\`\`\``;
+    const ours = new Markdown(md, 0, 0, odd).render(46);
+    install(0);
+    expect(ours).toEqual(new Markdown(md, 0, 0, odd).render(46));
   });
 });
 

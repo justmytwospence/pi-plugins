@@ -7,6 +7,8 @@
 // pi-tui): a paragraph, heading, list or quote is rendered and wrapped at the
 // measure instead, everything else at the width it was given. A list or quote
 // holding a table, or a code line longer than the measure, keeps the full width.
+// At every width, a URL or path longer than the row breaks after a separator and wrapped code
+// hangs under its line (wrap.ts).
 //
 // The measure comes from PROSE_WIDTH, else `width` in
 // ~/.config/agents/prose-width.json (shared with the opencode and Claude Code
@@ -15,7 +17,8 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { Markdown, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { Markdown, stripTerminalSequences } from "@earendil-works/pi-tui";
+import { breakPaths, wrapCodeLine, wrapDisplay } from "./wrap.ts";
 
 export const DEFAULT_MEASURE = 80;
 const STATE = Symbol.for("pi-prose-width");
@@ -78,6 +81,14 @@ export function holdsWideContent(token: Token, measure: number): boolean {
   return [...(token.tokens ?? []), ...(token.items ?? [])].some((child) => holdsWideContent(child, measure));
 }
 
+/** A rendered code block with its long lines hung; as it came when it is not fences around a body. */
+function hangCode(lines: string[], width: number): string[] {
+  const fence = (line: string | undefined) => stripTerminalSequences(line ?? "").trim();
+  const end = lines.length - (lines.at(-1) === "" ? 2 : 1);
+  if (end < 1 || !fence(lines[0]).startsWith("```") || fence(lines[end]) !== "```") return lines;
+  return lines.flatMap((line, i) => (i > 0 && i < end ? wrapCodeLine(line, width) : [line]));
+}
+
 /** Shared wrappers have independent leases, so an old runtime cannot unpatch a new one. */
 export function install(measure: number): Installation {
   const proto = Markdown.prototype as unknown as Patched;
@@ -94,11 +105,14 @@ export function install(measure: number): Installation {
         return renderToken.call(this, token, width, ...rest);
       }
       const m = shared.measure;
-      if (!shared.active || !m || width <= m || !PROSE.has(token.type) || holdsWideContent(token, m)) {
-        return renderToken.call(this, token, width, ...rest);
+      if (!shared.active || !m) return renderToken.call(this, token, width, ...rest);
+      if (token.type === "code") return hangCode(renderToken.call(this, token, width, ...rest), width);
+      if (width <= m || !PROSE.has(token.type) || holdsWideContent(token, m)) {
+        const lines = renderToken.call(this, token, width, ...rest);
+        return UNWRAPPED.has(token.type) ? lines.flatMap((line) => breakPaths(line, width) ?? [line]) : lines;
       }
       const lines = renderToken.call(this, token, m, ...rest);
-      return UNWRAPPED.has(token.type) ? lines.flatMap((line) => (line ? wrapTextWithAnsi(line, m) : [line])) : lines;
+      return UNWRAPPED.has(token.type) ? lines.flatMap((line) => (line ? wrapDisplay(line, m) : [line])) : lines;
     };
     const patchedRender: Render = function (width) {
       const self = this as Markdown & { [SEEN]?: { state: State; version: number } };

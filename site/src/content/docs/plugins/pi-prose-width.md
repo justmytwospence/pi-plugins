@@ -23,13 +23,36 @@ The implementation patches the shared `Markdown` component from Pi's TUI package
 
 Paragraphs, headings, text tokens, lists, and blockquotes receive the narrower measure when appropriate. Code, tables, rules, and other token types retain the width they were given. This is a display preference, not a formatter for files or stored responses. It does not insert newlines into the source message text, revise a generated document, or change the model's context. Use it to improve reading, not to enforce line-length rules on copied code.
 
+## Long paths and wrapped code
+
+A pane narrower than the measure keeps its own width. Two things improve at every width:
+
+- A URL or path longer than the row breaks after a separator (`/`, `\`, `?`, `&`, `#`, `=`) in the row's second half, where Pi would cut it wherever the columns ran out. One that fits a row stays whole, and one without a separator to break at is cut as before.
+- A wrapped line of code hangs under its start, two columns deeper than its own indent and at most a third of the pane, so a continuation does not read as a new line. Code still gets the full width, and lines that fit are untouched.
+
+Only breaks and leading spaces change. There is no continuation mark, because a terminal's own copy would pick it up, and [pi-copy](/plugins/pi-copy/) can still copy the line whole.
+
+For example, in a 46-column pane (an illustration, not a screenshot):
+
+```text
+Pi's own wrapping                              with pi-prose-width
+~/Projects/pi-plugins/packages/pi-prose-widt   ~/Projects/pi-plugins/packages/
+h/src/index.ts first, then read                pi-prose-width/src/index.ts first, then read
+
+  if (width < 8) return                          if (width < 8) return
+wrapTextWithAnsi(line, width); // too narrow       wrapTextWithAnsi(line, width); // too
+to matter                                          narrow to matter
+```
+
+`/prose-width off` gives Pi's own wrapping back for these too. Text that other components draw themselves, such as tool output, diffs and tables, is not affected.
+
 ## Requirements and costs
 
 The extension performs local rendering work only. It uses no external executable, credentials, network service, model request, or paid classifier call. It does not require Herdr, another multiplexer, or any of the sibling suite entries. The configuration path is shared by convention with other prose-width integrations, but those integrations are not dependencies and need not be installed.
 
 Compatibility depends on Pi's Markdown implementation. The package README records testing with **Pi 1.2.0**. The extension patches `Markdown.prototype.renderToken`, a private method outside the stable extension API. If that method is absent, loading throws `pi-tui's Markdown has no renderToken to patch`. This is intentionally different from silently claiming to have applied a measure when the renderer no longer exposes the needed hook.
 
-The patch also wraps Markdown rendering to invalidate cached lines when the measure changes. It is installed once per process, with shared state updated on later loads. That avoids repeatedly nesting the same patch during a reload, but it means disabling the entry is not identical to restoring the original prototype in an already running process. `/prose-width off` bypasses the width restriction; a fresh Pi process is the clean baseline for testing without the entry.
+The patch also wraps Markdown rendering to invalidate cached lines when the measure changes. The sessions of a process share one patch, which a reload does not nest, and it is removed when the last session using it ends. `/prose-width off` bypasses it while it is installed; a fresh Pi process is the clean baseline for testing without the entry.
 
 There is no explicit operating-system check in the implementation. That absence is not a tested platform matrix. The relevant requirement is a compatible shared Pi TUI Markdown class; clients rendering their own Markdown elsewhere do not automatically inherit this behavior.
 

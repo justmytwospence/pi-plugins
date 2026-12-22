@@ -47,9 +47,28 @@ Pi's `Markdown` component (pi-tui) renders a message one top-level token at a ti
 - A paragraph, heading, list or blockquote is rendered and wrapped at the measure.
 - Every other token (code, tables, rules, LaTeX) is rendered at the width it was given.
 - A list or quote that holds a table, or a code block with a line longer than the measure minus 6 columns, keeps the full width.
-- When the terminal is no wider than the measure, nothing changes.
+- When the terminal is no wider than the measure, prose wraps at the terminal's width.
 
-The patch is installed once per process; a `/reload` re-reads the configuration and only updates the measure. Changing the measure makes every `Markdown` component drop its cached lines, so existing messages rewrap the next time they are drawn.
+A pane narrower than the measure keeps its own width. Two things improve at every width:
+
+- A URL or path longer than the row breaks after a separator (`/`, `\`, `?`, `&`, `#`, `=`) in the row's second half, where Pi would cut it wherever the columns ran out. One that fits a row stays whole, and one without a separator to break at is cut as before.
+- A wrapped line of code hangs under its start, two columns deeper than its own indent and at most a third of the pane, so a continuation does not read as a new line. Code still gets the full width, and lines that fit are untouched.
+
+Only breaks and leading spaces change. There is no continuation mark, because a terminal's own copy would pick it up, and [pi-copy](https://pi-plugins.vercel.app/plugins/pi-copy/) can still copy the line whole.
+
+For example, in a 46-column pane (an illustration, not a screenshot):
+
+```text
+Pi's own wrapping                              with pi-prose-width
+~/Projects/pi-plugins/packages/pi-prose-widt   ~/Projects/pi-plugins/packages/
+h/src/index.ts first, then read                pi-prose-width/src/index.ts first, then read
+
+  if (width < 8) return                          if (width < 8) return
+wrapTextWithAnsi(line, width); // too narrow       wrapTextWithAnsi(line, width); // too
+to matter                                          narrow to matter
+```
+
+The patch is shared by the sessions of a process and removed when the last one that uses it ends; a `/reload` re-reads the configuration. `/prose-width off`, and the per-instance opt-out below, give Pi's own wrapping back, long paths and code included. Text that other components draw themselves (tool output, diffs, tables) is not affected. Changing the measure makes every `Markdown` component drop its cached lines, so existing messages rewrap the next time they are drawn.
 
 ## Full-width embedded Markdown
 
