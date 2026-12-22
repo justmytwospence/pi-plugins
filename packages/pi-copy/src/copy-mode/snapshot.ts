@@ -6,12 +6,12 @@
 // gives exactly what fullscreen draws, folded output included as folded. The shared capture
 // resolves the primary view and its allocated layout width; when unavailable the caller falls
 // back to the session's text.
-import { stripVTControlCharacters } from "node:util";
+import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { messageText } from "../transcript.ts";
 import { EMPTY_TRANSCRIPT_CONTEXT, type BlockKind, type TranscriptCheckpoint, type TranscriptContext } from "../transcript-contract.ts";
 import { indexTranscript } from "../transcript-index.ts";
 import { captureTranscript, primaryTranscriptView } from "../transcript-viewport.ts";
-import { type Join, type Joins, transcriptJoins } from "./wraps.ts";
+import { type Join, type Joins, plainRow, transcriptJoins } from "./wraps.ts";
 
 export type { BlockKind } from "../transcript-contract.ts";
 
@@ -51,16 +51,14 @@ export function renderBlocks(root: unknown, width: number, context: TranscriptCo
   return indexTranscript(root, width, context);
 }
 
-const strip = (line: string) => stripVTControlCharacters(line).replace(/\s+$/u, "");
-
 /** The fullscreen transcript, or undefined when Pi is not in fullscreen mode. */
 export function snapshotTranscript(tui: unknown, _width: number, context: TranscriptContext = EMPTY_TRANSCRIPT_CONTEXT): Snapshot | undefined {
   const capture = captureTranscript(tui, context);
   if (!capture?.lines.length) return undefined;
   return {
     lines: capture.lines,
-    plain: capture.lines.map(strip),
-    joins: transcriptJoins(capture.document, Math.floor(capture.width), capture.lines.length),
+    plain: capture.lines.map(plainRow),
+    joins: transcriptJoins(capture.document, Math.floor(capture.width), capture.lines.length, capture.lines),
     blocks: capture.blocks,
     scrollTop: Math.max(0, Math.min(capture.scrollTop, capture.lines.length - 1)),
     viewportHeight: capture.viewportHeight,
@@ -68,6 +66,8 @@ export function snapshotTranscript(tui: unknown, _width: number, context: Transc
     fallback: false,
   };
 }
+
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
 interface EntryLike {
   type?: string;
@@ -79,20 +79,30 @@ export function snapshotSession(entries: readonly unknown[], width: number): Sna
   const lines: string[] = [];
   const blocks: Block[] = [];
   const soft = new Map<number, Join>();
-  const wrap = (text: string) => text.split("\n").flatMap((l) => {
-    if (l.length <= width) return [l];
+  // Rows are cut between characters, at most `width` cells each and never less than one character.
+  const wrap = (line: string) => {
+    if (visibleWidth(line) <= width) return [line];
     const out: string[] = [];
-    for (let i = 0; i < l.length; i += width) out.push(l.slice(i, i + width));
+    let row = "", cells = 0;
+    for (const { segment } of graphemes.segment(line)) {
+      const w = visibleWidth(segment);
+      if (row && cells + w > width) { out.push(row); row = ""; cells = 0; }
+      row += segment;
+      cells += w;
+    }
+    out.push(row);
     return out;
-  });
+  };
   const push = (text: string) => {
-    for (const line of text.split("\n")) {
+    for (const line of stripTerminalSequences(text).split("\n")) {
       const rows = wrap(line);
       for (let i = 0; i < rows.length; i++) {
-        // Rows are cut at a column, so the whitespace either side of the cut is what joins them.
+        // The whitespace either side of the cut is what joins the rows. A blank row in between
+        // already gave all of its own to the join before it.
         if (i > 0) {
           const lead = /^\s*/u.exec(rows[i]!)![0];
-          soft.set(lines.length - 1, { gap: /\s*$/u.exec(rows[i - 1]!)![0] + lead, skip: lead.length });
+          const trail = i > 1 && !rows[i - 1]!.trim() ? "" : /\s*$/u.exec(rows[i - 1]!)![0];
+          soft.set(lines.length - 1, { gap: trail + lead, skip: lead.length });
         }
         lines.push(rows[i]!);
       }
@@ -115,5 +125,5 @@ export function snapshotSession(entries: readonly unknown[], width: number): Sna
     lines.push("");
     blocks.push({ start, end: lines.length, kind, error });
   }
-  return { lines, plain: lines.map(strip), joins: (row) => soft.get(row), blocks, scrollTop: Math.max(0, lines.length - 1), viewportHeight: 0, fallback: true };
+  return { lines, plain: lines.map(plainRow), joins: (row) => soft.get(row), blocks, scrollTop: Math.max(0, lines.length - 1), viewportHeight: 0, fallback: true };
 }

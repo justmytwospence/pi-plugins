@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { stripVTControlCharacters } from "node:util";
-import { Box, Container, Markdown, type MarkdownTheme, MouseRegion, Spacer, Text } from "@earendil-works/pi-tui";
+import { Box, Container, Markdown, type MarkdownTheme, MouseRegion, Spacer, Text, visibleWidth } from "@earendil-works/pi-tui";
 import { snapshotSession } from "../src/copy-mode/snapshot.ts";
 import { extract } from "../src/copy-mode/text.ts";
 import { CopyModeView } from "../src/copy-mode/view.ts";
@@ -123,4 +123,77 @@ test("copy mode's yanks use the snapshot's joins", async () => {
   for (const k of ["g", "g", ...`${start}j`, "V", "j", "j", "y"]) view.handleInput(k);
   await Promise.resolve();
   expect(copied).toEqual([PARAGRAPH]);
+});
+
+const SKIP = Symbol.for("pi-prose-width.skip");
+/** pi-prose-width in miniature: prose wraps at a measure narrower than the pane, unless opted out. */
+class Measured extends Markdown {
+  widths: number[] = [];
+  override render(width: number): string[] {
+    this.widths?.push(width);
+    return super.render((this as { [SKIP]?: boolean })[SKIP] ? width : Math.min(width, 30));
+  }
+}
+const joined = (doc: Container, width: number, expected?: string[]) => {
+  const lines = doc.render(width).map(plain);
+  return extract(lines, { row: 0, col: 0 }, { row: lines.length - 1, col: 0 }, true, transcriptJoins(doc, width, lines.length, expected));
+};
+
+test("prose held to a measure still joins, and only the copy opts out of it", () => {
+  const leaf = new Measured(PARAGRAPH, 0, 0, markdownTheme);
+  const doc = new Container();
+  doc.addChild(leaf);
+  for (const width of [24, 46, 180]) expect(joined(doc, width)).toBe(PARAGRAPH);
+  expect(SKIP in leaf).toBe(false);
+});
+
+test("spacing, links and code survive the wraps", () => {
+  const code = 'run --flag   "two  spaces" && echo one more argument here';
+  const doc = new Container();
+  doc.addChild(new Text(`wide   gaps ${"between  words ".repeat(4).trim()}`, 1, 0));
+  doc.addChild(new Markdown(`\`\`\`\n    ${code}\n\n  ${code}\n\`\`\`\n\n[a link label that wraps on a narrow row](https://example.com/x)`, 0, 0, markdownTheme));
+  for (const width of [24, 31, 46]) {
+    const text = joined(doc, width);
+    expect(text).toContain(`wide   gaps ${"between  words ".repeat(4).trim()}`);
+    expect(text).toContain(`${code}\n\n`);
+    expect(text).toContain("a link label that wraps on a narrow row");
+  }
+});
+
+test("rows other than those on screen, and leaves too costly to measure, stay hard", () => {
+  const doc = new Container();
+  doc.addChild(new Text(PARAGRAPH, 0, 0));
+  const rows = doc.render(20);
+  expect(transcriptJoins(doc, 20, rows.length, rows)(0)).toBeDefined();
+  expect(transcriptJoins(doc, 20, rows.length, rows.map(() => "another frame"))(0)).toBeUndefined();
+  const long = new Container();
+  long.addChild(new Text(`${"x".repeat(3900)}\n${"short line\n".repeat(600)}`, 0, 0));
+  expect(transcriptJoins(long, 20, long.render(20).length)(0)).toBeUndefined();
+});
+
+test("wraps are those of the moment they were read, and one leaf at a time", () => {
+  const first = new Measured(PARAGRAPH, 0, 0, markdownTheme), second = new Measured(PARAGRAPH, 0, 0, markdownTheme);
+  const doc = new Container();
+  doc.addChild(first); doc.addChild(second);
+  const lines = doc.render(24).map(plain);
+  const joins = transcriptJoins(doc, 24, lines.length);
+  // The copies share the arrays the live leaves had, so a wide render of either would show here.
+  first.widths.length = second.widths.length = 0;
+  first.setText("something else entirely");
+  expect(extract(lines, { row: 0, col: 0 }, { row: lines.length / 2 - 1, col: 0 }, true, joins)).toBe(PARAGRAPH);
+  expect(first.widths).toHaveLength(1);
+  expect(second.widths).toHaveLength(0);
+});
+
+test("the session-text fallback cuts between characters and keeps every space", () => {
+  const read = (text: string, width: number) => {
+    const s = snapshotSession([{ type: "message", message: { role: "assistant", content: text } }], width);
+    const last = s.lines.length - 2;
+    for (const line of s.lines) expect([...new Intl.Segmenter().segment(line)].length <= 1 || visibleWidth(line) <= width).toBe(true);
+    return extract(s.plain, { row: 0, col: 0 }, { row: last, col: 0 }, true, s.joins);
+  };
+  const family = "\u{1F468}\u200d\u{1F469}\u200d\u{1F467}";
+  for (const text of ["\u65e5\u672c\u8a9e\u306e\u6587\u7ae0", "cafe\u0301 cafe\u0301 cafe\u0301", `${family}${family} ${family}`, "one          two     three", "a\nb"]) {
+    for (const width of [1, 2, 3, 5]) expect(read(text, width), `${text} at ${width}`).toBe(text);
+  }
 });

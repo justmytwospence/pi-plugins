@@ -81,16 +81,19 @@ The footer hint shows the keys currently bound to the `tui.select.*` actions. Af
 
 | keys | action |
 |---|---|
-| `h j k l`, `w b e W B E`, `0 ^ $`, `{ }` | move; counts work (`5j`, `3w`) |
+| `h j k l`, arrows, `{ }` | move by screen rows and characters; counts work (`5j`) |
+| `w b e W B E`, `0 ^ $` | move by words, or to the ends of the line, over the whole line when Pi wrapped it |
 | `gg G` (`12G`), `H M L`, Ctrl+U/D/F/B/E/Y, Space | jump or scroll |
-| `/` `?` then Enter, `n N` | search forward or back with every match highlighted as you type. Smartcase (`\c`, `\C` force it); JavaScript regular expressions, literal if invalid; wraps with a notice; `[3/17]` counter; Up and Down recall earlier searches; an empty search repeats the last |
+| `/` `?` then Enter, `n N` | search forward or back with every match highlighted as you type. Smartcase (`\c`, `\C` force it); JavaScript regular expressions, literal if invalid; wraps with a notice; `[3/17]` counter; Up and Down recall earlier searches; an empty search repeats the last. Text a wrap split is found, counted and highlighted as one match |
 | `*` `#` | search the word under the cursor |
 | `gu` `gf` `gh` `ge` | preset searches: URLs, file paths (with `:line`), git hashes, error lines; then `n N` |
-| `f` | label every URL, path, hash and quoted string on screen: the label copies it, Shift+label inserts it into the prompt |
-| `v` `V`, `o`, then `y` | select and copy; `yy`/`Y` copy lines. Lines Pi wrapped to fit the screen copy as the one line the message wrote; tables and other drawn layouts copy as shown |
-| `I`, `>` | insert the selection (or line) into the prompt, or insert it as a `>` quote, and close |
+| `f` | label every URL, path, hash and quoted string on screen: the label copies it, Shift+label inserts it into the prompt. All of it, also when it wraps or runs off the screen |
+| `v` `V`, `o`, then `y` | select and copy: `v` exactly what you select, `V` whole lines. `yy`/`Y` copy whole lines (`2Y` two of them) |
+| `I`, `>` | insert the selection (or the whole line) into the prompt, or insert it as a `>` quote, and close |
 | `[[ ]]`, `[t ]t`, `[e ]e`, `[m ]m` | previous or next prompt you sent, tool call or shell command, error, reply |
 | Enter | close and scroll Pi's transcript to the cursor's line |
+
+A line Pi wrapped to fit the screen counts as one line for whole-line yanks, searches, hints, word motions and line ends, and it copies as the one line the message wrote, at any pane width. pi-copy joins two rows only when it can prove the break was a wrap, by rendering that text again without wrapping. Tables, boxes, tool cards with their own layout, and very long lines (over 4,000 columns) copy as drawn. What you copy is the text as displayed: list bullets and quote bars are included, and a link gives its label. Use `/yank` for the Markdown source, a code block as written, or a link's address.
 
 Outside fullscreen mode (`tuiMode: "regular"`, where the terminal's own scrollback and copy mode work), it falls back to the session's text, marked `(session text)`. The snapshot does not follow output that arrives while it is open.
 

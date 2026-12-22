@@ -2,6 +2,8 @@
 // word motions, copycat-style presets, thumbs-style hints and quoting. Pure functions over
 // plain (ANSI-stripped) lines so they can be tested without a terminal.
 
+import { graphemeRange } from "./logical.ts";
+
 export interface Pos {
   row: number;
   col: number;
@@ -163,8 +165,8 @@ export function hintLabels(count: number): string[] {
   return out;
 }
 
-/** Things worth copying on the given rows: URLs, paths, hashes and quoted strings, deduplicated by text. */
-export function findHints(lines: readonly string[], fromRow: number, toRow: number): Hint[] {
+/** Things worth copying on the given rows, in reading order: URLs, paths, hashes and quoted strings, none inside another. */
+export function hintCandidates(lines: readonly string[], fromRow: number, toRow: number): (Match & { text: string })[] {
   const rows = lines.slice(fromRow, toRow);
   const quoted: Pattern = { source: "", regex: /"[^"\n]{2,200}"|`[^`\n]{2,200}`|'[^'\n]{3,200}'/g, literal: false };
   const found: Match[] = [
@@ -177,14 +179,15 @@ export function findHints(lines: readonly string[], fromRow: number, toRow: numb
   found.sort((a, b) => a.row - b.row || a.start - b.start || b.end - a.end);
   const kept: Match[] = [];
   for (const m of found) if (!kept.some((k) => k.row === m.row && m.start < k.end && k.start < m.end)) kept.push(m);
-  const seen = new Map<string, Match>();
-  for (const m of kept) {
-    const text = lines[m.row]!.slice(m.start, m.end);
-    if (!seen.has(text)) seen.set(text, m);
-  }
-  const unique = [...seen.entries()];
+  return kept.map((m) => ({ ...m, text: lines[m.row]!.slice(m.start, m.end) }));
+}
+
+/** The candidates of the given rows with labels to pick them by, deduplicated by text. */
+export function findHints(lines: readonly string[], fromRow: number, toRow: number): Hint[] {
+  const seen = new Set<string>();
+  const unique = hintCandidates(lines, fromRow, toRow).filter((c) => !seen.has(c.text) && seen.add(c.text));
   const labels = hintLabels(unique.length);
-  return unique.map(([text, m], i) => ({ ...m, text, label: labels[i]! }));
+  return unique.map((c, i) => ({ ...c, label: labels[i]! }));
 }
 
 /** Text as a Markdown quote for the prompt. */
@@ -194,8 +197,9 @@ export function quote(text: string): string {
 
 /**
  * Text between two positions (inclusive), line-wise or character-wise, with trailing spaces trimmed
- * per line. Rows a soft wrap split (`joins`) come back as the one line the message wrote: the
- * continuation's indent is dropped and the whitespace the wrap dropped put back.
+ * per line and the characters at either end taken whole. Rows a soft wrap split (`joins`) come back
+ * as the one line the message wrote: the continuation's indent is dropped and the whitespace the
+ * wrap dropped put back.
  */
 export function extract(lines: readonly string[], a: Pos, b: Pos, linewise: boolean,
   joins: (row: number) => { gap: string; skip: number } | undefined = () => undefined): string {
@@ -205,7 +209,7 @@ export function extract(lines: readonly string[], a: Pos, b: Pos, linewise: bool
   for (let row = s.row; row <= e.row; row++) {
     const line = lines[row] ?? "";
     if (linewise) out.push(line);
-    else out.push(line.slice(row === s.row ? s.col : 0, row === e.row ? e.col + 1 : undefined));
+    else out.push(line.slice(row === s.row ? graphemeRange(line, s.col)[0] : 0, row === e.row ? graphemeRange(line, e.col)[1] : undefined));
     soft.push(row > s.row ? joins(row - 1) : undefined);
   }
   // A continuation's slice starts at column 0, where its wrap indent is.
@@ -217,6 +221,10 @@ export function extract(lines: readonly string[], a: Pos, b: Pos, linewise: bool
     if (Number.isFinite(indent) && indent > 0) for (let i = 0; i < trimmed.length; i++) if (soft[i] === undefined) trimmed[i] = trimmed[i]!.slice(indent);
   }
   let text = trimmed[0] ?? "";
-  for (let i = 1; i < trimmed.length; i++) text += (soft[i]?.gap ?? "\n") + trimmed[i];
+  for (let i = 1; i < trimmed.length; i++) {
+    // A selection that ends in a continuation's indent stops before the wrap.
+    if (i === trimmed.length - 1 && soft[i] && !trimmed[i]) break;
+    text += (soft[i]?.gap ?? "\n") + trimmed[i];
+  }
   return text.replace(/^\n+|\n+$/g, "");
 }

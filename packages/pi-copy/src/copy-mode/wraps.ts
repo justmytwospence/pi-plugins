@@ -7,8 +7,7 @@
 // narrow rows that joins back into exactly one of those rows was one line. Anything that does not
 // come back that way (tables laid out by width, quote borders, truncated text, components that are
 // not plain text leaves) keeps its hard breaks, which is how every row was copied before.
-import { stripVTControlCharacters } from "node:util";
-import { visibleWidth } from "@earendil-works/pi-tui";
+import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 
 /**
  * A soft wrap between two rows: `gap` is the whitespace the wrap dropped, `skip` how many leading
@@ -28,21 +27,28 @@ interface Leaf { start: number; rows: readonly string[]; node: TextLeaf; width: 
 const WIDE_INDENT = 16;
 /** Leaves with longer lines (minified output and the like) keep their hard breaks. */
 const MAX_WIDE = 4000;
+/** Cells a wide render may cost (its width times the leaf's rows) before the leaf keeps its hard breaks. */
+const MAX_WIDE_CELLS = 2_000_000;
+/** pi-prose-width's per-instance opt-out: without it the wide render wraps at the prose measure too. */
+const PROSE_WIDTH_SKIP = Symbol.for("pi-prose-width.skip");
 
-const plain = (line: string) => stripVTControlCharacters(line).replace(/\s+$/u, "");
+/** A rendered row as text: no styling, links or prompt markers, no padding at its end. */
+export const plainRow = (line: string) => stripTerminalSequences(line).replace(/\s+$/u, "");
 const renderable = (value: unknown): value is Renderable =>
   !!value && typeof value === "object" && typeof (value as Renderable).render === "function";
 const isTextLeaf = (value: Renderable): value is TextLeaf => {
   const node = value as Partial<TextLeaf> & { children?: unknown };
   return typeof node.text === "string" && typeof node.paddingX === "number" && !Array.isArray(node.children);
 };
-const sameRows = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((line, i) => plain(line) === plain(b[i]!));
+const sameRows = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((line, i) => line === b[i] || plainRow(line) === plainRow(b[i]!));
 
 /**
  * Soft wraps of the document Pi's transcript view renders at `width`. Finding the text leaves is
- * cheap (renders are cached); the wide render of a leaf happens only when a yank reaches its rows.
+ * cheap (renders are cached); the wide render of a leaf happens only when a yank reaches its rows,
+ * from a copy taken now, so a message that streams on meanwhile does not change the answer.
+ * `expected` holds the rows on screen: a document that no longer draws them has no known wraps.
  */
-export function transcriptJoins(document: unknown, width: number, total: number): Joins {
+export function transcriptJoins(document: unknown, width: number, total: number, expected?: readonly string[]): Joins {
   const leaves: Leaf[] = [];
   let visited = 0;
   // Returns the node's rows; text leaves found under it are recorded at their offsets.
@@ -51,7 +57,7 @@ export function transcriptJoins(document: unknown, width: number, total: number)
     const rows = node.render(w);
     if (!Array.isArray(rows)) throw new TypeError("Invalid render");
     if (isTextLeaf(node)) {
-      leaves.push({ start, rows, node, width: w });
+      leaves.push({ start, rows, node: throwaway(node), width: w });
       return rows;
     }
     const raw = node as { children?: unknown; child?: unknown };
@@ -67,7 +73,8 @@ export function transcriptJoins(document: unknown, width: number, total: number)
   };
   try {
     if (!renderable(document)) return HARD;
-    if (walk(document, width, 0, 0).length !== total) return HARD;
+    const rows = walk(document, width, 0, 0);
+    if (rows.length !== total || (expected && !sameRows(rows, expected))) return HARD;
   } catch { return HARD; }
   const memo = new Map<Leaf, readonly (Join | undefined)[]>();
   return (row) => {
@@ -86,8 +93,10 @@ export function transcriptJoins(document: unknown, width: number, total: number)
 
 /** A copy of `leaf` with empty render caches, so rendering it leaves the original's caches alone. */
 function throwaway(leaf: TextLeaf): TextLeaf {
-  const copy = Object.assign(Object.create(Object.getPrototypeOf(leaf)), leaf) as TextLeaf & Record<string, unknown>;
+  const copy = Object.assign(Object.create(Object.getPrototypeOf(leaf)), leaf) as TextLeaf & Record<PropertyKey, unknown>;
   for (const key of ["cachedText", "cachedWidth", "cachedLines", "blocks"]) if (key in copy) copy[key] = undefined;
+  if (copy.options && typeof copy.options === "object") copy.options = { ...copy.options };
+  copy[PROSE_WIDTH_SKIP] = true;
   return copy;
 }
 
@@ -96,10 +105,10 @@ function leafJoins({ node, rows, width }: Leaf): readonly (Join | undefined)[] {
     const pad = Math.max(0, Math.floor(node.paddingX));
     const longest = Math.max(0, ...node.text.replace(/\t/g, "   ").split("\n").map((l) => visibleWidth(l)));
     const wideWidth = Math.max(width, longest + pad * 2 + WIDE_INDENT);
-    if (wideWidth > MAX_WIDE) return [];
-    const wide = throwaway(node).render(wideWidth);
+    if (wideWidth > MAX_WIDE || wideWidth * rows.length > MAX_WIDE_CELLS) return [];
+    const wide = node.render(wideWidth);
     if (!Array.isArray(wide)) return [];
-    return alignJoins(rows.map(plain), wide.map(plain));
+    return alignJoins(rows.map(plainRow), wide.map(plainRow));
   } catch { return []; }
 }
 

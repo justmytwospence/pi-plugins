@@ -2,11 +2,15 @@
 // herdr's or tmux's copy mode but over Pi's whole fullscreen history. Motions, incremental search
 // with every match highlighted, visual selection and yank, copycat-style presets, thumbs-style
 // hints, jumps between prompts, tool calls and errors, and Enter to scroll Pi to the spot.
+//
+// The cursor and scrolling count screen rows. Searches, hints, word motions, line ends and whole-line
+// yanks work on logical lines (logical.ts), so a line Pi wrapped to fit reads as the line it is.
 import { decodeKittyPrintable, isKeyRelease, matchesKey, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import type { Block, Snapshot } from "./snapshot.ts";
+import { LogicalDocument, type LogicalLine, cellToOffset, graphemeRange, lineSegments, offsetInLine, offsetToCell, positionInLine } from "./logical.ts";
 import {
-  type Hint, type Match, type Pattern, type Pos, type PresetName,
-  PRESETS, compile, extract, findAll, findHints, firstNonBlank, nextMatch, quote, wordAt, wordBackward, wordEnd, wordForward,
+  type Match, type Pattern, type Pos, type PresetName,
+  PRESETS, compile, extract, findAll, firstNonBlank, hintCandidates, hintLabels, nextMatch, quote, wordAt, wordBackward, wordEnd, wordForward,
 } from "./text.ts";
 
 export interface CopyModeTheme {
@@ -33,6 +37,23 @@ const SGR = {
   hint: (s: string) => `\x1b[1;30;43m${s}\x1b[22;39;49m`,
 };
 
+/** Two-letter labels run out here (26 x 26). */
+const MAX_HINTS = 676;
+
+interface Search {
+  pattern: Pattern;
+  /** Where the cursor lands on each match, as a logical line and offset. */
+  matches: Match[];
+  /** What to highlight on a screen row; `index` is the match it belongs to. */
+  rows: Map<number, { start: number; end: number; index: number }[]>;
+  forward: boolean;
+  label: string;
+  current?: number;
+}
+
+/** Something to pick: all of its text, the pieces of it on screen and the piece its label sits on. */
+interface ScreenHint { text: string; label: string; segments: Match[]; at: Match }
+
 /** Searches of this Pi process, newest last, shared by every copy mode opened. */
 const history: string[] = [];
 const remember = (q: string) => {
@@ -44,17 +65,20 @@ const remember = (q: string) => {
 
 export class CopyModeView {
   private readonly plain: string[];
+  private readonly doc: LogicalDocument;
   cursor: Pos;
   top: number;
   mode: Mode = "normal";
   private anchor: Pos = { row: 0, col: 0 };
   private pending = "";
   private count = "";
-  private wantCol = 0;
-  private search: { pattern: Pattern; matches: Match[]; forward: boolean; label: string; current?: number } | undefined;
+  /** The cell `j` and `k` keep to. */
+  private wantCell = 0;
+  private search: Search | undefined;
   private input = { text: "", forward: true, historyIndex: -1, from: { row: 0, col: 0 }, top: 0 };
-  private hints: Hint[] = [];
+  private hints: ScreenHint[] = [];
   private hintTyped = "";
+  private hintInsert = false;
   message = "";
 
   constructor(
@@ -65,6 +89,7 @@ export class CopyModeView {
     options: { search?: "forward" | "backward" } = {},
   ) {
     this.plain = snap.plain.length ? snap.plain : [""];
+    this.doc = new LogicalDocument(this.plain, snap.joins);
     const height = this.height();
     // Open where Pi was looking: the cursor on the last line of that screen.
     this.top = Math.max(0, Math.min(snap.scrollTop, this.plain.length - height));
@@ -85,15 +110,54 @@ export class CopyModeView {
 
   // --- movement -----------------------------------------------------------------------------
 
+  /** A column on the row's text, at the start of a character. */
   private clampCol(row: number, col: number): number {
-    return Math.max(0, Math.min(col, Math.max(0, (this.plain[row]?.length ?? 1) - 1)));
+    const text = this.plain[row] ?? "";
+    return graphemeRange(text, Math.max(0, Math.min(col, Math.max(0, text.length - 1))))[0];
   }
 
   private moveTo(pos: Pos, keepCol = false): void {
     const row = Math.max(0, Math.min(this.plain.length - 1, pos.row));
-    this.cursor = { row, col: this.clampCol(row, keepCol ? this.wantCol : pos.col) };
-    if (!keepCol) this.wantCol = this.cursor.col;
+    const text = this.plain[row] ?? "";
+    this.cursor = { row, col: this.clampCol(row, keepCol ? cellToOffset(text, this.wantCell) : pos.col) };
+    if (!keepCol) this.wantCell = offsetToCell(text, this.cursor.col);
     this.reveal();
+  }
+
+  /** `h` and `l`: whole characters, on this row only. */
+  private moveChars(by: number): void {
+    const text = this.plain[this.cursor.row] ?? "";
+    let col = this.cursor.col;
+    for (let i = Math.abs(by); i > 0; i--) {
+      const next = by > 0 ? graphemeRange(text, col)[1] : col > 0 ? graphemeRange(text, col - 1)[0] : 0;
+      if (next === col || next >= text.length) break;
+      col = next;
+    }
+    this.moveTo({ row: this.cursor.row, col });
+  }
+
+  /** A word motion over logical lines, `n` times. */
+  private moveWords(motion: typeof wordForward, big: boolean, n: number): void {
+    const lines = this.doc.lines;
+    const screen = (p: Pos) => { const s = this.doc.screen(p); return { row: s.row, col: this.clampCol(s.row, s.col) }; };
+    let p = this.doc.at(this.cursor);
+    for (let i = 0; i < n; i++) {
+      const from = screen(p);
+      // A stop inside the character the cursor is on (a combining accent) is no move: go on from it.
+      for (let to = from; to.row === from.row && to.col === from.col; to = screen(p)) {
+        const next = motion(lines, p, big);
+        if (next.row === p.row && next.col === p.col) break;
+        p = next;
+      }
+    }
+    this.moveTo(screen(p));
+  }
+
+  /** The last row of the `n`th logical line from the cursor's. */
+  private lineEnd(n: number): number {
+    let last = this.doc.line(this.cursor.row).last;
+    for (let i = 1; i < n && last + 1 < this.plain.length; i++) last = this.doc.line(last + 1).last;
+    return last;
   }
 
   /** Keep the cursor on screen, scrolling as little as possible. */
@@ -142,14 +206,28 @@ export class CopyModeView {
   // --- search -------------------------------------------------------------------------------
 
   private setSearch(pattern: Pattern, forward: boolean, label: string, filter?: (s: string) => boolean): void {
-    this.search = { pattern, matches: findAll(this.plain, pattern, filter), forward, label };
+    const matches: Match[] = [];
+    const rows: Search["rows"] = new Map();
+    for (const m of findAll(this.doc.lines, pattern, filter)) {
+      const segments = this.doc.segments(m);
+      const first = segments[0];
+      if (!first) continue; // only whitespace a wrap dropped: nothing to show or land on
+      const landing = this.doc.at({ row: first.row, col: this.clampCol(first.row, first.start) });
+      for (const s of segments) {
+        const spans = rows.get(s.row) ?? [];
+        spans.push({ start: s.start, end: s.end, index: matches.length });
+        rows.set(s.row, spans);
+      }
+      matches.push({ row: m.row, start: landing.col, end: m.end });
+    }
+    this.search = { pattern, matches, rows, forward, label };
   }
 
   private goMatch(forward: boolean, n = 1, from: Pos = this.cursor): boolean {
     const s = this.search;
     if (!s) { this.message = "No previous search"; return false; }
     if (!s.matches.length) { this.message = `Pattern not found: ${s.label}`; s.current = undefined; return false; }
-    let pos = from;
+    let pos = this.doc.at(from);
     let wrapped = false;
     let index = -1;
     for (let i = 0; i < n; i++) {
@@ -160,7 +238,7 @@ export class CopyModeView {
       pos = { row: m.row, col: m.start };
     }
     s.current = index;
-    this.moveTo(pos);
+    this.moveTo(this.doc.screen(pos));
     this.message = wrapped ? (forward ? "search hit BOTTOM, continuing at TOP" : "search hit TOP, continuing at BOTTOM") : "";
     return true;
   }
@@ -220,27 +298,50 @@ export class CopyModeView {
   // --- hints --------------------------------------------------------------------------------
 
   private startHints(): void {
-    this.hints = findHints(this.plain, this.top, this.top + this.height());
-    if (!this.hints.length) { this.message = "Nothing to pick on screen"; return; }
+    const bottom = Math.min(this.plain.length, this.top + this.height());
+    const found: { text: string; segments: Match[] }[] = [];
+    for (let row = this.top; row < bottom;) {
+      const line = this.doc.line(row);
+      for (const c of hintCandidates([line.text], 0, 1)) {
+        const segments = lineSegments(line, c.start, c.end).filter((s) => s.row >= this.top && s.row < bottom);
+        if (segments.length) found.push({ text: c.text, segments });
+      }
+      row = line.last + 1;
+    }
+    // Each text once, where its label fits: a label is one or two cells wide.
+    const pick = (cells: number) => {
+      const seen = new Set<string>();
+      return found.flatMap(({ text, segments }) => {
+        const at = segments.find((s) => visibleWidth(this.plain[s.row]!.slice(s.start, s.end)) >= cells);
+        if (!at || seen.has(text)) return [];
+        seen.add(text);
+        return [{ text, segments, at }];
+      });
+    };
+    let picks = pick(1);
+    if (hintLabels(picks.length)[0]?.length === 2) picks = pick(2).slice(0, MAX_HINTS);
+    if (!picks.length) { this.message = "Nothing to pick on screen"; return; }
+    const labels = hintLabels(picks.length);
+    this.hints = picks.map((p, i) => ({ ...p, label: labels[i]! }));
     this.mode = "hint";
     this.hintTyped = "";
+    this.hintInsert = false;
   }
 
   private handleHint(data: string): void {
     if (matchesKey(data, "escape") || matchesKey(data, "ctrl+c")) { this.mode = "normal"; return; }
     const ch = printable(data);
-    if (!ch || !/[a-z]/i.test(ch)) return;
-    const insert = ch !== ch.toLowerCase() || /[A-Z]/.test(this.hintTyped);
+    if (!ch || !/^[a-z]$/i.test(ch)) return;
+    this.hintInsert ||= ch !== ch.toLowerCase();
     this.hintTyped += ch.toLowerCase();
     const exact = this.hints.find((h) => h.label === this.hintTyped);
     if (exact) {
       this.mode = "normal";
-      if (insert) { this.actions.insert(exact.text); this.actions.done(); return; }
+      if (this.hintInsert) { this.actions.insert(exact.text); this.actions.done(); return; }
       this.yank(exact.text);
       return;
     }
     if (!this.hints.some((h) => h.label.startsWith(this.hintTyped))) { this.mode = "normal"; this.message = "No such hint"; }
-    else if (insert) this.hintTyped = this.hintTyped.toUpperCase();
   }
 
   // --- yank ---------------------------------------------------------------------------------
@@ -255,8 +356,20 @@ export class CopyModeView {
     );
   }
 
+  /** Both ends of the visual selection in reading order, whole logical lines in line-wise mode. */
+  private selected(): [Pos, Pos] {
+    if (this.mode === "vline") return this.doc.bounds(this.anchor, this.cursor);
+    return [this.anchor, this.cursor].sort((a, b) => a.row - b.row || a.col - b.col) as [Pos, Pos];
+  }
+
   private selection(): string {
-    return extract(this.plain, this.anchor, this.cursor, this.mode === "vline", this.snap.joins);
+    const [start, end] = this.selected();
+    return extract(this.plain, start, end, this.mode === "vline", this.snap.joins);
+  }
+
+  /** `n` whole logical lines from the cursor's. */
+  private wholeLines(n = 1): string {
+    return extract(this.plain, { row: this.doc.line(this.cursor.row).first, col: 0 }, { row: this.lineEnd(n), col: 0 }, true, this.snap.joins);
   }
 
   // --- input --------------------------------------------------------------------------------
@@ -294,7 +407,7 @@ export class CopyModeView {
       return;
     }
     if (pending === "y") {
-      if (ch === "y") this.yank(extract(this.plain, this.cursor, { row: this.cursor.row + n - 1, col: 0 }, true, this.snap.joins));
+      if (ch === "y") this.yank(this.wholeLines(n));
       return;
     }
 
@@ -314,17 +427,17 @@ export class CopyModeView {
 
     const h = this.height();
     const row = this.cursor.row;
-    const line = this.plain[row] ?? "";
+    const line: LogicalLine = this.doc.line(row);
     if (ch === "j" || matchesKey(data, "down")) this.moveTo({ row: row + n, col: 0 }, true);
     else if (ch === "k" || matchesKey(data, "up")) this.moveTo({ row: row - n, col: 0 }, true);
-    else if (ch === "h" || matchesKey(data, "left")) this.moveTo({ row, col: this.cursor.col - n });
-    else if (ch === "l" || matchesKey(data, "right")) this.moveTo({ row, col: this.cursor.col + n });
-    else if (ch === "0" || matchesKey(data, "home")) this.moveTo({ row, col: 0 });
-    else if (ch === "^") this.moveTo({ row, col: firstNonBlank(line) });
-    else if (ch === "$" || matchesKey(data, "end")) this.moveTo({ row, col: Infinity });
-    else if (ch === "w" || ch === "W") { let p = this.cursor; for (let i = 0; i < n; i++) p = wordForward(this.plain, p, ch === "W"); this.moveTo(p); }
-    else if (ch === "b" || ch === "B") { let p = this.cursor; for (let i = 0; i < n; i++) p = wordBackward(this.plain, p, ch === "B"); this.moveTo(p); }
-    else if (ch === "e" || ch === "E") { let p = this.cursor; for (let i = 0; i < n; i++) p = wordEnd(this.plain, p, ch === "E"); this.moveTo(p); }
+    else if (ch === "h" || matchesKey(data, "left")) this.moveChars(-n);
+    else if (ch === "l" || matchesKey(data, "right")) this.moveChars(n);
+    else if (ch === "0" || matchesKey(data, "home")) this.moveTo({ row: line.first, col: 0 });
+    else if (ch === "^") this.moveTo(positionInLine(line, firstNonBlank(line.text)));
+    else if (ch === "$" || matchesKey(data, "end")) this.moveTo({ row: line.last, col: Infinity });
+    else if (ch === "w" || ch === "W") this.moveWords(wordForward, ch === "W", n);
+    else if (ch === "b" || ch === "B") this.moveWords(wordBackward, ch === "B", n);
+    else if (ch === "e" || ch === "E") this.moveWords(wordEnd, ch === "E", n);
     else if (ch === "G") this.moveTo({ row: hadCount ? n - 1 : this.plain.length - 1, col: 0 });
     else if (ch === "H") this.moveTo({ row: this.top + (hadCount ? n - 1 : 0), col: 0 });
     else if (ch === "M") this.moveTo({ row: this.top + Math.floor(Math.min(h, this.plain.length - this.top) / 2), col: 0 });
@@ -341,7 +454,7 @@ export class CopyModeView {
       if (this.search) this.goMatch(ch === "n" ? this.search.forward : !this.search.forward, n);
       else this.message = "No previous search";
     } else if (ch === "*" || ch === "#") {
-      const word = wordAt(line, this.cursor.col);
+      const word = wordAt(line.text, offsetInLine(line, this.cursor));
       if (!word) { this.message = "No word under cursor"; return; }
       const pattern = compile(`\\b${word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b\\C`)!;
       remember(`\\b${word}\\b`);
@@ -357,9 +470,9 @@ export class CopyModeView {
       const a = this.anchor; this.anchor = { ...this.cursor }; this.moveTo(a);
     } else if (ch === "y" && visual) { const text = this.selection(); this.mode = "normal"; this.yank(text); }
     else if (ch === "y") { this.pending = "y"; this.count = hadCount ? String(n) : ""; }
-    else if (ch === "Y") this.yank(visual ? this.selection() : extract(this.plain, this.cursor, { row: row + n - 1, col: 0 }, true, this.snap.joins));
+    else if (ch === "Y") this.yank(visual ? this.selection() : this.wholeLines(n));
     else if (ch === "I" || ch === ">") {
-      const text = visual ? this.selection() : extract(this.plain, this.cursor, this.cursor, true, this.snap.joins);
+      const text = visual ? this.selection() : this.wholeLines();
       if (!text) { this.message = "Nothing selected"; return; }
       this.actions.insert(ch === ">" ? quote(text) : text);
       this.actions.done();
@@ -382,7 +495,7 @@ export class CopyModeView {
     const keys = "/ ? n N search · v V y yank · f hints · gu gf gh ge · [[ ]] [t ]t [e ]e · ⏎ jump · q quit";
     out.push(truncateToWidth(`${th.bold(th.fg("accent", title))} ${th.fg("dim", keys)}`, width));
     const visual = this.mode === "visual" || this.mode === "vline";
-    const sel = visual ? ([this.anchor, this.cursor].sort((a, b) => a.row - b.row || a.col - b.col) as [Pos, Pos]) : undefined;
+    const sel = visual ? this.selected() : undefined;
     for (let i = 0; i < h; i++) {
       const row = this.top + i;
       if (row >= this.plain.length) { out.push(th.fg("dim", "~")); continue; }
@@ -397,18 +510,18 @@ export class CopyModeView {
     type Span = { start: number; end: number; style: (s: string) => string; label?: string };
     const spans: Span[] = [];
     if (this.search && this.mode !== "hint") {
-      this.search.matches.forEach((m, i) => {
-        if (m.row === row) spans.push({ start: m.start, end: m.end, style: i === this.search!.current ? SGR.current : SGR.match });
-      });
+      for (const m of this.search.rows.get(row) ?? []) spans.push({ start: m.start, end: m.end, style: m.index === this.search.current ? SGR.current : SGR.match });
     }
     if (sel && row >= sel[0].row && row <= sel[1].row) {
       const linewise = this.mode === "vline";
       const start = linewise || row > sel[0].row ? 0 : sel[0].col;
-      const end = linewise || row < sel[1].row ? Math.max(text.length, 1) : sel[1].col + 1;
+      const end = linewise || row < sel[1].row ? Math.max(text.length, 1) : graphemeRange(text, sel[1].col)[1];
       spans.push({ start, end, style: SGR.select });
     }
     if (this.mode === "hint") {
-      for (const hint of this.hints) if (hint.row === row) spans.push({ start: hint.start, end: hint.end, style: (s) => this.theme.fg("dim", s), label: hint.label });
+      for (const hint of this.hints) for (const s of hint.segments) {
+        if (s.row === row) spans.push({ start: s.start, end: s.end, style: (t) => this.theme.fg("dim", t), label: s === hint.at ? hint.label : undefined });
+      }
     }
     const isCursorRow = row === this.cursor.row && this.mode !== "hint";
     if (!spans.length && !isCursorRow) return truncateToWidth(this.snap.lines[row] ?? text, width);
@@ -417,15 +530,18 @@ export class CopyModeView {
     let out = "";
     for (let col = 0; col < padded.length;) {
       const span = spans.filter((s) => col >= s.start && col < s.end).pop();
-      if (isCursorRow && col === this.cursor.col) { out += SGR.cursor(padded[col]!); col++; continue; }
+      const next = graphemeRange(padded, col)[1];
+      if (isCursorRow && col === this.cursor.col) { out += SGR.cursor(padded.slice(col, next)); col = next; continue; }
       if (span?.label && col === span.start) {
-        const label = span.label.slice(0, Math.max(1, span.end - span.start));
-        out += SGR.hint(label);
-        col += label.length;
+        // The label takes the place of the characters under it, padded when one of them is wider.
+        let end = next;
+        while (end < span.end && visibleWidth(padded.slice(col, end)) < span.label.length) end = graphemeRange(padded, end)[1];
+        out += SGR.hint(span.label.padEnd(visibleWidth(padded.slice(col, end))));
+        col = end;
         continue;
       }
-      let end = col + 1;
-      while (end < padded.length && !(isCursorRow && end === this.cursor.col) && spans.filter((s) => end >= s.start && end < s.end).pop() === span && !(span?.label && end === span.start)) end++;
+      let end = next;
+      while (end < padded.length && !(isCursorRow && end === this.cursor.col) && spans.filter((s) => end >= s.start && end < s.end).pop() === span && !(span?.label && end === span.start)) end = graphemeRange(padded, end)[1];
       const chunk = padded.slice(col, end);
       out += span ? span.style(chunk) : chunk;
       col = end;

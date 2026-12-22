@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { PRESETS, compile, extract, findAll, findHints, hintLabels, nextMatch, quote, wordAt, wordBackward, wordEnd, wordForward } from "../src/copy-mode/text.ts";
+import { PRESETS, compile, extract, findAll, findHints, hintCandidates, hintLabels, nextMatch, quote, wordAt, wordBackward, wordEnd, wordForward } from "../src/copy-mode/text.ts";
 
 test("smartcase, \\c / \\C and literal fallback", () => {
   const lines = ["Error: foo", "error bar", "a.b (x"];
@@ -63,4 +63,23 @@ test("extract and quote", () => {
   expect(extract(lines, { row: 1, col: 3 }, { row: 0, col: 0 }, true)).toBe("hello world\nsecond line");
   expect(extract([" a", "   b", ""], { row: 0, col: 0 }, { row: 2, col: 0 }, true)).toBe("a\n  b");
   expect(quote("a\n\nb")).toBe("> a\n>\n> b\n\n");
+});
+
+test("candidates keep every occurrence, none inside another", () => {
+  const lines = ["skip/this", 'https://a.io/src/x.ts and src/x.ts, "src/y.ts" https://a.io/src/x.ts'];
+  expect(hintCandidates(lines, 1, 2)).toEqual([
+    { row: 1, start: 0, end: 21, text: "https://a.io/src/x.ts" }, { row: 1, start: 26, end: 34, text: "src/x.ts" },
+    { row: 1, start: 37, end: 45, text: "src/y.ts" }, { row: 1, start: 47, end: 68, text: "https://a.io/src/x.ts" },
+  ]);
+});
+
+test("a partial selection takes the characters at its ends whole", () => {
+  const lines = ["caf\u0065\u0301 \u{1F600} end"];
+  expect(extract(lines, { row: 0, col: 4 }, { row: 0, col: 6 }, false)).toBe("e\u0301 \u{1F600}");
+});
+
+test("a selection ending in a continuation's indent stops before the wrap", () => {
+  const joins = (row: number) => row === 0 ? { gap: "  ", skip: 2 } : undefined;
+  expect(extract(["one", "  two"], { row: 0, col: 0 }, { row: 1, col: 1 }, false, joins)).toBe("one");
+  expect(extract(["one", "  two"], { row: 0, col: 0 }, { row: 1, col: 2 }, false, joins)).toBe("one  t");
 });

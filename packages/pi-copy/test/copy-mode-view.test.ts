@@ -216,3 +216,177 @@ test("session fallback", () => {
   expect(s.plain).toEqual(["> hi there", "", "hello", "", "[bash]", "boom", ""]);
   expect(s.blocks.map((b) => [b.kind, b.error])).toEqual([["user", false], ["assistant", false], ["tool", true]]);
 });
+
+// --- Lines a wrap split ---------------------------------------------------------------------
+
+/** Rows with their wraps: a row starting with `~` continues the one above, `~~` after a space. */
+function wrapped(rows: string[], scrollTop = 0, viewportHeight = 0): Snapshot {
+  const plainRows = rows.map((r) => r.replace(/^~+/, "  "));
+  const joins = (row: number) => {
+    const mark = /^~+/.exec(rows[row + 1] ?? "")?.[0];
+    return mark ? { gap: mark.length > 1 ? " " : "", skip: 2 } : undefined;
+  };
+  return { ...snap(plainRows, [], scrollTop, viewportHeight), joins };
+}
+const WRAPPED = ["first line", "see src/deep/", "~path/file.ts:12 and", "~~more words", "last line"];
+const settle = () => Promise.resolve();
+
+test("j, k and arrows count screen rows; 0, ^ and $ reach the ends of the whole line", () => {
+  const { view, keys } = make(wrapped(WRAPPED));
+  keys("g", "g", "j", "j");
+  expect(view.cursor.row).toBe(2);
+  keys("$");
+  expect(view.cursor).toEqual({ row: 3, col: 11 });
+  view.handleInput("\x1b[A");
+  expect(view.cursor.row).toBe(2);
+  keys("0");
+  expect(view.cursor).toEqual({ row: 1, col: 0 });
+  keys("j", "^");
+  expect(view.cursor).toEqual({ row: 1, col: 0 });
+  keys("2", "j");
+  expect(view.cursor.row).toBe(3);
+});
+
+test("whole-line yanks, inserts and quotes take every row of the line, from any of them", async () => {
+  const whole = "see src/deep/path/file.ts:12 and more words";
+  const at = (row: number) => { const m = make(wrapped(WRAPPED)); m.keys("g", "g", `${row}j`); return m; };
+  for (const [keys, want] of [
+    [["y", "y"], whole], [["Y"], whole], [["2", "Y"], `${whole}\nlast line`], [["2", "y", "y"], `${whole}\nlast line`],
+    [["9", "Y"], `${whole}\nlast line`], [["V", "y"], whole], [["V", "j", "y"], whole], [["V", "k", "k", "o", "y"], `first line\n${whole}`],
+  ] as const) {
+    const m = at(2);
+    m.keys(...keys);
+    await settle();
+    expect(m.copied, keys.join(" ")).toEqual([want]);
+  }
+  const insert = at(3); insert.keys("I"); expect(insert.inserted).toEqual([whole]);
+  const quoted = at(2); quoted.keys(">"); expect(quoted.inserted).toEqual([`> ${whole}\n\n`]);
+  // Character-wise stays partial.
+  const part = at(2); part.keys("l", "l", "v", "l", "l", "l", "y"); await settle(); expect(part.copied).toEqual(["path"]);
+});
+
+test("V highlights the whole line and o swaps its ends", () => {
+  const { view, keys } = make(wrapped(WRAPPED));
+  keys("g", "g", "j", "j", "V");
+  const lit = view.render(80).map((l) => l.includes("\x1b[30;46m"));
+  expect(lit.slice(1, 6)).toEqual([false, true, true, true, false]);
+  keys("j", "o");
+  expect(view.cursor.row).toBe(2);
+});
+
+test("word motions and * see one word where a wrap split it", () => {
+  const { view, keys } = make(wrapped(["alpha beta", "~gamma delta", "betagamma"]));
+  keys("g", "g", "w");
+  expect(view.cursor).toEqual({ row: 0, col: 6 });
+  keys("e");
+  expect(view.cursor).toEqual({ row: 1, col: 6 });
+  keys("w");
+  expect(view.cursor).toEqual({ row: 1, col: 8 });
+  keys("b");
+  expect(view.cursor).toEqual({ row: 0, col: 6 });
+  keys("*");
+  expect(view.cursor).toEqual({ row: 2, col: 0 });
+  keys("#");
+  expect(view.cursor).toEqual({ row: 0, col: 6 });
+  keys("W");
+  expect(view.cursor).toEqual({ row: 1, col: 8 });
+  keys("B", "E");
+  expect(view.cursor).toEqual({ row: 1, col: 6 });
+});
+
+test("a search finds text across a wrap once, lights all of it and never crosses a line break", () => {
+  const { view, keys } = make(wrapped(WRAPPED));
+  keys("g", "g", "/", "deep/path", "\r");
+  expect(view.cursor).toEqual({ row: 1, col: 8 });
+  const screen = view.render(80);
+  expect(screen.at(-1)).toContain("[1/1]");
+  expect(screen[2]).toContain("\x1b[30;43meep/\x1b[39;49m");
+  expect(screen[3]).toContain("\x1b[30;43mpath\x1b[39;49m");
+  keys("/", "and more", "\r");
+  expect(view.cursor).toEqual({ row: 2, col: 18 });
+  keys("?", "path/file", "\r");
+  expect(view.cursor).toEqual({ row: 2, col: 2 });
+  keys("/", "words.last", "\r");
+  expect(view.message).toContain("not found");
+  // A match starting in the space a wrap dropped lands on the character after it, and moves on.
+  keys("g", "g", "/", " more|last", "\r");
+  expect(view.cursor).toEqual({ row: 3, col: 2 });
+  keys("n");
+  expect(view.cursor.row).toBe(4);
+  keys("N", "N");
+  expect(view.cursor.row).toBe(4);
+});
+
+test("presets match across a wrap", () => {
+  const rows = ["go https://x.io/some", "~thing?a=1 ok", "commit 3f9a2", "~c1d9e", "it said Err", "~or: boom", "in src/a", "~b.ts"];
+  for (const [key, row, col] of [["u", 0, 3], ["f", 6, 3], ["h", 2, 7], ["e", 4, 0]] as const) {
+    const { view, keys } = make(wrapped(rows), 20);
+    keys("g", "g", "g", key);
+    if (key === "e") { expect(view.message).toContain("errors"); expect(view.cursor.row).toBe(4); }
+    else if (key === "f") { keys("G", "N"); expect(view.cursor).toEqual({ row, col }); }
+    else expect(view.cursor).toEqual({ row, col });
+  }
+});
+
+test("a hint copies all of what it labels, ends off screen included", async () => {
+  const rows = ["https://x.io/a/very/", "~long/address/that/", "~goes/on/and/on", "tail"];
+  const m = make(wrapped(rows, 1, 2), 5);
+  m.view.top = 1;
+  m.keys("f");
+  const screen = m.view.render(60).map((l) => plain(l));
+  expect(screen[1]).toBe("  aong/address/that/");
+  expect(screen[2]).toBe("  goes/on/and/on");
+  m.keys("a");
+  await settle();
+  expect(m.copied).toEqual(["https://x.io/a/very/long/address/that/goes/on/and/on"]);
+});
+
+test("a copy of the same text above the screen does not take its label", async () => {
+  const m = make(snap(["src/a.ts", "x", "y", "src/a.ts"], [], 1, 3), 5);
+  m.keys("f", "a");
+  await settle();
+  expect(m.copied).toEqual(["src/a.ts"]);
+});
+
+test("two-letter hints: Shift on either letter inserts, and a piece too narrow gets no label", () => {
+  const rows = Array.from({ length: 30 }, (_, i) => `dir${i}/file${i}`);
+  for (const typed of ["aS", "As", "AS"]) {
+    const m = make(snap(rows), 40);
+    m.keys("g", "g", "f", typed);
+    expect(m.inserted, typed).toEqual(["dir1/file1"]);
+  }
+  const narrow = make({ ...snap(["/", "  bb", ...rows], [], 0, 1), joins: (row) => row === 0 ? { gap: "", skip: 2 } : undefined }, 40);
+  narrow.keys("g", "g", "f");
+  const screen = narrow.view.render(60).map((l) => plain(l));
+  expect(screen.slice(1, 3)).toEqual(["/", "  aa"]);
+});
+
+test("wide and combined characters move, highlight and draw whole", async () => {
+  const family = "\u{1F468}\u200d\u{1F469}\u200d\u{1F467}";
+  const { view, keys, copied } = make(snap([`\u65e5\u672c cafe\u0301 ${family}!`, "0123456789012"]));
+  keys("g", "g", "l");
+  expect(view.cursor.col).toBe(1);
+  keys("j");
+  expect(view.cursor.col).toBe(2);
+  keys("k", "w", "w", "w");
+  expect(view.cursor.col).toBe(9);
+  keys("v", "y");
+  await settle();
+  expect(copied).toEqual([family]);
+  keys("l", "h");
+  expect(view.cursor.col).toBe(9);
+  const row = view.render(80)[1]!;
+  expect(row).toContain(`\x1b[7m${family}\x1b[27m`);
+  expect(visibleWidth(row)).toBe(13);
+});
+
+test("a resize redraws the frozen rows without rewrapping them", () => {
+  const { view, keys } = make(wrapped(WRAPPED));
+  keys("g", "g", "j", "V");
+  for (const width of [12, 46, 120]) {
+    const lines = view.render(width);
+    expect(lines).toHaveLength(12);
+    for (const line of lines) expect(visibleWidth(line)).toBeLessThanOrEqual(width);
+  }
+  expect(view.cursor.row).toBe(1);
+});
