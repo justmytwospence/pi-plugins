@@ -242,6 +242,20 @@ function summaryFieldValue(value: unknown): SummaryValue | undefined {
 	return first === undefined ? undefined : { text: first, more: count - 1 };
 }
 
+export type ReadKind = "Skill" | "Instructions" | "Read";
+
+/** What reading a file means: opening a skill, loading agent instructions, or an ordinary read. */
+export function readKind(path: string): ReadKind {
+	const file = path.split(/[\\/]/).at(-1);
+	return file === "SKILL.md" ? "Skill" : file === "AGENTS.md" ? "Instructions" : "Read";
+}
+
+/** A skill is named by its directory; a bare or root-level `SKILL.md` has none. */
+function skillName(path: string): string {
+	const parent = path.split(/[\\/]/).at(-2) ?? "";
+	return !parent || /^(?:\.{1,2}|[A-Za-z]:)$/.test(parent) ? "SKILL.md" : parent;
+}
+
 /** Generic field-chain value; returns undefined when no field is usable, letting the caller fall back further. */
 function genericSummary(title: string, args: any): ToolCallSummary | undefined {
 	for (const key of GENERIC_SUMMARY_FIELDS) {
@@ -335,6 +349,9 @@ export function toolCallSummary(
 		].filter(Boolean);
 		const detail = details.length ? ` (${details.join(", ")})` : "";
 		if (typeof args.path === "string" && args.path) {
+			const kind = readKind(args.path);
+			if (kind === "Skill") return { main: `Skill ${clip(skillName(args.path))}`, detail };
+			if (kind === "Instructions") return pathSummary(kind, args.path, opts.cwd, detail);
 			return pathSummary(variant === "grouping" ? "Read" : title, args.path, opts.cwd, detail);
 		}
 		return {

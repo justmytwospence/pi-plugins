@@ -12,6 +12,7 @@ import {
 	markCompactRoundToolExpanded,
 	setHoveredCompactAssistant,
 } from "../compact-mode.ts";
+import { advancePreview, hasPreview, openByMouse, openToolCard } from "../tool/codemode-preview.ts";
 import { isMessageDisplayComponent } from "../tool/message-display.ts";
 import { config } from "../../config/config.ts";
 import { isLazyProxyTui } from "../../utils/fullscreen-detect.ts";
@@ -195,8 +196,12 @@ let pendingCollapsePress: {
 	col: number;
 	row: number;
 	at: number;
+	/** Pressed on the "↑ Collapse" hint: collapses even a card that is still in preview. */
+	collapse: boolean;
 } | null = null;
 let suppressOfficialCardClickUntil = 0;
+/** This release already took a preview to full output: the official click it also produces must change nothing. */
+let previewAdvancedByRelease = false;
 
 function clearPendingCollapsePress(): void {
 	pendingCollapsePress = null;
@@ -233,8 +238,20 @@ function collapseExpandedCard(tui: any, card: any): void {
 	tui?.requestRender?.();
 }
 
-function rememberCollapsePress(card: any, component: any, packet: SgrMousePacket): void {
-	pendingCollapsePress = { card, component, col: packet.col, row: packet.row, at: Date.now() };
+/** A click on an expanded card: a codemode preview goes on to the full output, everything else collapses. */
+function advanceOrCollapseCard(tui: any, card: any): "advanced" | "collapsed" {
+	if (!advancePreview(card)) {
+		collapseExpandedCard(tui, card);
+		return "collapsed";
+	}
+	clearHoverState();
+	card.invalidate?.();
+	tui?.requestRender?.();
+	return "advanced";
+}
+
+function rememberCollapsePress(card: any, component: any, packet: SgrMousePacket, collapse = false): void {
+	pendingCollapsePress = { card, component, col: packet.col, row: packet.row, at: Date.now(), collapse };
 }
 
 /**
@@ -256,6 +273,12 @@ function resolveCollapsePress(
 	if (options.skipOfficialCards && press.component instanceof ToolExecutionComponent)
 		return undefined;
 	const card = press.card;
+	if (!press.collapse && hasPreview(card)) {
+		advanceOrCollapseCard(tui, card);
+		// Regular mode has no official click synthesis.
+		previewAdvancedByRelease = options.skipOfficialCards;
+		return undefined;
+	}
 	if (
 		(card instanceof ToolGroupComponent || isCompactAssistantComponent(card)) &&
 		press.component !== card
@@ -277,10 +300,10 @@ function toggleToolAtMouseClick(tui: any, packet: SgrMousePacket): boolean {
 	if (!component) return false;
 	if (region.kind === "expanded-card" || region.kind === "collapse-hint") {
 		// Regular mode has no official click synthesis: record the press first, and settle on release whether to collapse.
-		rememberCollapsePress(component, component, packet);
+		rememberCollapsePress(component, component, packet, region.kind === "collapse-hint");
 		return true;
 	}
-	component.setExpanded(true);
+	openToolCard(component);
 	clearPendingCollapsePress();
 	setHoveredToolCallId(null);
 	setHoveredToolGroup(null);
@@ -487,7 +510,7 @@ function handleFullscreenToolClick(tui: any, packet: SgrMousePacket): boolean {
 		}
 		// When expanding a tool inside a round card, let compact's forced collapse let it through (no-op for tools outside a round).
 		if (isTool) markCompactRoundToolExpanded(component);
-		component.setExpanded(true);
+		openToolCard(component);
 		clearPendingCollapsePress();
 	} else {
 		// Normal tool truncated header show-more: open the full preview (without collapsing).
@@ -511,7 +534,11 @@ function handleFullscreenToolClick(tui: any, packet: SgrMousePacket): boolean {
 		}
 		// Everything else goes to the official handler: selection, OSC8 links, and click synthesis are left to the renderer.
 		// Collapse on a complete click: official cards are handled by the guard; own cards are settled on release.
-		rememberCollapsePress(card, pressComponent, packet);
+		// A preview inside a compact panel goes on to its full output before a click collapses the panel.
+		const previewCard = target.group ?? component;
+		const hint = isCollapseHintLine(stripTerminalSequencesPreservingLayout(line)) ? collapsedHintHitbox(line) : null;
+		const onCollapse = Boolean(hint && packet.col >= hint.startCol && packet.col <= hint.endCol);
+		rememberCollapsePress(hasPreview(previewCard) ? previewCard : card, pressComponent, packet, onCollapse);
 		return false;
 	}
 	// Clear the hover highlight after a click. Only invalidate the clicked component (or its group),
@@ -653,6 +680,7 @@ function patchFullscreenViewportInput(tui: any): void {
 							}
 						} else if (!isSgrLeftPress(packet) && !isSgrIdleMotion(packet))
 							clearPendingCollapsePressOnMove(packet);
+						if (isSgrLeftPress(packet)) previewAdvancedByRelease = false;
 						if (isSgrLeftPress(packet) && handleFullscreenToolClick(tui, packet)) {
 							return { consume: true };
 						}
@@ -855,6 +883,8 @@ function wrapToolRendersForFrame(
 				try {
 					const lines = Reflect.apply(originalRender, this, renderArgs);
 					if (!Array.isArray(lines)) return lines;
+					// A card painted from cache never renders its box; without the box's height the card would lose its click region.
+					if (boxRestore && !contentBoxLines) box.render(...renderArgs);
 					renderedTools.push({
 						component,
 						lines: lines.map((line) => String(line)),
@@ -1070,6 +1100,7 @@ export function teardownToolMouseInteraction(
 	releaseToolCardMouseGuard();
 	clearPendingCollapsePress();
 	suppressOfficialCardClickUntil = 0;
+	previewAdvancedByRelease = false;
 	try {
 		if (isLazyProxyTui(getToolMouseTui())) releaseFullscreenToolMouseMotion(getToolMouseTui());
 		else getToolMouseTui()?.terminal?.write?.(TOOL_MOUSE_DISABLE);
@@ -1117,11 +1148,11 @@ type ToolCardMouseGuard = {
 	wrapper: (event: any) => any;
 };
 
-/** Official click on an expanded card: any inner tool row of the same group collapses the whole group. */
-function collapseExpandedCardFromOfficialClick(component: any): void {
+/** Official click on an expanded card: any inner tool row of the same group acts on the whole group. */
+function clickExpandedCard(component: any): void {
 	if (typeof component?.setExpanded !== "function") return;
 	const group = component?.[TOOL_GROUPING_PARENT_KEY];
-	collapseExpandedCard(getToolMouseTui(), group instanceof ToolGroupComponent ? group : component);
+	advanceOrCollapseCard(getToolMouseTui(), group instanceof ToolGroupComponent ? group : component);
 }
 
 function installToolCardMouseGuard(): void {
@@ -1134,20 +1165,24 @@ function installToolCardMouseGuard(): void {
 	const original = prototype.handleMouse;
 	const wrapper = function (this: any, event: any) {
 		if (event?.type === "click" && event.button === "left") {
+			if (previewAdvancedByRelease) {
+				previewAdvancedByRelease = false;
+				return { handled: true };
+			}
 			// The extension just collapsed its own card: this click belongs to the same single click, so swallow it to avoid flipping the inner tool back to expanded.
 			if (suppressOfficialCardClickUntil && Date.now() <= suppressOfficialCardClickUntil) {
 				suppressOfficialCardClickUntil = 0;
-				if (this?.expanded) collapseExpandedCardFromOfficialClick(this);
+				if (this?.expanded) clickExpandedCard(this);
 				return { handled: true };
 			}
 			// Whole-card click on an expanded card: take over the official toggle and collapse instead (an inner tool row of a group collapses the whole group).
 			if (this?.expanded && typeof this.setExpanded === "function") {
-				collapseExpandedCardFromOfficialClick(this);
+				clickExpandedCard(this);
 				return { handled: true };
 			}
 		}
 		if (blocksOfficialCardToggle(this, event)) return { handled: true };
-		return original.call(this, event);
+		return openByMouse(() => original.call(this, event));
 	};
 	prototype.handleMouse = wrapper;
 	(globalThis as any)[TOOL_CARD_MOUSE_GUARD_KEY] = { prototype, original, wrapper };

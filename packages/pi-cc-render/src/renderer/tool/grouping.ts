@@ -12,8 +12,9 @@ import { TOOL_LOADING_INTERVAL_MS, toolLoadingIcon } from "../../utils/tool-load
 import {
 	CODEMODE_TOOL_NAME,
 	codemodeCalls,
-	codemodeOutputLineCount,
-	codemodeSummaryParts,
+	codemodeProgressParts,
+	formatCodemodeSummary,
+	styleCodemodeSummary,
 } from "./codemode.ts";
 import { getToolMouseTui } from "../mouse/scroll.ts";
 import { mcpToolTitle } from "./mcp-title.ts";
@@ -234,17 +235,17 @@ function toolSummary(tool: any): ToolCallSummary {
 }
 
 /**
- * codemode collapsed row: once there is a result, report that call's stats (same metrics as the single-card summary line),
- * so several long code preview rows in one card stay distinguishable. Falls back to the code preview before a result exists.
+ * codemode collapsed row: once there is a result, the same summary as a single card's title row (progress while running),
+ * so several scripts in one card stay distinguishable. Undefined before a result exists.
  */
-function codemodeResultSummary(tool: any): ToolCallSummary | undefined {
+function codemodeResultRow(tool: any, width: number, theme: any): string | undefined {
 	if (toolName(tool) !== CODEMODE_TOOL_NAME || !tool?.result) return undefined;
-	const parts = codemodeSummaryParts(
-		codemodeCalls(tool.result),
-		codemodeOutputLineCount(tool.result),
-		tool?.isPartial === true,
-	);
-	return { main: `${toolTitle(tool)} ${parts.join(" · ")}`, detail: "" };
+	const colors = { fg: (color: string, text: string) => theme?.fg?.(color, text) ?? text };
+	const title = toolTitle(tool);
+	const text = tool?.isPartial === true
+		? codemodeProgressParts(codemodeCalls(tool.result)).join(" · ")
+		: formatCodemodeSummary(tool.result, Math.max(1, width - visibleWidth(title) - 1));
+	return `${colors.fg("toolTitle", title)} ${styleCodemodeSummary(text, colors, tool.result.isError === true)}`;
 }
 
 function toolNameList(tools: any[]): string {
@@ -474,7 +475,7 @@ export class ToolGroupComponent extends Container {
 			const branch = index === total - 1 ? "└" : "├";
 			const continuation = index === total - 1 ? "  " : "│ ";
 			if (!this._expanded) {
-				const summary = codemodeResultSummary(tool) ?? toolSummary(tool);
+				const summary = toolSummary(tool);
 				const prefix = ` ${fg("dim", branch)} ${fg(color, statusIcon(toolStatus))} `;
 				const detail = fg("dim", summary.detail);
 				// Same width as single tool card titles, so the wide-screen right margin matches
@@ -482,7 +483,7 @@ export class ToolGroupComponent extends Container {
 				const mainWidth = Math.max(0, rowWidth - visibleWidth(prefix) - visibleWidth(detail));
 				lines.push(
 					truncateToWidth(
-						`${prefix}${renderToolSummary(summary, mainWidth, fg)}${detail}`,
+						`${prefix}${codemodeResultRow(tool, mainWidth, theme) ?? renderToolSummary(summary, mainWidth, fg)}${detail}`,
 						rowWidth,
 						"",
 					),

@@ -1,5 +1,6 @@
 /**
- * codemode result rendering: collapsed state lays out sub-calls as a tree like a tool group, ending the last line with └.
+ * codemode rendering. Running: the latest sub-calls as a tree, like a tool group. Settled: one summary on the title row,
+ * then (mouse) a preview listing every sub-call, then the full input and output.
  *
  * Data comes from `result.details.calls` (CodemodeNestedCall[], also present in partial updates), so sub-call
  * progress is visible while running. Two gotchas:
@@ -12,10 +13,13 @@ import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { stripAnsi } from "../../utils/ansi-text.ts";
 import { toolLoadingIcon } from "../../utils/tool-loading-icon.ts";
 import { sanitizeToolResultText } from "../../utils/tool-result-sanitize.ts";
+import { oneLine } from "../../utils/format.ts";
 import { mcpToolTitle } from "./mcp-title.ts";
 import {
 	type ToolCallSummary,
+	backgroundTaskTitle,
 	humanizeToolLabel,
+	readKind,
 	renderToolSummary,
 	toolCallSummary,
 } from "./names.ts";
@@ -24,10 +28,13 @@ import { headTruncateToWidth, toolViewportWidth } from "./result.ts";
 
 export const CODEMODE_TOOL_NAME = "codemode";
 
-/** Max sub-calls listed in collapsed state (matches pi native; earlier ones fold into one line). */
-const COLLAPSED_CALL_LIMIT = 8;
+/** Max sub-calls listed while running (matches pi native; earlier ones fold into one line). */
+const LIVE_CALL_LIMIT = 8;
 /** Collapsed body indent, aligned with `   ↳ …`. */
 const INDENT = "   ";
+/** Preview body indent: the expanded card's Box already pads one cell. */
+const PREVIEW_INDENT = "  ";
+const CODEMODE_FULL_OUTPUT_TEXT = "Show full output";
 
 /** Script result header; only counts as header when the whole body equals it exactly. */
 const SCRIPT_HEADER = /^Script (completed|failed)\nWall time [\d.]+ seconds\nOutput:\n$/;
@@ -62,28 +69,69 @@ export function codemodeOutputLineCount(result: any): number {
 	return text ? text.split("\n").length : 0;
 }
 
-/** Summary line segments (ordered by importance; dropped from the tail at render time to fit width). */
-export function codemodeSummaryParts(
-	calls: readonly CodemodeNestedCall[],
-	outputLines: number,
-	running: boolean,
-): string[] {
-	const total = calls.length;
-	const failed = calls.filter((call) => call?.status === "error").length;
-	const runningCount = calls.filter((call) => !call?.status || call?.status === "running").length;
+const plural = (count: number, word: string) => `${count} ${count === 1 ? word : `${word}s`}`;
+
+const failedCount = (calls: readonly CodemodeNestedCall[]) =>
+	calls.filter((call) => call?.status === "error").length;
+
+/** Progress segments of a running script (ordered by importance; dropped from the tail at render time to fit width). */
+export function codemodeProgressParts(calls: readonly CodemodeNestedCall[]): string[] {
+	const failed = failedCount(calls);
+	const running = calls.filter((call) => !call?.status || call?.status === "running").length;
+	const done = calls.length - running;
 	const parts: string[] = [];
-	if (running) {
-		if (runningCount)
-			parts.push(`${runningCount} ${runningCount === 1 ? "call" : "calls"} running`);
-		const done = total - runningCount;
-		if (done) parts.push(`${done} done`);
-		if (failed) parts.push(`${failed} failed`);
-		return parts.length ? parts : ["running…"];
-	}
-	if (total) parts.push(`${total} ${total === 1 ? "call" : "calls"}`);
+	if (running) parts.push(`${plural(running, "call")} running`);
+	if (done) parts.push(`${done} done`);
 	if (failed) parts.push(`${failed} failed`);
-	if (outputLines) parts.push(`${outputLines} ${outputLines === 1 ? "line" : "lines"} output`);
-	return parts.length ? parts : ["Done"];
+	return parts.length ? parts : ["running…"];
+}
+
+/** What the script used, counted by label in first-seen order: `Instructions`, `Skill ×2`, `Bash ×3`. */
+export function codemodeBreakdown(calls: readonly CodemodeNestedCall[]): string[] {
+	const counts = new Map<string, number>();
+	for (const call of calls) {
+		const { label } = describeCall(call);
+		counts.set(label, (counts.get(label) ?? 0) + 1);
+	}
+	return [...counts].map(([label, count]) => (count > 1 ? `${label} ×${count}` : label));
+}
+
+/** Call and failure totals without the breakdown, for rows that already list the calls. */
+function codemodeTotals(calls: readonly CodemodeNestedCall[]): string[] {
+	const failed = failedCount(calls);
+	return [plural(calls.length, "call"), ...(failed ? [`${failed} failed`] : [])];
+}
+
+/**
+ * One-line summary of a settled script, `6 calls [Instructions, Skill ×2, Bash ×3] · 2 failed · 4 lines output`.
+ * Too narrow: the output count goes first, then breakdown labels from the end, then the total; failures stay longest.
+ */
+export function formatCodemodeSummary(result: any, width: number): string {
+	const calls = codemodeCalls(result);
+	const lines = codemodeOutputLineCount(result);
+	const output = lines ? `${plural(lines, "line")} output` : "";
+	const candidates: string[] = [];
+	if (!calls.length) candidates.push(output || "Done");
+	else {
+		const [total, ...failed] = codemodeTotals(calls);
+		const labels = codemodeBreakdown(calls);
+		const row = (shown: string[], ...rest: string[]) =>
+			[`${total} [${shown.join(", ")}]`, ...failed, ...rest].join(" · ");
+		if (output) candidates.push(row(labels, output));
+		candidates.push(row(labels));
+		for (let kept = labels.length - 1; kept > 0; kept--) candidates.push(row([...labels.slice(0, kept), "…"]));
+		candidates.push([total, ...failed].join(" · "), failed[0] ?? total!);
+	}
+	return candidates.find((text) => visibleWidth(text) <= width) ?? headTruncateToWidth(candidates.at(-1)!, width);
+}
+
+/** Color a summary line: failures stand out even when the script itself succeeded. */
+export function styleCodemodeSummary(text: string, theme: any, isError = false): string {
+	return text
+		.split(/((?:^|(?<= · ))\d+ failed)/)
+		.filter(Boolean)
+		.map((part) => theme.fg(isError || /^\d+ failed$/.test(part) ? "error" : "muted", part))
+		.join("");
 }
 
 /** Drop segments from the tail when width is short (output line count first, then call count); never splits words. */
@@ -154,20 +202,39 @@ function parseCallArgs(raw: string): ParsedCallArgs | undefined {
 	return undefined;
 }
 
+type CallDescription = { summary: ToolCallSummary; label: string };
+
+/** Descriptions by call record, so they live as long as the card that owns it. Recovering truncated args is not cheap. */
+const descriptions = new WeakMap<object, { key: string; description: CallDescription }>();
+
+function describeCall(call: CodemodeNestedCall, cwd?: string): CallDescription {
+	if (!call || typeof call !== "object") return buildCallDescription(call, cwd);
+	const key = JSON.stringify([call.name, call.args, cwd]);
+	const known = descriptions.get(call);
+	if (known?.key === key) return known.description;
+	const description = buildCallDescription(call, cwd);
+	descriptions.set(call, { key, description });
+	return description;
+}
+
 /** Sub-call args: reuse the field-chain summary if parseable; if unrecognized (malformed even after rescue), show raw text. */
-function callSummary(call: CodemodeNestedCall): ToolCallSummary {
+function buildCallDescription(call: CodemodeNestedCall, cwd?: string): CallDescription {
 	const name = String(call?.name ?? "tool");
-	const title = mcpToolTitle({ toolName: name }) ?? humanizeToolLabel(name);
+	const title = oneLine(mcpToolTitle({ toolName: name }) ?? humanizeToolLabel(name), 80);
+	const label = backgroundTaskTitle(name) ?? title;
 	const raw = typeof call?.args === "string" ? call.args : "";
-	if (!raw) return { main: title, detail: "" };
+	if (!raw) return { summary: { main: title, detail: "" }, label };
 	const parsed = parseCallArgs(raw);
 	if (parsed) {
-		const summary = toolCallSummary(name, parsed.args, { title, variant: "default" });
+		const summary = toolCallSummary(name, parsed.args, { title, variant: "default", cwd });
+		const path = parsed.args.path;
 		// Truncated string recovered only some fields: use them only if the field chain recognizes them, otherwise show raw text,
 		// so incomplete JSON is not laid out as if it were complete input.
-		if (parsed.complete || summary.payload === undefined) return summary;
+		if (parsed.complete || summary.payload === undefined) {
+			return { summary, label: name === "read" && typeof path === "string" && path ? readKind(path) : label };
+		}
 	}
-	return { main: title, detail: "", payload: raw };
+	return { summary: { main: title, detail: "", payload: oneLine(raw, 4096) }, label };
 }
 
 function statusIcon(status: unknown, theme: any): string {
@@ -184,11 +251,11 @@ function statusIcon(status: unknown, theme: any): string {
 	}
 }
 
-function callRow(call: CodemodeNestedCall, theme: any, rowWidth: number): string {
+function callRow(call: CodemodeNestedCall, theme: any, rowWidth: number, indent = INDENT, cwd?: string): string {
 	const fg = theme.fg.bind(theme);
-	const prefix = `${INDENT}${fg("dim", "├")} ${statusIcon(call?.status, theme)} `;
+	const prefix = `${indent}${fg("dim", "├")} ${statusIcon(call?.status, theme)} `;
 	// detail (read's offset/limit etc.) follows the title, same as tool group rows
-	const summary = callSummary(call);
+	const { summary } = describeCall(call, cwd);
 	const detail = fg("dim", summary.detail);
 	const suffix = callMeta(call)
 		.map((text) => ` ${fg("dim", text)}`)
@@ -201,45 +268,65 @@ function callRow(call: CodemodeNestedCall, theme: any, rowWidth: number): string
 	return truncateToWidth(row, rowWidth, "");
 }
 
-/**
- * Collapsed-state rows (including running partial updates): all sub-calls use ├, the last line closes the summary with └,
- * consistent with the tool group tree.
- */
-export function codemodeCollapsedLines(options: {
-	result: any;
-	theme: any;
-	running: boolean;
-	isError: boolean;
-	width: number;
-	/** When hovering the whole card, the expand hint uses text color, consistent with other collapsed cards. */
-	hovered?: boolean;
-}): string[] {
-	const { result, theme, running, isError } = options;
+/** Rows under a running script's title: the latest sub-calls use ├, the progress line closes the tree with └. */
+export function codemodeLiveLines(result: any, theme: any, width: number, cwd?: string): string[] {
 	const fg = theme.fg.bind(theme);
 	const calls = codemodeCalls(result);
-	const rowWidth = toolViewportWidth(options.width);
-	const shown = calls.slice(-COLLAPSED_CALL_LIMIT);
+	const rowWidth = toolViewportWidth(width);
+	const shown = calls.slice(-LIVE_CALL_LIMIT);
 	const lines: string[] = [];
 	if (shown.length < calls.length) {
-		const hidden = calls.length - shown.length;
-		lines.push(
-			truncateToWidth(
-				`${INDENT}${fg("dim", "├")} ${fg("dim", `… ${hidden} earlier ${hidden === 1 ? "call" : "calls"}`)}`,
-				rowWidth,
-				"",
-			),
-		);
+		const more = `… ${calls.length - shown.length} earlier ${calls.length - shown.length === 1 ? "call" : "calls"}`;
+		lines.push(truncateToWidth(`${INDENT}${fg("dim", "├")} ${fg("dim", more)}`, rowWidth, ""));
 	}
-	for (const call of shown) lines.push(callRow(call, theme, rowWidth));
-
-	const summary = codemodeSummaryParts(calls, codemodeOutputLineCount(result), running);
+	for (const call of shown) lines.push(callRow(call, theme, rowWidth, INDENT, cwd));
 	// Without sub-calls, draw no connector to avoid a lone └
 	const prefix = shown.length > 0 ? `${INDENT}${fg("dim", "└")} ` : INDENT;
-	const hint = running ? "" : ` ${fg(options.hovered ? "text" : "dim", `· ${showMoreHintText()}`)}`;
-	const bodyWidth = Math.max(1, rowWidth - visibleWidth(prefix) - visibleWidth(hint));
-	const body = fg(isError ? "error" : "muted", fitSummaryParts(summary, bodyWidth));
-	lines.push(truncateToWidth(`${prefix}${body}${hint}`, rowWidth, ""));
+	const bodyWidth = Math.max(1, rowWidth - visibleWidth(prefix));
+	const body = fg("muted", fitSummaryParts(codemodeProgressParts(calls), bodyWidth));
+	lines.push(truncateToWidth(`${prefix}${body}`, rowWidth, ""));
 	return lines;
+}
+
+function firstErrorLine(call: CodemodeNestedCall): string {
+	if (call?.status !== "error" || typeof call.error !== "string") return "";
+	const lines = stripAnsi(sanitizeToolResultText(call.error, 4096)).split("\n");
+	return oneLine(lines.find((line) => line.trim()) ?? "", 4096).trim();
+}
+
+/** The first click on a settled script: every sub-call, with why each failed one did, and the way to the full output. */
+export function codemodePreviewLines(result: any, theme: any, width: number, cwd?: string, hovered = false): string[] {
+	const fg = theme.fg.bind(theme);
+	const rowWidth = toolViewportWidth(width);
+	const lines: string[] = [];
+	for (const call of codemodeCalls(result)) {
+		lines.push(callRow(call, theme, rowWidth, PREVIEW_INDENT, cwd));
+		const error = firstErrorLine(call);
+		if (!error) continue;
+		const prefix = `${PREVIEW_INDENT}${fg("dim", "│")}   `;
+		lines.push(`${prefix}${fg("error", headTruncateToWidth(error, Math.max(1, rowWidth - visibleWidth(prefix))))}`);
+	}
+	lines.push(`${PREVIEW_INDENT}${fg("dim", "└")} ${fg(hovered ? "text" : "dim", CODEMODE_FULL_OUTPUT_TEXT)}`);
+	return lines.map((line) => truncateToWidth(line, Math.max(1, width), ""));
+}
+
+/** The rest of a settled title row: the summary and expand hint when collapsed, only the totals over the preview's tree. */
+export function codemodeTitleSuffix(options: {
+	result: any;
+	theme: any;
+	isError: boolean;
+	preview: boolean;
+	hovered: boolean;
+	width: number;
+}): string {
+	const { result, theme, isError, preview, width } = options;
+	if (preview) {
+		const text = fitSummaryParts(codemodeTotals(codemodeCalls(result)), Math.max(1, width - 1));
+		return ` ${styleCodemodeSummary(text, theme, isError)}`;
+	}
+	const hint = ` ${theme.fg("dim", "·")} ${theme.fg(options.hovered ? "text" : "dim", showMoreHintText())}`;
+	const text = formatCodemodeSummary(result, Math.max(1, width - 1 - visibleWidth(hint)));
+	return ` ${styleCodemodeSummary(text, theme, isError)}${hint}`;
 }
 
 /** Expanded body: all sub-calls (with error text) + output minus the script header + full output path. */
@@ -271,30 +358,18 @@ export function codemodeExpandedBody(result: any): string {
 }
 
 /**
- * Collapsed result component. Only the summary line is the expand target, consistent with diff cards; rows are cheap,
- * so no own caching (settled cards have a separate whole-row paint cache; running ones recompute per frame anyway). Hover state is
- * read inside render() so it stays in sync with requestRender from mouse motion.
+ * Collapsed result component: the live tree while running, nothing once settled, when the title row carries the
+ * summary and is the only expand target. Rows are cheap, so no own caching (settled cards have a whole-row paint cache).
  */
 export function createCodemodeResultComponent(options: {
 	result: any;
 	theme: any;
 	running: boolean;
-	isError: boolean;
-	/** Collapsed hover query, same mechanism as diff cards (mouse/hover). */
-	isHovered?: () => boolean;
+	cwd?: string;
 }): any {
-	const { result, theme, running, isError } = options;
+	const { result, theme, running, cwd } = options;
 	return {
-		render(width: number): string[] {
-			return codemodeCollapsedLines({
-				result,
-				theme,
-				running,
-				isError,
-				width,
-				hovered: options.isHovered?.() ?? false,
-			});
-		},
+		render: (width: number): string[] => (running ? codemodeLiveLines(result, theme, width, cwd) : []),
 		invalidate(): void {},
 		isCollapsedHintLine(plainLine: string): boolean {
 			return !running && /(click to show more|to show more)\s*$/.test(stripAnsi(plainLine));

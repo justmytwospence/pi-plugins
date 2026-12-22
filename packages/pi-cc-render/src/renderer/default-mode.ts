@@ -37,8 +37,11 @@ import { showMoreHintText } from "./tool/show-more-hint.ts";
 import {
 	CODEMODE_TOOL_NAME,
 	codemodeExpandedBody,
+	codemodePreviewLines,
+	codemodeTitleSuffix,
 	createCodemodeResultComponent,
 } from "./tool/codemode.ts";
+import { isPreview, syncPreview } from "./tool/codemode-preview.ts";
 import { countWriteDiffStats } from "./tool/diff/diff-renderer.ts";
 import { renderRichToolResult, type WriteExecutionMetadataStore } from "./tool/diff/index.ts";
 import { getMessageDisplayTheme } from "./tool/message-display.ts";
@@ -92,6 +95,8 @@ type GlobalToolRenderPatch = {
 	originalInvalidate?: () => void;
 	renderPaint?: (width: number) => string[];
 	invalidatePaint?: () => void;
+	originalSetExpanded?: (expanded: boolean) => void;
+	setExpandedPaint?: (expanded: boolean) => void;
 	paintCache?: WeakMap<object, ToolPaintHit>;
 };
 
@@ -273,13 +278,28 @@ export function createCcstyleTool(
 			let cachedWidth: number | undefined;
 			let cachedLine: string | undefined;
 			let cachedIcon: string | undefined;
+			let cachedResult: unknown;
+			let cachedHover = false;
 			const expanded = Boolean(context?.expanded);
+			// A settled script's title row carries its summary. Pi calls renderResult after this, so the result is read at paint time.
+			const codemodeResult = () =>
+				toolName === CODEMODE_TOOL_NAME && (!expanded || isPreview(context?.state))
+					? context?.state?.ccstyleCodemodeResult
+					: undefined;
 			return {
 				render(width: number) {
 					// A lightweight tick only calls requestRender; renewing here keeps the animation self-sustaining.
 					if (animating) scheduleAnimation(context, { light: true });
 					const icon = isPending ? pendingIconStyled() : settledIconStyled;
-					if (cachedLine !== undefined && cachedWidth === width && cachedIcon === icon) {
+					const result = codemodeResult();
+					const hovered = Boolean(result) && isToolCallHovered(context?.toolCallId);
+					if (
+						cachedLine !== undefined &&
+						cachedWidth === width &&
+						cachedIcon === icon &&
+						cachedResult === result &&
+						cachedHover === hovered
+					) {
 						return [cachedLine];
 					}
 					const viewportWidth = toolViewportWidth(width);
@@ -292,6 +312,23 @@ export function createCcstyleTool(
 					const mainWidth = Math.max(0, callWidth - visibleWidth(extraText));
 					cachedWidth = width;
 					cachedIcon = icon;
+					cachedResult = result;
+					cachedHover = hovered;
+					if (result) {
+						cachedLine = truncateToWidth(
+							`${lead}${icon} ${theme.fg("toolTitle", title)}${codemodeTitleSuffix({
+								result,
+								theme,
+								isError: visualState === "error" || Boolean(context?.isError),
+								preview: expanded,
+								hovered,
+								width: Math.max(1, callWidth - visibleWidth(title)),
+							})}`,
+							viewportWidth,
+							"",
+						);
+						return [cachedLine];
+					}
 					// Truncate the path in the middle to the final available width, so a second truncation of the whole line does not hide the file name.
 					cachedLine = `${lead}${icon} ${renderToolSummary(summary, mainWidth, theme.fg.bind(theme))}${extraStyled}`;
 					return [truncateToWidth(cachedLine, viewportWidth, "")];
@@ -314,9 +351,20 @@ export function createCcstyleTool(
 
 			const expanded = isToolExpanded(options, context);
 			const isError = Boolean(options?.isError || context?.isError);
-			// codemode: collapsed draws its own sub-call tree; expanded shows all sub-calls and the output without the script header
+			// codemode: a live tree while running, a summary on the title row once settled, then a preview of the calls on a
+			// click; expanded shows all sub-calls and the output without the script header
 			if (toolName === CODEMODE_TOOL_NAME) {
+				if (context?.state) context.state.ccstyleCodemodeResult = options?.isPartial ? undefined : result;
 				if (!options?.isPartial) setToolVisualState(context, isError ? "error" : "success");
+				const toolCallId = context?.toolCallId;
+				if (expanded && !options?.isPartial && isPreview(context?.state)) {
+					context.state.ccstyleIoView = undefined;
+					return {
+						render: (width: number) =>
+							codemodePreviewLines(result, theme, width, context?.cwd, isToolCallHovered(toolCallId)),
+						invalidate() {},
+					};
+				}
 				if (expanded) {
 					return renderExpandedToolResult(
 						codemodeExpandedBody(result),
@@ -330,13 +378,11 @@ export function createCcstyleTool(
 				}
 				// Collapsed no longer reuses the expanded view, so hover/mouse hits do not point at a hidden component
 				if (context?.state) context.state.ccstyleIoView = undefined;
-				const toolCallId = context?.toolCallId;
 				return createCodemodeResultComponent({
 					result,
 					theme,
 					running: Boolean(options?.isPartial),
-					isError,
-					isHovered: () => isToolCallHovered(toolCallId),
+					cwd: context?.cwd,
 				});
 			}
 			// A tool that draws its own result row (pi-bg's live task row) keeps it under our call row.
@@ -570,6 +616,10 @@ function installGlobalToolRendering(
 		previous?.originalInvalidate && prototype.invalidate === previous.invalidatePaint
 			? previous.originalInvalidate
 			: prototype.invalidate;
+	const originalSetExpanded =
+		previous?.originalSetExpanded && prototype.setExpanded === previous.setExpandedPaint
+			? previous.originalSetExpanded
+			: prototype.setExpanded;
 	if (isOwnershipAwarePatch(previous)) disconnectGlobalToolRenderPatch(previous);
 
 	const patch: GlobalToolRenderPatch = {
@@ -584,6 +634,7 @@ function installGlobalToolRendering(
 		installed: undefined as any,
 		originalRender,
 		originalInvalidate,
+		originalSetExpanded,
 		paintCache: new WeakMap(),
 	};
 
@@ -654,6 +705,15 @@ function installGlobalToolRendering(
 		patch.paintCache?.delete(this);
 		originalInvalidate.call(this);
 	};
+	// Preview and full output are both `expanded`, so a repeated setExpanded(true) can change what is drawn.
+	patch.setExpandedPaint = function (this: any, expanded: boolean): void {
+		if (patch.active) {
+			syncPreview(this, expanded);
+			patch.paintCache?.delete(this);
+		}
+		originalSetExpanded.call(this, expanded);
+	};
+	prototype.setExpanded = patch.setExpandedPaint;
 	prototype.render = patch.renderPaint;
 	prototype.invalidate = patch.invalidatePaint;
 	patchRegistry.install(GLOBAL_TOOL_RENDER_PATCH, patch);
@@ -678,6 +738,9 @@ function deactivateGlobalToolRendering(patch: GlobalToolRenderPatch): void {
 	}
 	if (patch.renderPaint && prototype.render === patch.renderPaint && patch.originalRender) {
 		prototype.render = patch.originalRender;
+	}
+	if (prototype.setExpanded === patch.setExpandedPaint && patch.originalSetExpanded) {
+		prototype.setExpanded = patch.originalSetExpanded;
 	}
 	if (
 		patch.invalidatePaint &&
