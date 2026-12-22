@@ -2,7 +2,8 @@
 // messages and the pieces inside them, found in code. Jev, through Pi's own classifier models,
 // ranks what you most likely want to copy now and filters out prose that is only explanation.
 // `/copy-mode` (copy-mode/) is a vim-style copy mode over the transcript, and mouse selections in
-// Pi's fullscreen transcript copy wrapped lines whole (fullscreen-selection.ts).
+// Pi's fullscreen transcript copy wrapped lines whole (fullscreen-selection.ts). `/paste-unwrap`
+// undoes line breaks another program's copy left in a paste, with a preview (unwrap.ts).
 // Pi's built-in `/copy` (last reply) and the ctrl+x key are left as they are: the interactive editor
 // handles `/copy` before extension commands, so this command cannot replace it.
 import { copyToClipboard } from "@earendil-works/pi-coding-agent";
@@ -18,12 +19,16 @@ import { clip, messageText } from "./transcript.ts";
 import { type Snapshot, snapshotSession, snapshotTranscript } from "./copy-mode/snapshot.ts";
 import { CopyModeView } from "./copy-mode/view.ts";
 import { installSelection } from "./fullscreen-selection.ts";
+import { UNWRAP_MODES, type UnwrapMode, unwrapPaste } from "./unwrap.ts";
 import { collectUserWords } from "./transcript-index.ts";
 
 /** Event other extensions (pi-vim's `/` and `?`) emit to open copy mode; `handled` is set when it opens. */
 export const COPY_MODE_OPEN = "copy-mode:open";
 /** ui.custom options for a view that covers the screen. */
 const FULL_SCREEN = { overlay: true, overlayOptions: { anchor: "top-left" as const, width: "100%" as const, maxHeight: "100%" as const } };
+
+/** Control characters a paste must not carry into the prompt; line breaks and tabs are fine. */
+const UNSUPPORTED = /[\x00-\x08\x0b-\x1f\x7f-\x9f]/;
 
 export interface CopyConfig extends Record<string, unknown> {
   jev: JevConfig;
@@ -196,7 +201,52 @@ export default function piCopy(pi: ExtensionAPI) {
     },
   });
 
+  // One paste repair at a time; a session change abandons the one that is open.
+  let pasteSession = 0;
+  let pasteOpen = false;
+  const abandonPaste = () => { pasteSession++; pasteOpen = false; };
+
+  /** Take a paste, show it unwrapped for editing, and insert what the user accepts. */
+  const pasteUnwrapped = async (ctx: ExtensionContext, mode: UnwrapMode) => {
+    if (pasteOpen) return;
+    pasteOpen = true;
+    const session = pasteSession;
+    const live = () => session === pasteSession;
+    const clean = (text: string) => {
+      if (!UNSUPPORTED.test(text)) return true;
+      ctx.ui.notify("Paste contains unsupported control characters.", "warning");
+      return false;
+    };
+    try {
+      const draft = ctx.ui.getEditorText();
+      const pasted = (await ctx.ui.editor("Paste text · Enter previews · Esc cancels"))?.replace(/\r\n?/g, "\n");
+      if (!live() || !pasted?.trim() || !clean(pasted)) return;
+      const accepted = (await ctx.ui.editor(`Preview: ${mode} · Enter inserts · Esc cancels`, unwrapPaste(pasted, mode)))?.replace(/\r\n?/g, "\n");
+      if (!live() || !accepted?.trim() || !clean(accepted)) return;
+      if (ctx.ui.getEditorText() !== draft) {
+        ctx.ui.notify("Draft changed; paste not inserted.", "warning");
+        return;
+      }
+      ctx.ui.pasteToEditor(accepted);
+    } catch {
+      if (live()) ctx.ui.notify("Paste preview unavailable.", "warning");
+    } finally {
+      if (live()) pasteOpen = false;
+    }
+  };
+
+  pi.registerCommand("paste-unwrap", {
+    description: "Preview and insert a wrapped paste (prose, token, command)",
+    handler: async (args, ctx) => {
+      if (ctx.mode !== "tui") { ctx.ui.notify("/paste-unwrap needs the interactive terminal UI.", "warning"); return; }
+      const mode = (args.trim() || "prose") as UnwrapMode;
+      if (!UNWRAP_MODES.includes(mode)) { ctx.ui.notify("Usage: /paste-unwrap [prose|token|command]", "warning"); return; }
+      await pasteUnwrapped(ctx, mode);
+    },
+  });
+
   pi.on("session_shutdown", () => {
+    abandonPaste();
     releaseSelection?.();
     releaseSelection = undefined;
     current = undefined;
@@ -205,6 +255,7 @@ export default function piCopy(pi: ExtensionAPI) {
 
   pi.on("session_start", (_event, ctx) => {
     current = ctx;
+    abandonPaste();
     config = loadConfig("copy", DEFAULT_CONFIG, ctx.cwd);
     invalidateRankings();
     cacheSelection = resolveSystem1Target(config.jev).key;

@@ -1,6 +1,6 @@
 # pi-copy
 
-A Pi extension: `/yank` (or `ctrl+shift+x`) opens a scrollable picker of things you might want to copy from the session, and copies the one you pick to the clipboard. `/copy-mode` (or `alt+s`) is a vim-style copy mode over the whole transcript: search, hints, jumps and yank. Mouse selections in Pi's fullscreen transcript copy wrapped lines whole.
+A Pi extension: `/yank` (or `ctrl+shift+x`) opens a scrollable picker of things you might want to copy from the session, and copies the one you pick to the clipboard. `/copy-mode` (or `alt+s`) is a vim-style copy mode over the whole transcript: search, hints, jumps and yank. Mouse selections in Pi's fullscreen transcript copy wrapped lines whole. `/paste-unwrap` repairs a paste that arrived with someone else's line breaks.
 
 The picker opens at once in recency order. If a classifier model is available, the classifier then ranks the newest pieces by how likely you are to want to copy each one now, and the list reorders in place. Pi's built-in `/copy` (the last reply) and `ctrl+x` are left as they are.
 
@@ -121,6 +121,23 @@ Only a selection Pi makes can be joined. A terminal or multiplexer sees finished
 
 Where the text lands is a separate question. On your own machine Pi writes the system clipboard. Over SSH it sends OSC 52, which every terminal and multiplexer on the way has to allow, and which Pi cannot confirm.
 
+## Repair a wrapped paste
+
+Text copied from a PDF, an email or another program's terminal output often arrives with a line break wherever that program wrapped. `/paste-unwrap` fixes it before it reaches your prompt:
+
+1. Paste into the dialog it opens and press Enter.
+2. Check the repaired text, edit it if needed, and press Enter to insert it at the cursor. Esc at either step inserts nothing.
+
+| command | repair |
+|---|---|
+| `/paste-unwrap` or `/paste-unwrap prose` | Joins the lines of ordinary paragraphs with a space. Keeps blank lines, fenced and indented code, headings, lists, quotes, tables, rules, diffs and Markdown's explicit line breaks |
+| `/paste-unwrap token` | Joins each paragraph's lines with nothing between them, for one broken URL or path |
+| `/paste-unwrap command` | Joins each paragraph's lines with a space and drops the trailing backslashes that continued them |
+
+Prose mode cannot tell unindented code from a paragraph, so read the preview. The dialogs are Pi's own editor: tabs become spaces, and whitespace around the whole text is trimmed, so this is not a way to import a file exactly. A paste with escape or control characters is refused, and so is inserting when the draft changed meanwhile. The text is not sent, run, ranked, stored or written to the clipboard, and ordinary pastes are never changed.
+
+The command takes your paste rather than reading the clipboard itself, because over SSH that would be the wrong machine's.
+
 ## Configuration
 
 `~/.pi/agent/copy.json` (or `$PI_CODING_AGENT_DIR/copy.json`), with this project's `copy.json` in its settings directory under `~/.pi/agent/projects/` ([Project settings](https://pi-plugins.vercel.app/guides/project-config/)) merged on top. Objects merge key by key; other values replace only when the type matches. Unreadable or invalid files are ignored. Defaults:
@@ -140,7 +157,7 @@ Settings are reread each time the picker opens. `shortcut` and `copyModeShortcut
 
 ## Requirements and costs
 
-- Interactive terminal UI only. In other modes `/yank` shows a warning and does nothing.
+- Interactive terminal UI only. In other modes `/yank`, `/copy-mode` and `/paste-unwrap` show a warning and do nothing.
 - Copying uses Pi's clipboard helper (`copyToClipboard`). A failure is reported as `Copy failed: ...`.
 - Ranking is optional. It needs a Pi with classifier models (Pi 0.99 or newer) and a configured classifier model; Pi resolves the credentials (`TYPESAFE_API_KEY` for its `typesafe` provider). Each `/yank` with unjudged pieces makes one classifier request, which can be billed. Set `jev.enabled` to `false` to turn it off.
 - On disk it reads only the settings files above. It writes nothing outside the session, where it appends the `copy:decision` entries.

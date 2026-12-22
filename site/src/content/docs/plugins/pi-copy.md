@@ -10,7 +10,7 @@ The global [System 1](/plugins/pi-system1/) configuration (`/system1`) sets an o
 
 - **Use it for:** Copy a message fragment, code block, command, path or URL instead of a whole response.
 - **Enable:** Select `packages/pi-copy/src/index.ts` with [`pi config`](/guides/install/#enable-an-explicit-subset).
-- **Controls:** `/yank`, Ctrl+Shift+X; `/copy-mode`, Alt+S (or `/` `?` in pi-vim Normal mode) for vim-style copy mode over the whole transcript. Pi `/copy` remains separate. Mouse selections in the fullscreen transcript copy wrapped lines whole.
+- **Controls:** `/yank`, Ctrl+Shift+X; `/copy-mode`, Alt+S (or `/` `?` in pi-vim Normal mode) for vim-style copy mode over the whole transcript. Pi `/copy` remains separate. Mouse selections in the fullscreen transcript copy wrapped lines whole. `/paste-unwrap` previews and inserts a paste without its wrapping.
 - **Settings:** `copy.json` user/project layers; last 30 turns, 120-piece ceiling, classifier ranking on when available; `shortcut` registers at load.
 - **Requirements, cost & privacy:** TUI and Pi clipboard support. Local recency/filtering is free; optional ranking sends candidate excerpts and recent requests externally.
 - **Integrations & limits:** Optional Herdr blocked state; handles Ctrl+J/K itself. No judgments means recency; clipboard success cannot prove OSC 52 delivery.
@@ -72,6 +72,23 @@ Only a selection Pi makes can be joined. A terminal or multiplexer sees finished
 - Pi needs mouse input to reach it. In tmux that takes `set -g mouse on`.
 
 Where the text lands is a separate question. On your own machine Pi writes the system clipboard. Over SSH it sends OSC 52, which every terminal and multiplexer on the way has to allow, and which Pi cannot confirm.
+
+## Repair a wrapped paste
+
+Text copied from a PDF, an email or another program's terminal output often arrives with a line break wherever that program wrapped. `/paste-unwrap` fixes it before it reaches your prompt:
+
+1. Paste into the dialog it opens and press Enter.
+2. Check the repaired text, edit it if needed, and press Enter to insert it at the cursor. Esc at either step inserts nothing.
+
+| command | repair |
+|---|---|
+| `/paste-unwrap` or `/paste-unwrap prose` | Joins the lines of ordinary paragraphs with a space. Keeps blank lines, fenced and indented code, headings, lists, quotes, tables, rules, diffs and Markdown's explicit line breaks |
+| `/paste-unwrap token` | Joins each paragraph's lines with nothing between them, for one broken URL or path |
+| `/paste-unwrap command` | Joins each paragraph's lines with a space and drops the trailing backslashes that continued them |
+
+Prose mode cannot tell unindented code from a paragraph, so read the preview. The dialogs are Pi's own editor: tabs become spaces, and whitespace around the whole text is trimmed, so this is not a way to import a file exactly. A paste with escape or control characters is refused, and so is inserting when the draft changed meanwhile. The text is not sent, run, ranked, stored or written to the clipboard, and ordinary pastes are never changed.
+
+The command takes your paste rather than reading the clipboard itself, because over SSH that would be the wrong machine's.
 
 ## Requirements, privacy, and costs
 
