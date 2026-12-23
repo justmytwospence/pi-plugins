@@ -29,7 +29,7 @@ import { queryFooterActions, type FooterAction, type FooterActionId } from "./fo
 import { querySystem1State, type System1Status } from "./system1-contract.ts";
 import { settingsCycles, SETTINGS_REASONING_COMMITTED, type SettingCycleSnapshot, type SettingKey } from "./settings-cycle.ts";
 import { createFooterActionController, createFooterComponent, type FooterEditor, type FooterTui, type FooterHit, type FooterLayout } from "./interactions.ts";
-import { NEON_MODEL, neonQuotaVariant, createProviderUsageCollector, dispatchProviderUsage, isUsageStale, selectGooglePool, type NeonQuotaVariant, type ExtraUsage, type ProviderUsage, type UsageSource } from "./provider-usage.ts";
+import { NEON_MODEL, neonQuotaVariant, createProviderUsageCollector, dispatchProviderUsage, isUsageStale, selectGooglePool, type NeonQuotaVariant, type ExtraUsage, type ProviderUsage, type UsageSource, type UsageWindow } from "./provider-usage.ts";
 import { isVirtual, routedModel } from "./routed-model.ts";
 import { queryWaterfall } from "./waterfall-contract.ts";
 import { queryPlanPair, type PlanPairPhase } from "./plan-pair-contract.ts";
@@ -389,24 +389,78 @@ export function formatUsageStatus(input: {
 
 /** The structured counterpart of `formatUsageStatus`'s text, published to PiFi (`pifi.state.v1`). */
 export interface UsageState {
+  /** The name shown ("Claude"). */
   provider: string;
-  windows: { label: string; usedPct: number; resetAt?: number }[];
+  /** The provider's slug ("anthropic"), whichever alias or model is active. */
+  providerId?: string;
+  /** The sign-in the reading was made with: "pi", "claude-code" or "muse-cli". Absent when unsure. */
+  source?: string;
+  /** See `ProviderUsage.accountKey`. */
+  accountKey?: string;
+  windows: UsageStateWindow[];
   extra?: { enabled: boolean; capReached?: boolean; used?: number; limit?: number };
   limitReached?: boolean;
+}
+/** Times are whole epoch milliseconds. */
+export interface UsageStateWindow {
+  label: string;
+  /** Rounded, as displayed. */
+  usedPct: number;
+  /** Unrounded, at most 100. */
+  usedPctExact?: number;
+  resetAt?: number;
+  /** When the provider reported this window, not when it was published. */
+  observedAt?: number;
+  /** Which limit this is: stable across readings, and never the same for two limits. */
+  key?: string;
+}
+export type ClaudeSource = "pi" | "claude-code";
+
+const USAGE_SOURCES: Record<string, string> = {
+  "openai-codex": "pi", google: "pi", "google-ai-ultra": "pi", "muse-sdk": "muse-cli", "muse-code": "muse-cli",
+};
+const MAX_QUOTA_KEY = 80;
+/** Labels are worded for display, and an account pool's changes with its number of windows, so
+ * an account window without a quotaId (an older cache file's) gets no key. */
+function quotaKey(provider: string, w: UsageWindow): string | undefined {
+  const key = w.quotaId ?? (provider === "anthropic" || provider === "openai-codex" ? undefined
+    : [w.pool, w.model, w.variant, w.label].filter(Boolean).join(":"));
+  return key && key.length <= MAX_QUOTA_KEY ? key : undefined;
+}
+function usageStateWindows(provider: string, windows: readonly UsageWindow[], observed: number | undefined): UsageStateWindow[] {
+  const out: UsageStateWindow[] = [];
+  const keyed = new Map<string, UsageStateWindow>();
+  for (const w of windows) {
+    if (w.used === undefined) continue;
+    const at = w.observedAt ?? observed;
+    const item: UsageStateWindow = {
+      label: w.label,
+      usedPct: Math.round(w.used),
+      ...(Number.isFinite(w.used) && w.used >= 0 ? { usedPctExact: Math.min(100, w.used) } : {}),
+      ...(w.reset !== undefined && Number.isFinite(w.reset) ? { resetAt: Math.round(w.reset) } : {}),
+      // A file's modification time has fractions; rounding up could date it in the future.
+      ...(at !== undefined && Number.isFinite(at) ? { observedAt: Math.floor(at) } : {}),
+    };
+    out.push(item);
+    const key = quotaKey(provider, w);
+    if (key === undefined) continue;
+    const other = keyed.get(key);
+    if (!other) { keyed.set(key, item); item.key = key; }
+    // The same limit reported twice counts once; two different readings leave it unknown which is meant.
+    else if (other.usedPctExact !== item.usedPctExact || other.resetAt !== item.resetAt) delete other.key;
+  }
+  return out;
 }
 
 /** From the same data as `formatUsageStatus`; undefined exactly when that has nothing to show. */
 export function usageState(input: {
   provider: string;
   claude?: Quota;
+  /** Whose sign-in `claude` was read with. */
+  claudeSource?: ClaudeSource;
   providerUsage?: ProviderUsage[];
 }): UsageState | undefined {
-  const { provider, claude, providerUsage } = input;
-  const window = (w: { label: string; used: number; reset?: number }) => ({
-    label: w.label,
-    usedPct: Math.round(w.used),
-    ...(w.reset !== undefined && Number.isFinite(w.reset) ? { resetAt: w.reset } : {}),
-  });
+  const { provider, claude, claudeSource, providerUsage } = input;
   if (provider === "anthropic") {
     if (!claude || (claude.windows.length === 0 && !claude.extra?.enabled)) return undefined;
     const extra = claude.extra?.enabled
@@ -417,16 +471,26 @@ export function usageState(input: {
           ...(claude.extra.limit !== undefined ? { limit: claude.extra.limit } : {}),
         }
       : undefined;
-    const windows = claude.windows.map(window);
+    const windows = usageStateWindows(provider, claude.windows, claude.updated);
     const extraShown = extra && (extra.capReached || extra.used !== undefined);
-    return windows.length === 0 && !extraShown ? undefined : { provider: "Claude", windows, ...(extra ? { extra } : {}) };
+    return windows.length === 0 && !extraShown ? undefined
+      : { provider: "Claude", providerId: provider, ...(claudeSource ? { source: claudeSource } : {}), windows, ...(extra ? { extra } : {}) };
   }
   const row = providerUsage?.find((r) => r.provider === provider) ?? providerUsage?.[0];
   if (!row || row.state !== "ready") return undefined;
-  const windows = row.windows.filter((w) => w.used !== undefined).map((w) => window({ label: w.label, used: w.used!, reset: w.reset }));
+  const windows = usageStateWindows(row.provider, row.windows, row.observedAt);
   const limitReached = row.access?.limitReached === true;
   if (windows.length === 0 && !limitReached) return undefined;
-  return { provider: providerUsageLabel(row.provider), windows, ...(limitReached ? { limitReached: true } : {}) };
+  const source = USAGE_SOURCES[row.provider];
+  return {
+    provider: providerUsageLabel(row.provider),
+    // Both Muse providers read the one Muse CLI subscription.
+    providerId: source === "muse-cli" ? "muse" : row.provider,
+    ...(source ? { source } : {}),
+    ...(row.accountKey ? { accountKey: row.accountKey } : {}),
+    windows,
+    ...(limitReached ? { limitReached: true } : {}),
+  };
 }
 
 export function absorbStatuses(statuses: ReadonlyMap<string, string>, options: { claudeRow: boolean }): AbsorbedStatuses {
@@ -1438,6 +1502,8 @@ export default function statusFooter(pi: ExtensionAPI): void {
   let claude: Quota | undefined, claudeHeaders: Quota | undefined;
   let codex: ProviderUsage | undefined;
   let claudePiAccount = false;
+  // Like claudePiAccount, but undefined while `claude` mixes both sign-ins' windows.
+  let claudeSource: ClaudeSource | undefined;
   /** Why the last Pi-account read failed, for /status details. */
   let claudeReason: string | undefined;
   let claudeCredentialHash: string | undefined;
@@ -1611,7 +1677,7 @@ export default function statusFooter(pi: ExtensionAPI): void {
       if (!active || epoch !== generation) return;
       const credentialHash = piToken ? createHash("sha256").update(piToken).digest("hex") : undefined;
       if (claudeCredentialHash !== credentialHash) {
-        claude = undefined; claudeHeaders = undefined; claudePiAccount = false; claudeReason = undefined;
+        claude = undefined; claudeHeaders = undefined; claudePiAccount = false; claudeSource = undefined; claudeReason = undefined;
         claudeCredentialHash = credentialHash;
       }
       if (piToken) {
@@ -1621,9 +1687,9 @@ export default function statusFooter(pi: ExtensionAPI): void {
         if (active && epoch === generation) claudeReason = reading.state === "ready" ? undefined : reading.reason;
         if (active && epoch === generation && reading.state === "ready" && reading.observedAt !== undefined) {
           const parsed: Quota = { source: "Claude acct", updated: reading.observedAt,
-            windows: reading.windows.map((window) => ({ label: window.label, used: window.used!, reset: window.reset, observedAt: window.observedAt })),
+            windows: reading.windows.map((window) => ({ label: window.label, used: window.used!, reset: window.reset, observedAt: window.observedAt, quotaId: window.quotaId })),
             extra: reading.extra };
-          claudePiAccount = true;
+          claudePiAccount = true; claudeSource = "pi";
           claude = claudeHeaders && claudeHeaders.updated > parsed.updated ? mergeQuota(parsed, claudeHeaders) : parsed;
         }
       } else {
@@ -1631,7 +1697,7 @@ export default function statusFooter(pi: ExtensionAPI): void {
         try {
           const [text, meta] = await Promise.all([readFile(cacheFile, "utf8"), stat(cacheFile)]);
           const parsed = parseClaudeQuota(JSON.parse(text), meta.mtimeMs);
-          if (active && epoch === generation && parsed.windows.length) { claudePiAccount = false; claude = parsed; }
+          if (active && epoch === generation && parsed.windows.length) { claudePiAccount = false; claudeSource = "claude-code"; claude = parsed; }
         } catch { /* Keep last good snapshot; its timestamp makes staleness visible. */ }
       }
       if (active && epoch === generation) { publishUsageStatus(); requestRender?.(); }
@@ -2186,10 +2252,12 @@ export default function statusFooter(pi: ExtensionAPI): void {
       ? undefined
       : selectedUsage(provider, physicalModel?.id, thinking).rows;
     const next = formatUsageStatus({ provider, claude, providerUsage: usage, now: Date.now() });
-    if (next === lastUsageStatus) return;
-    lastUsageStatus = next;
-    try { ctx.ui.setStatus(SUBSCRIPTION_USAGE_STATUS_KEY, next); } catch { /* Ignore detached UI. */ }
-    const state = next === undefined ? undefined : usageState({ provider, claude, providerUsage: usage });
+    if (next !== lastUsageStatus) {
+      lastUsageStatus = next;
+      try { ctx.ui.setStatus(SUBSCRIPTION_USAGE_STATUS_KEY, next); } catch { /* Ignore detached UI. */ }
+    }
+    // A newer reading can leave the text unchanged; its observation time still counts.
+    const state = next === undefined ? undefined : usageState({ provider, claude, claudeSource, providerUsage: usage });
     const stateKey = state === undefined ? undefined : JSON.stringify(state);
     if (stateKey !== lastUsageState) {
       lastUsageState = stateKey;
@@ -2202,7 +2270,7 @@ export default function statusFooter(pi: ExtensionAPI): void {
     try { stop(); } catch { /* Shutdown still reports teardown errors. */ }
     if (context.mode !== "tui" && context.mode !== "rpc") return;
     ctx = context; active = true; usageOnly = context.mode === "rpc"; lastUsageStatus = undefined;
-    git = { ...emptyGit(), unavailable: true }; claude = undefined; claudeHeaders = undefined; codex = undefined; claudePiAccount = false; claudeCredentialHash = undefined; claudeReason = undefined;
+    git = { ...emptyGit(), unavailable: true }; claude = undefined; claudeHeaders = undefined; codex = undefined; claudePiAccount = false; claudeSource = undefined; claudeCredentialHash = undefined; claudeReason = undefined;
     gitBusy = quotaBusy = codexBusy = false; gitChecked = quotaChecked = 0;
     phase = undefined;
     const epoch = generation;
@@ -2299,7 +2367,7 @@ export default function statusFooter(pi: ExtensionAPI): void {
     if (respondingProvider === "anthropic") {
       // Only subscription responses carry these, so they describe Pi's own login.
       const quota = parseClaudeHeaders(event.headers, Date.now());
-      if (quota) { claudePiAccount = true; claudeHeaders = quota; claude = mergeQuota(claude, quota); publishUsageStatus(); requestRender?.(); }
+      if (quota) { claudePiAccount = true; claudeSource = !claude || claudeSource === "pi" ? "pi" : undefined; claudeHeaders = quota; claude = mergeQuota(claude, quota); publishUsageStatus(); requestRender?.(); }
       return;
     }
     if (respondingProvider === "google-ai-ultra") {

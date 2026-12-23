@@ -7,7 +7,8 @@ import { stripVTControlCharacters } from "node:util";
 import type { ProviderUsage, ExtraUsage, AccountAccess } from "./provider-usage.ts";
 
 type RecordValue = Record<string, unknown>;
-export interface QuotaWindow { label: string; used: number; reset?: number; observedAt?: number }
+/** `quotaId` names the limit itself (pool or model, and duration), unlike `label`, which is worded for display. */
+export interface QuotaWindow { label: string; used: number; reset?: number; observedAt?: number; quotaId?: string }
 export interface Quota {
   source: string; updated: number; windows: QuotaWindow[];
   extra?: ExtraUsage; access?: AccountAccess;
@@ -55,9 +56,9 @@ const timestamp = (value: unknown): number | undefined => {
 export function parseClaudeQuota(raw: unknown, updated: number): Quota & { [invalidApplicable]?: true } {
   const data = record(raw);
   const windows: QuotaWindow[] = [];
-  const add = (label: string, used: unknown, reset: unknown) => {
+  const add = (label: string, used: unknown, reset: unknown, quotaId = label) => {
     const pct = number(used);
-    if (pct !== undefined) windows.push({ label: clean(label), used: pct, reset: timestamp(reset) });
+    if (pct !== undefined) windows.push({ label: clean(label), used: pct, reset: timestamp(reset), quotaId });
   };
   const limits = Array.isArray(data.limits) ? data.limits.map(record) : [];
   for (const [key, kind, label] of [["five_hour", "session", "5h"], ["seven_day", "weekly_all", "week"]]) {
@@ -71,14 +72,14 @@ export function parseClaudeQuota(raw: unknown, updated: number): Quota & { [inva
     const opus = record(data.seven_day_opus);
     if (number(opus.utilization) === undefined || number(opus.utilization)! > 100 || timestamp(opus.resets_at) === undefined)
       malformedApplicable = true;
-    else add("Opus", opus.utilization, opus.resets_at);
+    else add("Opus", opus.utilization, opus.resets_at, "model:Opus:week");
   }
   for (const limit of limits) {
     if (limit.kind !== "weekly_scoped") continue;
     const name = record(record(limit.scope).model).display_name;
     if (typeof name !== "string" || !clean(name) || name !== clean(name) || number(limit.percent) === undefined || number(limit.percent)! > 100 || timestamp(limit.resets_at) === undefined)
       malformedApplicable = true;
-    else add(name, limit.percent, limit.resets_at);
+    else add(name, limit.percent, limit.resets_at, `model:${name}:week`);
   }
   // These API fields are percentage points. 0.5 means 0.5%, never guess 50%.
   const extra = record(data.extra_usage);
@@ -134,7 +135,7 @@ export function parseCodexUsage(raw: unknown, now: number): Quota {
       else if (after !== undefined) reset = now + after * 1000;
       let shown = label;
       if (name) shown = found.length > 1 ? `${name} ${label}` : name;
-      windows.push({ label: clean(shown), used: number(w.used_percent) ?? 0, reset });
+      windows.push({ label: clean(shown), used: number(w.used_percent) ?? 0, reset, quotaId: name ? `pool:${clean(name)}:${label}` : label });
     }
   };
   addLimit(data.rate_limit);
@@ -217,7 +218,7 @@ export function parseCodexHeaders(headers: Record<string, string>, now: number):
     let reset: number | undefined;
     if (after !== undefined) reset = now + after * 1000;
     if (at !== undefined) reset = at * 1000;
-    windows.push({ label, used, reset });
+    windows.push({ label, used, reset, quotaId: label });
   }
   return windows.length ? { source: "Codex acct", updated: now, windows } : undefined;
 }
@@ -235,7 +236,7 @@ export function parseClaudeHeaders(headers: Record<string, string>, now: number)
     if (fraction === undefined) continue;
     const resetRaw = values[`anthropic-ratelimit-unified-${key}-reset`];
     const at = resetRaw ? number(Number(resetRaw)) : undefined;
-    windows.push({ label, used: fraction * 100, reset: at === undefined ? undefined : at * 1000 });
+    windows.push({ label, used: fraction * 100, reset: at === undefined ? undefined : at * 1000, quotaId: label });
   }
   return windows.length ? { source: "Claude acct", updated: now, windows } : undefined;
 }
@@ -248,7 +249,7 @@ const LOCK_STALE_MS = 2 * 60_000;
 const MAX_BYTES = 64 * 1024;
 const MAX_ACCOUNTS = 32;
 type Provider = "anthropic" | "openai-codex";
-type Identity = { provider: Provider; token: string; digest: string };
+type Identity = { provider: Provider; token: string; digest: string; accountKey?: string };
 type Flight = { promise: Promise<ProviderUsage>; controller: AbortController; subscribers: number };
 const flights = new Map<string, Flight>();
 const memory = new Map<string, ProviderUsage>();
@@ -257,6 +258,12 @@ const memory = new Map<string, ProviderUsage>();
 const CACHE_DETAIL = 3;
 const legacy = new WeakSet<ProviderUsage>();
 const digest = (value: string): string => createHash("sha256").update(value).digest("hex");
+const ACCOUNT_ID = /^[A-Za-z0-9_.:-]{1,256}$/;
+/** An opaque id of a provider's account, for matching one account's readings across machines.
+ * Only from an account id the provider itself names, never from a credential or its digest. */
+export function accountKey(provider: string, accountId: string): string | undefined {
+  return ACCOUNT_ID.test(accountId) ? digest(`pifi-account-v1\0${provider}\0${accountId}`) : undefined;
+}
 const source = (provider: Provider): string => provider === "anthropic" ? "Pi Anthropic subscription" : "Codex account (diagnostic only)";
 const unavailable = (provider: Provider, reason: string): ProviderUsage =>
   ({ provider, source: source(provider), state: "unavailable", windows: [], reason });
@@ -284,7 +291,7 @@ async function identity(context: AccountUsageContext, provider: Provider, signal
   }
   const account = codexAccountId(token);
   // Account IDs are also sent as HTTP headers. Reject malformed/injected values.
-  return account && /^[A-Za-z0-9_.:-]{1,256}$/.test(account) ? { provider, token, digest: digest(account) } : undefined;
+  return account && ACCOUNT_ID.test(account) ? { provider, token, digest: digest(account), accountKey: accountKey(provider, account) } : undefined;
 }
 
 /** Persist only validated quota fields, never credentials or raw response bodies. */
@@ -297,8 +304,10 @@ function reading(quota: Quota, id: Identity): ProviderUsage | undefined {
   const access = id.provider === "openai-codex" ? sanitizeAccess(quota.access) : undefined;
   return {
     provider: id.provider, source: source(id.provider), state: "ready", observedAt: quota.updated,
+    ...(id.accountKey ? { accountKey: id.accountKey } : {}),
     ...(extra ? { extra } : {}), ...(access ? { access } : {}),
-    windows: quota.windows.map(window => ({ label: window.label, used: window.used, reset: window.reset, observedAt: window.observedAt ?? quota.updated })),
+    windows: quota.windows.map(window => ({ label: window.label, used: window.used, reset: window.reset, observedAt: window.observedAt ?? quota.updated,
+      ...(window.quotaId !== undefined && safeLabel(window.quotaId) ? { quotaId: window.quotaId } : {}) })),
     ...(id.provider === "openai-codex" ? { reason: "Diagnostic Codex quota only; applicability to modern OpenAI models is unverified." } : {}),
   };
 }
@@ -354,7 +363,9 @@ async function readCache(file: string, id: Identity, signal: AbortSignal): Promi
     const quota: Quota = { source: source(id.provider), updated: number(data.updated) ?? NaN,
       windows: windows.map(window => {
         const item = record(window);
-        return { label: item.label as string, used: item.used as number, reset: item.reset as number, observedAt: item.observedAt as number };
+        return { label: item.label as string, used: item.used as number, reset: item.reset as number, observedAt: item.observedAt as number,
+          // Absent in files from older writers; those readings are only shown, not identified.
+          ...(typeof item.quotaId === "string" ? { quotaId: item.quotaId } : {}) };
       }), extra: sanitizeExtra(data.extra), access: sanitizeAccess(data.access) };
     const result = reading(quota, id);
     // Files from writers that predate extra usage and access lack this marker.

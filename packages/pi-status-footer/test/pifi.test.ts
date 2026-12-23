@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import statusFooter, {
   absorbStatuses,
   formatUsageStatus,
@@ -211,8 +211,16 @@ describe("status-footer PiFi adapter", () => {
     expect(published).toHaveLength(1);
     expect(published[0]).toMatchObject({
       key: SUBSCRIPTION_USAGE_STATUS_KEY,
-      value: { provider: "Claude", windows: [{ label: "5h", usedPct: 42 }, { label: "week", usedPct: 18 }] },
+      value: { provider: "Claude", providerId: "anthropic", source: "pi", windows: [{ label: "5h", key: "5h", usedPct: 42 }, { label: "week", key: "week", usedPct: 18 }] },
     });
+
+    // A later reading with the same percentages is new evidence, but not a new status.
+    const shown = statuses.length, later = Date.now() + 60_000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(later);
+    try { handlers.get("after_provider_response")?.({ headers }, context); } finally { clock.mockRestore(); }
+    expect(statuses).toHaveLength(shown);
+    expect(published).toHaveLength(2);
+    expect((published[1] as any).value.windows.map((w: any) => w.observedAt)).toEqual([later, later]);
 
     // Shutdown clears the status without touching setFooter.
     handlers.get("session_shutdown")?.({}, context);
@@ -239,7 +247,11 @@ describe("usageState", () => {
       }),
     ).toEqual({
       provider: "Claude",
-      windows: [{ label: "5h", usedPct: 42, resetAt: now + 60_000 }, { label: "7d", usedPct: 18 }],
+      providerId: "anthropic",
+      windows: [
+        { label: "5h", usedPct: 42, usedPctExact: 42.4, resetAt: now + 60_000, observedAt: now },
+        { label: "7d", usedPct: 18, usedPctExact: 18, observedAt: now },
+      ],
       extra: { enabled: true, used: 12, limit: 50 },
     });
     expect(
@@ -249,7 +261,13 @@ describe("usageState", () => {
           { provider: "openai-codex", source: "Codex", state: "ready", observedAt: now, windows: [{ label: "5h", used: 75 }, { label: "x" } as any], access: { limitReached: true } } as any,
         ],
       }),
-    ).toEqual({ provider: "Codex", windows: [{ label: "5h", usedPct: 75 }], limitReached: true });
+    ).toEqual({
+      provider: "Codex",
+      providerId: "openai-codex",
+      source: "pi",
+      windows: [{ label: "5h", usedPct: 75, usedPctExact: 75, observedAt: now }],
+      limitReached: true,
+    });
   });
 });
 
@@ -316,5 +334,78 @@ describe("status-footer PiFi adapter, structured state", () => {
     expect(contributions.has(TRACKER_ID)).toBe(false);
     adapter.onStatus(STATUS_KEY, "Claude · 5h 42% (resets 2h)", ctx);
     expect((contributions.get(TRACKER_ID) as any).node.rows[0]).toMatchObject({ title: "5h", meta: "resets 2h" });
+  });
+});
+
+describe("status-footer PiFi adapter, quota windows", () => {
+  const at = Date.now() - 90_000;
+  const resetAt = at + 3_600_000;
+  const window = { label: "5h", key: "5h", usedPct: 42, usedPctExact: 42.4, observedAt: at, resetAt };
+  const week = { label: "week", key: "week", usedPct: 18, observedAt: at };
+  const state = { provider: "Codex", providerId: "openai-codex", source: "pi", accountKey: "a".repeat(64), windows: [window, week] };
+  const v2 = ["adapter.trackers.v1", "ui.nodes.v2"];
+  const contribution = (value: unknown, features: readonly string[] = [...v2, "quota.windows.v1"]) => {
+    const { ctx, contributions } = makeCtx(features);
+    adapter.onPluginState(STATUS_KEY, value, ctx);
+    return contributions.get(TRACKER_ID) as any;
+  };
+  const quota = (value: unknown) => contribution(value).tracker.quota;
+
+  it("attaches the readings only where the host takes them, changing nothing else", () => {
+    const withQuota = contribution(state);
+    expect(withQuota.tracker.quota).toEqual({
+      provider: "openai-codex",
+      source: "pi",
+      accountKey: "a".repeat(64),
+      windows: [
+        { key: "5h", label: "5h", usedPct: 42.4, observedAt: at, resetAt },
+        { key: "week", label: "week", usedPct: 18, observedAt: at },
+      ],
+    });
+    const without = contribution(state, v2);
+    expect("quota" in without.tracker).toBe(false);
+    const { quota: _, ...tracker } = withQuota.tracker;
+    expect({ ...withQuota, tracker }).toEqual(without);
+  });
+
+  it("keeps the original observation time when it draws again", () => {
+    const { ctx, contributions } = makeCtx([...v2, "quota.windows.v1"]);
+    adapter.onPluginState(STATUS_KEY, state, ctx);
+    const clock = vi.spyOn(Date, "now").mockReturnValue(at + 1_800_000);
+    try { adapter.onRestore(ctx); } finally { clock.mockRestore(); }
+    expect((contributions.get(TRACKER_ID) as any).tracker.quota.windows[0].observedAt).toBe(at);
+  });
+
+  it("makes up no readings from the status text or an older plugin's state", () => {
+    const { ctx, contributions } = makeCtx([...v2, "quota.windows.v1"]);
+    adapter.onStatus(STATUS_KEY, "Claude · 5h 42% (resets 2h)", ctx);
+    expect("quota" in (contributions.get(TRACKER_ID) as any).tracker).toBe(false);
+    expect(quota({ provider: "Claude", windows: [{ label: "5h", usedPct: 42, resetAt }] })).toBeUndefined();
+  });
+
+  it("leaves out malformed windows, and the quota when none is left", () => {
+    for (const bad of [{ key: undefined }, { key: "" }, { key: "k".repeat(81) }, { label: "l".repeat(81) }, { observedAt: undefined },
+      { observedAt: at + 0.5 }, { observedAt: "now" }, { observedAt: 0 }, { resetAt: resetAt + 0.5 }, { usedPctExact: 101 }, { usedPctExact: -1 },
+      { usedPctExact: "42" }]) {
+      const rows = contribution({ ...state, windows: [{ ...window, ...bad }, week] });
+      expect(rows.node.rows).toHaveLength(2);
+      expect(rows.tracker.quota.windows.map((w: any) => w.key), JSON.stringify(bad)).toEqual(["week"]);
+      expect(quota({ ...state, windows: [{ ...window, ...bad }] })).toBeUndefined();
+    }
+  });
+
+  it("drops the quota, not the tracker, when it cannot say whose it is", () => {
+    for (const bad of [{ providerId: undefined }, { providerId: "Open AI" }, { source: undefined }, { source: "" }, { source: "s".repeat(41) },
+      { accountKey: "A".repeat(64) }, { accountKey: "abc" }, { accountKey: null }]) {
+      const rows = contribution({ ...state, ...bad });
+      expect(rows.node.rows).toHaveLength(2);
+      expect("quota" in rows.tracker, JSON.stringify(bad)).toBe(false);
+    }
+    expect("accountKey" in quota({ ...state, accountKey: undefined })).toBe(false);
+  });
+
+  it("sends at most 16 windows", () => {
+    const windows = Array.from({ length: 20 }, (_, i) => ({ ...week, key: `w${i}` }));
+    expect(quota({ ...state, windows }).windows).toHaveLength(16);
   });
 });

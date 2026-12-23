@@ -8,9 +8,11 @@
  *   string in the generic Status panel.
  * - `plugin.state.v1`: the plugin also publishes the same data as structured state
  *   (`pifi.state.v1`); rendering prefers it and falls back to the parsed status text.
+ * - `quota.windows.v1`: the structured state's identified, dated windows go along as
+ *   `tracker.quota` for PiFi's forecasts. Nothing shown depends on it.
  */
 
-import type { AdapterContext as HostContext, AdapterFeature, UIRow } from "./contract.ts";
+import type { AdapterContext as HostContext, AdapterFeature, TrackerQuota, TrackerQuotaWindow, UIRow } from "./contract.ts";
 
 export type AdapterContext = Pick<HostContext, "state" | "features"> &
   Partial<Pick<HostContext, "setContribution">>;
@@ -146,15 +148,42 @@ export function usageFromState(value: unknown, now: number): ParsedUsageStatus |
   return { provider: value.provider, segments, summary: compactParts.join(" · ").slice(0, 24), maxUsedPct, status };
 }
 
+const SLUG = /^[a-z0-9][a-z0-9._-]{0,39}$/;
+const MAX_QUOTA_WINDOWS = 16;
+const slug = (v: unknown): v is string => typeof v === "string" && SLUG.test(v);
+const quotaText = (v: unknown): v is string => typeof v === "string" && v.length > 0 && v.length <= 80;
+const epochMs = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) > 0;
+
+/** The readings PiFi can forecast from. A window it could not place or date is left out, never guessed. */
+export function quotaFromState(value: unknown): TrackerQuota | undefined {
+  if (!isRecord(value) || !slug(value.providerId) || !slug(value.source) || !Array.isArray(value.windows)) return undefined;
+  const { accountKey } = value;
+  if (accountKey !== undefined && !(typeof accountKey === "string" && /^[0-9a-f]{64}$/.test(accountKey))) return undefined;
+  const windows: TrackerQuotaWindow[] = [];
+  for (const w of value.windows) {
+    if (!isRecord(w)) continue;
+    const { key, label, observedAt, resetAt } = w;
+    const usedPct = w.usedPctExact ?? w.usedPct;
+    if (!quotaText(key) || !quotaText(label) || !finite(usedPct) || usedPct < 0 || usedPct > 100) continue;
+    if (!epochMs(observedAt) || (resetAt !== undefined && !epochMs(resetAt))) continue;
+    windows.push({ key, label, usedPct, observedAt, ...(resetAt !== undefined ? { resetAt } : {}) });
+    if (windows.length === MAX_QUOTA_WINDOWS) break;
+  }
+  if (windows.length === 0) return undefined;
+  return { provider: value.providerId, source: value.source, ...(accountKey !== undefined ? { accountKey } : {}), windows };
+}
+
 export function renderUsage(ctx: AdapterContext): void {
   if (!ctx.setContribution || !supports(ctx, "adapter.trackers.v1")) return;
   const raw = ctx.state.get<string>(STATE_KEY);
-  const parsed =
-    usageFromState(ctx.state.get(PLUGIN_STATE_KEY), Date.now()) ?? (typeof raw === "string" ? parseUsageStatus(raw) : undefined);
+  const state = ctx.state.get(PLUGIN_STATE_KEY);
+  const structured = usageFromState(state, Date.now());
+  const parsed = structured ?? (typeof raw === "string" ? parseUsageStatus(raw) : undefined);
   if (!parsed) {
     ctx.setContribution(TRACKER_ID, null);
     return;
   }
+  const quota = structured && supports(ctx, "quota.windows.v1") ? quotaFromState(state) : undefined;
   const facts = parsed.segments.map((s) => ({ label: s.label, value: s.value }));
   const rows: UIRow[] = parsed.segments.map((s) => {
     const title = s.label[0]!.toUpperCase() + s.label.slice(1);
@@ -183,6 +212,7 @@ export function renderUsage(ctx: AdapterContext): void {
       count: parsed.summary || undefined,
       status: parsed.status,
       ...(supports(ctx, "composer.footer.v1") ? { role: "metric" as const } : {}),
+      ...(quota ? { quota } : {}),
     },
     // Telemetry sits late in PiFi's row above the composer (lower shows first).
     order: 60,

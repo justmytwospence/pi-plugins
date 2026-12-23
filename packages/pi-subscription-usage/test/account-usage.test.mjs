@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { test, vi, afterEach } from "vitest";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
   parseClaudeQuota, parseClaudeHeaders, parseCodexUsage, parseCodexHeaders, claudeCodeUserAgent,
-  codexAccountId, codexRateLimitsEvent, codexWindowLabel, mergeQuota, readPiAnthropicUsage, readCodexUsage,
+  accountKey, codexAccountId, codexRateLimitsEvent, codexWindowLabel, mergeQuota, readPiAnthropicUsage, readCodexUsage,
 } from "../src/account-usage.ts";
 
 const now = Date.parse("2026-09-23T12:00:00Z");
@@ -37,10 +37,10 @@ test("Claude endpoint preserves percentage points, reset dates, scoped windows a
     spend: { enabled: true, used: { amount_minor: 15421, exponent: 2, currency: "USD" }, limit: { amount_minor: 15000, exponent: 2 } },
   }, now);
   assert.deepEqual(quota.windows, [
-    { label: "5h", used: 94.99, reset: now + 7200_000 },
-    { label: "week", used: 95, reset: undefined },
-    { label: "Opus", used: 100, reset: now + 7 * 86400_000 },
-    { label: "Fable", used: 0.5, reset: now + 7 * 86400_000 },
+    { label: "5h", used: 94.99, reset: now + 7200_000, quotaId: "5h" },
+    { label: "week", used: 95, reset: undefined, quotaId: "week" },
+    { label: "Opus", used: 100, reset: now + 7 * 86400_000, quotaId: "model:Opus:week" },
+    { label: "Fable", used: 0.5, reset: now + 7 * 86400_000, quotaId: "model:Fable:week" },
   ]);
   assert.deepEqual(quota.extra, { enabled: true, used: 154.21, limit: 150, currency: "USD" });
   assert.equal(quota.updated, now);
@@ -53,7 +53,7 @@ test("Claude handles alternate limits and malformed endpoint values", () => {
     limits: [{ kind: "weekly_scoped", percent: NaN, scope: {} }] }, now).windows, []);
   assert.deepEqual(parseClaudeQuota({ limits: [{ kind: "session", percent: 95, resets_at: "invalid" },
     { kind: "weekly_all", percent: 100 }] }, now).windows,
-  [{ label: "5h", used: 95, reset: undefined }, { label: "week", used: 100, reset: undefined }]);
+  [{ label: "5h", used: 95, reset: undefined, quotaId: "5h" }, { label: "week", used: 100, reset: undefined, quotaId: "week" }]);
 });
 
 test("Claude rejects each malformed present applicable quota rather than retaining generic windows", () => {
@@ -93,9 +93,9 @@ test("Codex endpoint preserves boundaries and prioritizes epoch reset over relat
     secondary_window: { used_percent: 95, limit_window_seconds: 604800, reset_after_seconds: 60 },
   }, additional_rate_limits: [{ limit_name: "reserve", rate_limit: { primary_window: { used_percent: 100 } } }] }, now);
   assert.deepEqual(quota.windows, [
-    { label: "5h", used: 94.99, reset: now + 120_000 },
-    { label: "week", used: 95, reset: now + 60_000 },
-    { label: "reserve", used: 100, reset: undefined },
+    { label: "5h", used: 94.99, reset: now + 120_000, quotaId: "5h" },
+    { label: "week", used: 95, reset: now + 60_000, quotaId: "week" },
+    { label: "reserve", used: 100, reset: undefined, quotaId: "pool:reserve:primary" },
   ]);
   assert.equal(quota.source, "Codex acct");
   assert.equal(codexWindowLabel(86400, "primary"), "1d");
@@ -109,7 +109,7 @@ test("Codex headers parse case-insensitively, resets and malformed values", () =
     "x-codex-primary-reset-at": String(now / 1000 + 120), "x-codex-primary-reset-after-seconds": "30",
     "x-codex-secondary-used-percent": "100", "x-codex-secondary-window-minutes": "10080",
     "x-codex-secondary-reset-after-seconds": "60" }, now);
-  assert.deepEqual(quota.windows, [{ label: "5h", used: 95, reset: now + 120_000 }, { label: "week", used: 100, reset: now + 60_000 }]);
+  assert.deepEqual(quota.windows, [{ label: "5h", used: 95, reset: now + 120_000, quotaId: "5h" }, { label: "week", used: 100, reset: now + 60_000, quotaId: "week" }]);
   for (const value of ["", " ", "NaN", "-1", "Infinity"]) {
     assert.equal(parseCodexHeaders({ "x-codex-primary-used-percent": value }, now), undefined);
   }
@@ -146,7 +146,7 @@ test("Codex streamed events translate window minutes and reset values", () => {
     secondary: { used_percent: 100, window_minutes: 10080, reset_at: now / 1000 + 120 },
   } });
   assert.deepEqual(parseCodexUsage(event, now).windows, [
-    { label: "5h", used: 95, reset: now + 60_000 }, { label: "week", used: 100, reset: now + 120_000 },
+    { label: "5h", used: 95, reset: now + 60_000, quotaId: "5h" }, { label: "week", used: 100, reset: now + 120_000, quotaId: "week" },
   ]);
   assert.equal(codexRateLimitsEvent({ type: "response.created" }), undefined);
 });
@@ -491,4 +491,50 @@ test("mixed fresh weekly and reset-due 5h quota is unavailable until a fully fre
     seven_day: { utilization: 90, resets_at: clock + 7 * 86400_000 },
   }));
   assert.equal((await readPiAnthropicUsage(ctx)).state, "ready");
+});
+
+test("a Codex reading carries one opaque key per account, whatever token read it", async () => {
+  const dir = await isolatedCache();
+  const token = (account, extra) => `h.${Buffer.from(JSON.stringify({ ...extra, "https://api.openai.com/auth": { chatgpt_account_id: account } })).toString("base64url")}.s`;
+  vi.stubGlobal("fetch", vi.fn(async url => json(String(url).includes("anthropic")
+    ? { five_hour: { utilization: 10, resets_at: Date.now() + 3600_000 } }
+    : { rate_limit: { primary_window: { used_percent: 5, limit_window_seconds: 18000, reset_at: Math.floor(Date.now() / 1000) + 3600 } } })));
+  const expected = createHash("sha256").update("pifi-account-v1\0openai-codex\0account-a").digest("hex");
+  const first = token("account-a", { iat: 1 }), refreshed = token("account-a", { iat: 2 });
+  assert.equal((await readCodexUsage(context(first))).accountKey, expected);
+  assert.equal((await readCodexUsage(context(refreshed))).accountKey, expected);
+  assert.notEqual((await readCodexUsage(context(token("account-b")))).accountKey, expected);
+  // Not the token's or the bare id's digest, nor either in clear; and the cache does not store it.
+  const sha = value => createHash("sha256").update(value).digest("hex");
+  assert.ok(![sha(first), sha(refreshed), sha("account-a")].includes(expected));
+  assert.doesNotMatch(JSON.stringify(await readCodexUsage(context(first))), /account-a/);
+  const file = path.join(dir, "pi-subscription-usage", `openai-codex-${sha("account-a")}.json`);
+  assert.doesNotMatch(await readFile(file, "utf8"), new RegExp(expected));
+  // Anthropic names no account to Pi, and its credential is no substitute.
+  const claude = await readPiAnthropicUsage(context("sk-ant-oat-test-key"));
+  assert.equal(claude.state, "ready");
+  assert.equal("accountKey" in claude, false);
+  assert.equal("accountKey" in await readCodexUsage(context("api-key")), false);
+  assert.equal("accountKey" in await readCodexUsage(context(token("bad\r\nid"))), false);
+  assert.equal(accountKey("openai-codex", "bad id"), undefined);
+  assert.notEqual(accountKey("other", "account-a"), expected);
+});
+
+test("a cached reading keeps its limits' ids and original observation time", async () => {
+  await isolatedCache();
+  let clock = Date.now();
+  const date = vi.spyOn(Date, "now").mockImplementation(() => clock);
+  try {
+    const token = `h.${Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "account-c" } })).toString("base64url")}.s`;
+    const at = clock, window = { used_percent: 5.5, reset_at: Math.floor(at / 1000) + 3600 };
+    const fetcher = vi.fn(async () => json({ rate_limit: { primary_window: { ...window, limit_window_seconds: 18000 } },
+      additional_rate_limits: [{ limit_name: "reserve", rate_limit: { primary_window: { ...window, limit_window_seconds: 604800 } } }] }));
+    vi.stubGlobal("fetch", fetcher);
+    await readCodexUsage(context(token));
+    clock += 240_000;
+    vi.resetModules();
+    const cold = await (await import("../src/account-usage.ts")).readCodexUsage(context(token));
+    assert.equal(fetcher.mock.calls.length, 1);
+    assert.deepEqual(cold.windows.map(w => [w.label, w.quotaId, w.observedAt]), [["5h", "5h", at], ["reserve", "pool:reserve:week", at]]);
+  } finally { date.mockRestore(); }
 });

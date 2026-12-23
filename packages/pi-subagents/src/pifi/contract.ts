@@ -1,4 +1,4 @@
-// Copied from PiFi packages/adapter-sdk/src/contract.ts (contract v2 + composer.suggestions.v1 + adapter.commands.v1 + composer.footer.v1 + interaction.display.v1 + adapter.ui.v3 + plugin.state.v1 + adapter.ui.v4 + adapter.ui.v5 + adapter.ui.v6).
+// Copied from PiFi packages/adapter-sdk/src/contract.ts (contract v2 + composer.suggestions.v1 + adapter.commands.v1 + composer.footer.v1 + interaction.display.v1 + adapter.ui.v3 + plugin.state.v1 + adapter.ui.v4 + adapter.ui.v5 + adapter.ui.v6 + quota.windows.v1).
 // One identical copy per adapter directory (scripts/test-contracts.mjs); adapters use it
 // with `import type` only, so nothing is imported at run time. Refresh every copy from a PiFi release.
 /**
@@ -224,6 +224,32 @@ export type TrackerIcon =
   | "book-open"
   | "clock";
 
+/** `quota.windows.v1`: one limit of a subscription. */
+export interface TrackerQuotaWindow {
+  /** Stable within the account: which limit this is. 1 to 80 characters. */
+  key: string;
+  /** 1 to 80 characters. */
+  label: string;
+  /** 0 to 100. */
+  usedPct: number;
+  /** When the provider reported it (epoch milliseconds, whole), not when it was drawn. */
+  observedAt: number;
+  /** Epoch milliseconds, whole. */
+  resetAt?: number;
+}
+
+/** `quota.windows.v1`: readings of one account's subscription limits. */
+export interface TrackerQuota {
+  /** Lowercase slug, at most 40 characters. */
+  provider: string;
+  /** Which sign-in it was read with, such as "pi" or "claude-code": a lowercase slug. */
+  source: string;
+  /** 64 lowercase hex digits: opaque, and the same for one account on every host. */
+  accountKey?: string;
+  /** 1 to 16. */
+  windows: TrackerQuotaWindow[];
+}
+
 /** What a `composer.tracker` shows beside its title. */
 export interface TrackerSummary {
   /** Progress or a count: "2/5", "3". At most 32 characters. */
@@ -241,6 +267,8 @@ export interface TrackerSummary {
   tone?: TrackerTone;
   /** `adapter.ui.v5`: an icon drawn before the chip's text. */
   icon?: TrackerIcon;
+  /** `quota.windows.v1`: the limits behind this tracker, for PiFi's forecasts. Never shown. */
+  quota?: TrackerQuota;
 }
 
 /** Editable prompt or command text offered by a `composer.suggestion` contribution. */
@@ -391,7 +419,8 @@ export type AdapterFeature =
   | "plugin.state.v1"
   | "adapter.ui.v4"
   | "adapter.ui.v5"
-  | "adapter.ui.v6";
+  | "adapter.ui.v6"
+  | "quota.windows.v1";
 
 export interface AdapterContext {
   readonly sessionId: string;

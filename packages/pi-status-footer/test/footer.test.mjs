@@ -72,7 +72,7 @@ test("Claude percentages are never heuristically multiplied, and scoped limits a
   assert.deepEqual(mod.parseClaudeQuota(null, now).windows, []);
   assert.deepEqual(mod.parseClaudeQuota({ five_hour: { utilization: -1 } }, now).windows, []);
   assert.deepEqual(mod.parseClaudeQuota({ seven_day_opus: { utilization: 96, resets_at: "2026-09-30T14:00:00Z" } }, now).windows,
-    [{ label: "Opus", used: 96, reset: Date.parse("2026-09-30T14:00:00Z") }]);
+    [{ label: "Opus", used: 96, reset: Date.parse("2026-09-30T14:00:00Z"), quotaId: "model:Opus:week" }]);
 });
 
 test("Codex headers support case, windows, reset epochs and durations, and missing data", () => {
@@ -81,7 +81,7 @@ test("Codex headers support case, windows, reset epochs and durations, and missi
     "x-codex-primary-reset-after-seconds": "600", "x-codex-secondary-used-percent": "0",
     "x-codex-secondary-window-minutes": "10080", "x-codex-secondary-reset-at": `${now / 1000 + 3600}`,
   }, now);
-  assert.deepEqual(quota.windows, [{ label: "5h", used: 12.5, reset: now + 600_000 }, { label: "week", used: 0, reset: now + 3600_000 }]);
+  assert.deepEqual(quota.windows, [{ label: "5h", used: 12.5, reset: now + 600_000, quotaId: "5h" }, { label: "week", used: 0, reset: now + 3600_000, quotaId: "week" }]);
   assert.equal(mod.parseCodexHeaders({}, now), undefined);
   assert.equal(mod.parseCodexHeaders({ "x-codex-primary-used-percent": "" }, now), undefined);
   assert.equal(mod.parseCodexHeaders({ "x-codex-primary-used-percent": "NaN" }, now), undefined);
@@ -93,7 +93,7 @@ test("Claude limit headers are fractions with epoch-second resets, and update ca
     "anthropic-ratelimit-unified-7d-utilization": "0.94", "anthropic-ratelimit-unified-status": "allowed",
   }, now);
   assert.equal(quota.source, "Claude acct");
-  assert.deepEqual(quota.windows, [{ label: "5h", used: 12.5, reset: now + 600_000 }, { label: "week", used: 94, reset: undefined }]);
+  assert.deepEqual(quota.windows, [{ label: "5h", used: 12.5, reset: now + 600_000, quotaId: "5h" }, { label: "week", used: 94, reset: undefined, quotaId: "week" }]);
   assert.equal(mod.parseClaudeHeaders({}, now), undefined);
   assert.equal(mod.parseClaudeHeaders({ "anthropic-ratelimit-unified-5h-utilization": "" }, now), undefined);
   assert.equal(mod.parseClaudeHeaders({ "anthropic-ratelimit-unified-5h-utilization": "-1" }, now), undefined);
@@ -120,13 +120,13 @@ test("Codex usage endpoint: plan windows and named pools, percent points, epoch 
   const quota = mod.parseCodexUsage(codexUsage(), now);
   assert.equal(quota.source, "Codex acct");
   assert.deepEqual(quota.windows, [
-    { label: "week", used: 25, reset: now + 86400_000 },
-    { label: "gpt-reserve", used: 0, reset: now + 7200_000 },
+    { label: "week", used: 25, reset: now + 86400_000, quotaId: "week" },
+    { label: "gpt-reserve", used: 0, reset: now + 7200_000, quotaId: "pool:gpt-reserve:week" },
   ]);
   const both = mod.parseCodexUsage({ rate_limit: {
     primary_window: { used_percent: 0.5, limit_window_seconds: 18000, reset_after_seconds: 60 },
     secondary_window: { used_percent: 64, limit_window_seconds: 604800 } } }, now);
-  assert.deepEqual(both.windows, [{ label: "5h", used: 0.5, reset: now + 60_000 }, { label: "week", used: 64, reset: undefined }]);
+  assert.deepEqual(both.windows, [{ label: "5h", used: 0.5, reset: now + 60_000, quotaId: "5h" }, { label: "week", used: 64, reset: undefined, quotaId: "week" }]);
   assert.deepEqual(mod.parseCodexUsage(null, now).windows, []);
   assert.deepEqual(mod.parseCodexUsage({ rate_limit: { primary_window: { used_percent: "bad" } } }, now).windows, []);
   assert.equal(mod.codexWindowLabel(86400, "x"), "1d");
@@ -150,7 +150,7 @@ test("Codex's streamed rate-limit event reads like the usage endpoint", () => {
     primary: { used_percent: 46, window_minutes: 10080, reset_after_seconds: 476905, reset_at: now / 1000 + 86400 }, secondary: null },
     additional_rate_limits: null };
   const quota = mod.parseCodexUsage(mod.codexRateLimitsEvent(event), now);
-  assert.deepEqual(quota.windows, [{ label: "week", used: 46, reset: now + 86400_000 }]);
+  assert.deepEqual(quota.windows, [{ label: "week", used: 46, reset: now + 86400_000, quotaId: "week" }]);
   const pools = mod.parseCodexUsage(mod.codexRateLimitsEvent({ ...event, additional_rate_limits: [{ limit_name: "gpt-reserve",
     rate_limit: { primary_window: { used_percent: 3, limit_window_seconds: 604800 } } }] }), now);
   assert.deepEqual(pools.windows.map((w) => [w.label, w.used]), [["week", 46], ["gpt-reserve", 3]]);

@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
+import { mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { describe, it, vi, afterEach } from "vitest";
 import {
   antigravityUserAgent, createProviderUsageCollector, dispatchProviderUsage, isUsageStale,
   parseGoogleModels, parseGoogleSummary, parseMuseUsage, selectGooglePool,
 } from "../src/provider-usage.ts";
+import statusFooter, { mergeQuota, parseClaudeHeaders, parseClaudeQuota, parseCodexUsage, usageState } from "../src/index.ts";
 
 const now = 1_800_000_000_000;
 const reset = "2030-01-15T12:00:00Z";
@@ -450,5 +454,78 @@ describe("collector", () => {
       assert.equal(result.state, "unavailable"); assert.match(result.reason, /command failed or returned invalid data/);
       assert.doesNotMatch(JSON.stringify(result), /synthetic secret/); collector.dispose();
     }
+  });
+});
+
+describe("structured usage state", () => {
+  const keys = state => state.windows.map(w => w.key);
+
+  it("dates every Claude window by its own observation, in whole milliseconds", () => {
+    const old = now - 120_000 + 0.75; // a file's modification time
+    const base = parseClaudeQuota({ five_hour: { utilization: 41.6, resets_at: reset }, seven_day: { utilization: 50 },
+      seven_day_opus: { utilization: 7.25, resets_at: reset } }, old);
+    const claude = mergeQuota(base, parseClaudeHeaders({ "anthropic-ratelimit-unified-5h-utilization": "0.424" }, now));
+    const state = usageState({ provider: "anthropic", claude, claudeSource: "pi" });
+    assert.deepEqual([state.provider, state.providerId, state.source, state.accountKey], ["Claude", "anthropic", "pi", undefined]);
+    assert.deepEqual(state.windows.map(w => [w.key, w.label, w.usedPct, w.usedPctExact, w.observedAt]), [
+      ["5h", "5h", 42, 42.4, now], ["week", "week", 50, 50, now - 120_000], ["model:Opus:week", "Opus", 7, 7.25, now - 120_000]]);
+    assert.equal(state.windows[2].resetAt, Date.parse(reset));
+  });
+
+  it("tells Pi's Claude sign-in from Claude Code's, and claims neither when unsure", () => {
+    const claude = parseClaudeQuota({ five_hour: { utilization: 10 } }, now);
+    assert.equal(usageState({ provider: "anthropic", claude, claudeSource: "claude-code" }).source, "claude-code");
+    assert.equal("source" in usageState({ provider: "anthropic", claude }), false);
+  });
+
+  it("names each provider canonically and passes the account key on", () => {
+    const row = (provider, extra) => ({ provider, source: "x", state: "ready", observedAt: now, windows: [{ label: "week", used: 1 }], ...extra });
+    const of = (active, usage) => { const s = usageState({ provider: active, providerUsage: [usage] }); return [s.providerId, s.source, s.accountKey]; };
+    assert.deepEqual(of("openai", row("openai-codex", { accountKey: "a".repeat(64) })), ["openai-codex", "pi", "a".repeat(64)]);
+    assert.deepEqual(of("google", row("google")), ["google", "pi", undefined]);
+    for (const id of ["muse-sdk", "muse-code"]) assert.deepEqual(of(id, row(id)), ["muse", "muse-cli", undefined]);
+    assert.deepEqual(of("other", row("other")), ["other", undefined, undefined]);
+  });
+
+  it("keys windows by the limit, not its label", () => {
+    const google = parseGoogleSummary({ groups: [{ buckets: ["gemini-5h", "3p-5h", "gemini-argon-wtu-weekly"].map(bucketId => ({ bucketId, remainingFraction: 0.5 })) }] }, now);
+    assert.deepEqual(keys(usageState({ provider: "google", providerUsage: [google] })), ["gemini-5h", "3p-5h", "gemini-argon-wtu-weekly"]);
+    // One pool's label changes with its number of windows; its keys do not.
+    const week = { used_percent: 5, limit_window_seconds: 604800 }, short = { used_percent: 6, limit_window_seconds: 18000 };
+    const codex = rate_limit => usageState({ provider: "openai-codex", providerUsage: [{ provider: "openai-codex", source: "x", state: "ready",
+      observedAt: now, windows: parseCodexUsage({ rate_limit: { primary_window: week }, additional_rate_limits: [{ limit_name: "reserve", rate_limit }] }, now).windows }] });
+    assert.deepEqual(keys(codex({ primary_window: week })), ["week", "pool:reserve:week"]);
+    assert.deepEqual(keys(codex({ primary_window: short, secondary_window: week })), ["week", "pool:reserve:5h", "pool:reserve:week"]);
+  });
+
+  it("gives no key to a limit it cannot tell apart", () => {
+    const state = windows => usageState({ provider: "anthropic", claude: { source: "Claude acct", updated: now, windows } });
+    assert.deepEqual(keys(state([{ label: "week", used: 5 }])), [undefined], "an older cache file's window");
+    assert.deepEqual(keys(state([{ label: "a", used: 5, quotaId: "x" }, { label: "b", used: 6, quotaId: "x" }])), [undefined, undefined]);
+    assert.deepEqual(keys(state([{ label: "a", used: 5, quotaId: "x" }, { label: "a", used: 5, quotaId: "x" }])), ["x", undefined]);
+    assert.deepEqual(keys(state([{ label: "a", used: 5, quotaId: "x".repeat(81) }])), [undefined]);
+  });
+
+  it("publishes Claude Code's cache with the file's time, and no source once Pi's headers mix in", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "footer-usage-"));
+    const handlers = new Map(), published = [];
+    const context = { mode: "rpc", cwd: dir, model: { provider: "anthropic", id: "claude-sonnet-4" },
+      modelRegistry: { getApiKeyForProvider: async () => undefined, isUsingOAuth: () => false },
+      sessionManager: { getEntries: () => [] }, ui: { setStatus: () => {}, setWorkingMessage: () => {} } };
+    try {
+      vi.stubEnv("CLAUDE_STATUSLINE_CACHE_DIR", dir);
+      const file = path.join(dir, "oauth-usage.json"), at = Math.floor(Date.now() / 1000) * 1000 - 60_000;
+      await writeFile(file, JSON.stringify({ five_hour: { utilization: 10 }, seven_day: { utilization: 20 } }));
+      await utimes(file, at / 1000, at / 1000);
+      statusFooter({ on: (event, fn) => handlers.set(event, fn), registerCommand: () => {}, registerEntryRenderer: () => {},
+        events: { on: () => {}, emit: (channel, data) => { if (channel === "pifi.state.v1") published.push(data.value); } },
+        getCommands: () => [], getThinkingLevel: () => "medium", getSessionName: () => undefined });
+      handlers.get("session_start")({}, context);
+      await vi.waitFor(() => assert.equal(published.length, 1));
+      assert.equal(published[0].source, "claude-code");
+      assert.deepEqual(published[0].windows.map(w => [w.key, w.observedAt]), [["5h", at], ["week", at]]);
+      handlers.get("after_provider_response")({ headers: { "anthropic-ratelimit-unified-5h-utilization": "0.3" } }, context);
+      assert.equal("source" in published[1], false);
+    } finally { handlers.get("session_shutdown")?.({}, context); await rm(dir, { recursive: true, force: true }); }
   });
 });

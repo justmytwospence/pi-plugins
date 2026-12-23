@@ -10,7 +10,9 @@ export type ExtraUsage = { enabled: boolean; used?: number; limit?: number; unca
 /** Plan access at the limit: whether requests are still served (Codex), and the account's
  * credit balance (Codex prepaid credits, Antigravity Google One AI credits). */
 export type AccountAccess = { allowed?: boolean; limitReached?: boolean; credits?: { balance: number; unlimited: boolean } };
-export type ProviderUsage = { provider: string; source: string; state: UsageState; observedAt?: number; windows: UsageWindow[]; reason?: string; detailsUrl?: string; extra?: ExtraUsage; access?: AccountAccess };
+/** `accountKey` is an opaque id of the account the reading belongs to, the same on every machine;
+ * absent when the provider names no stable account. */
+export type ProviderUsage = { provider: string; source: string; state: UsageState; accountKey?: string; observedAt?: number; windows: UsageWindow[]; reason?: string; detailsUrl?: string; extra?: ExtraUsage; access?: AccountAccess };
 
 export type UsageSource = {
   provider: string;
