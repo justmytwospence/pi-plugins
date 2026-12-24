@@ -1,6 +1,7 @@
 // Real mouse input through Pi's own fullscreen renderer: what reaches the clipboard callback.
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { Box, type Component, Container, HStack, Markdown, type MarkdownTheme, MouseRegion, ScrollView, type Terminal, Text, TuiAltScreen, VStack, stripTerminalSequences } from "@earendil-works/pi-tui";
+import { Box, type Component, Container, HStack, Markdown, type MarkdownTheme, MouseRegion, ScrollView, type Terminal, Text, TuiAltScreen, VStack, getCapabilities, setCapabilities, stripTerminalSequences } from "@earendil-works/pi-tui";
+import { AssistantMessageComponent, UserMessageComponent, initTheme } from "@earendil-works/pi-coding-agent";
 import { installSelection } from "../src/fullscreen-selection.ts";
 
 const id = (s: string) => s;
@@ -11,7 +12,7 @@ const theme: MarkdownTheme = {
 };
 const STATE = Symbol.for("pi-copy.fullscreen-selection.v1");
 const PROTO = TuiAltScreen.prototype as unknown as Record<PropertyKey, any>;
-const NATIVE = Object.fromEntries(["getActiveSelectionText", "getLineSelection", "getWordSelection", "getClickCount", "applySelection"].map((k) => [k, PROTO[k]]));
+const NATIVE = Object.fromEntries(["getActiveSelectionText", "getLineSelection", "getWordSelection", "getClickCount", "applySelection", "handleSelectionMouseEvent", "updateSelectionFocus", "resetTextSelection"].map((k) => [k, PROTO[k]]));
 
 const PROSE = "A paragraph that is long enough to wrap several times over a narrow pane.";
 const URL = "https://example.com/a/very/long/path/that/cannot/fit/on/one/row?at=all";
@@ -293,6 +294,12 @@ test("a Pi without the methods, or without a TUI to read, is left alone", () => 
     installSelection(ui(() => ({})))();
     expect(PROTO.getActiveSelectionText).toBe(NATIVE.getActiveSelectionText);
   } finally { PROTO.resetTextSelection = saved; }
+  const focus = PROTO.updateSelectionFocus;
+  delete PROTO.updateSelectionFocus;
+  try {
+    installSelection(ui(() => ({})))();
+    expect(PROTO.getActiveSelectionText).toBe(NATIVE.getActiveSelectionText);
+  } finally { PROTO.updateSelectionFocus = focus; }
   installSelection(ui(() => undefined))();
   installSelection({ setWidget() { throw new Error("no widgets"); } } as never)();
   installSelection({} as never)();
@@ -309,4 +316,185 @@ test("a renderer swapped in behind Pi's reference is covered, the old one is not
   expect(b.copied).toEqual([PROSE]);
   a.drag([1, 0], a.find("pane.", 4));
   expect(a.copied[0]).toContain("\n");
+});
+
+// Real messages: repeated clicks copy their Markdown source.
+initTheme("dark", false);
+const user = (text: string) => new UserMessageComponent(text, theme);
+const assistant = (...texts: string[]) => new AssistantMessageComponent({ role: "assistant", content: texts.map((text) => ({ type: "text", text })), stopReason: "stop", timestamp: 0 } as never, false, theme);
+const CODE = "if (ok) {\n\n  run();\n}";
+const REPLY = `${PROSE}\nhard **break**\n\n\`\`\`ts\n${CODE}\n\`\`\`\n\nlast words`;
+
+test("double click copies a message's paragraph or code, triple click the message, a fourth starts over", () => {
+  const s = screen(document(user("the question"), assistant(REPLY)), { rows: 40 });
+  install(s.tui);
+  s.click(s.find("several"), 2);
+  expect(s.copied).toEqual([`${PROSE}\nhard **break**`]);
+  const first = s.find("A paragraph"), last = s.find("hard break", 9);
+  expect((s.tui as any).getSelectionBounds()).toMatchObject({ start: { row: first[1], col: first[0] }, end: { row: last[1], col: last[0] + 1, boundary: true } });
+  s.click(s.find("run()"), 2);
+  expect(s.copied.at(-1)).toBe(CODE);
+  s.click(s.find("several"), 3);
+  expect(s.copied.slice(-2)).toEqual([`${PROSE}\nhard **break**`, REPLY]);
+  const before = s.copied.length;
+  s.click(s.find("several"), 4);
+  expect(s.copied).toHaveLength(before + 2);
+  s.click(s.find("question"), 3);
+  expect(s.copied.at(-1)).toBe("the question");
+});
+
+test("a block that runs off a scrolled screen copies whole", () => {
+  const s = screen(document(assistant("intro"), assistant(REPLY)), { rows: 4, columns: 20 });
+  install(s.tui);
+  s.view.scrollTo(5); s.tui.renderNow();
+  s.click(s.find("wrap several"), 2);
+  expect(s.copied).toEqual([`${PROSE}\nhard **break**`]);
+});
+
+test("dragging on from a repeated click in a message still selects what the drag covers", () => {
+  const s = screen(document(assistant(REPLY)), { rows: 40 });
+  install(s.tui);
+  for (const [from, to, want] of [["enough", "several", "enough to wrap several"], ["several", "enough", "enough to wrap several"]] as const) {
+    const at = s.find(from, 1), end = s.find(to, 1);
+    s.click(at);
+    s.send(0, ...at); s.send(32, ...end); s.send(0, ...end, "m");
+    expect(s.copied.at(-1)).toBe(want);
+    // Coming back to where it started is still a drag.
+    s.click(at);
+    s.send(0, ...at); s.send(32, ...end); s.send(32, ...at); s.send(0, ...at, "m");
+    expect(s.copied.at(-1)).toBe(from);
+  }
+});
+
+test("without copy on select the block waits for the explicit copy, and a new width or text drops it", async () => {
+  const reply = assistant(REPLY);
+  const s = screen(document(reply), { rows: 40, copyOnSelect: false });
+  install(s.tui);
+  s.click(s.find("several"), 2);
+  expect(s.copied).toEqual([]);
+  await expect(s.tui.copyActiveSelectionToClipboard()).resolves.toBe(true);
+  expect(s.copied).toEqual([`${PROSE}\nhard **break**`]);
+  reply.updateContent({ role: "assistant", content: [{ type: "text", text: "Other words that wrap onto rows of their own" }], stopReason: "stop" } as never);
+  s.tui.renderNow();
+  await expect(s.tui.copyActiveSelectionToClipboard()).resolves.toBe(false);
+  s.click(s.find("Other"), 2);
+  s.terminal.columns = 50; s.tui.renderNow();
+  await expect(s.tui.copyActiveSelectionToClipboard()).resolves.toBe(false);
+  expect(s.copied).toHaveLength(1);
+  const failing = screen(document(assistant(REPLY)), { rows: 40, copyOnSelect: false, copy: async () => "no clipboard" });
+  install(failing.tui);
+  failing.click(failing.find("several"), 2);
+  await expect(failing.tui.copyActiveSelectionToClipboard()).resolves.toBe(false);
+});
+
+test("a message that changes between press and release gets the ordinary selection", () => {
+  const reply = assistant(REPLY);
+  const s = screen(document(reply), { rows: 40 });
+  install(s.tui);
+  const at = s.find("several", 1);
+  s.click(at);
+  s.send(0, ...at);
+  reply.updateContent({ role: "assistant", content: [{ type: "text", text: `${PROSE}\nchanged` }], stopReason: "stop" } as never);
+  s.tui.renderNow();
+  s.send(0, ...at, "m");
+  expect(s.copied).toEqual(["several"]);
+});
+
+test("a single click in a message renders nothing extra", () => {
+  const count = (installed: boolean) => {
+    const doc = document(assistant(REPLY));
+    const s = screen(doc, { rows: 40 });
+    const release = installed ? install(s.tui) : () => undefined;
+    const render = vi.spyOn(doc, "render");
+    s.click(s.find("several"));
+    release();
+    return render.mock.calls.length;
+  };
+  expect(count(true)).toBe(count(false));
+});
+
+const LINKED = "see [the docs](https://x.io/docs) or [the code](https://x.io/code) now";
+function linked() {
+  const saved = getCapabilities();
+  setCapabilities({ ...saved, hyperlinks: true });
+  cleanups.push(() => setCapabilities(saved));
+  const openUrl = vi.fn();
+  const doc = document(assistant(LINKED));
+  const s = screen(doc, { columns: 60, openUrl });
+  return { s, openUrl, doc };
+}
+
+test("a message's link opens once, after the double-click window", () => {
+  const { s, openUrl } = linked();
+  install(s.tui);
+  s.click(s.find("docs"));
+  vi.advanceTimersByTime(500);
+  expect(openUrl).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(1);
+  expect(openUrl.mock.calls).toEqual([["https://x.io/docs"]]);
+  vi.advanceTimersByTime(5000);
+  expect(openUrl).toHaveBeenCalledTimes(1);
+});
+
+test("a double or triple click on a link copies and never opens", () => {
+  const { s, openUrl } = linked();
+  install(s.tui);
+  const at = s.find("docs");
+  s.click(at, 2);
+  expect(s.copied).toEqual(["https://x.io/docs"]);
+  s.click(at, 3);
+  expect(s.copied.at(-1)).toBe(LINKED);
+  // The second press decides, however long it is held.
+  vi.advanceTimersByTime(1000);
+  s.send(0, ...at); s.send(0, ...at, "m");
+  vi.advanceTimersByTime(400);
+  s.send(0, ...at);
+  vi.advanceTimersByTime(2000);
+  s.send(0, ...at, "m");
+  vi.advanceTimersByTime(2000);
+  expect(openUrl).not.toHaveBeenCalled();
+});
+
+test("clicking a second link opens the first at once and both once", () => {
+  const { s, openUrl } = linked();
+  install(s.tui);
+  const docs = s.find("docs"), code = s.find("code");
+  s.send(0, ...docs); s.send(0, ...docs, "m");
+  s.send(0, ...code);
+  expect(openUrl.mock.calls).toEqual([["https://x.io/docs"]]);
+  s.send(0, ...code, "m");
+  vi.advanceTimersByTime(501);
+  expect(openUrl.mock.calls).toEqual([["https://x.io/docs"], ["https://x.io/code"]]);
+});
+
+test("a waiting link is dropped by a reset, a new width, changed text or its installation's release", () => {
+  const drops: ((x: ReturnType<typeof linked>, release: () => void) => void)[] = [
+    ({ s }) => s.tui.resetTextSelection(),
+    ({ s }) => { s.terminal.columns = 40; s.tui.renderNow(); },
+    ({ s, doc }) => { doc.clear(); doc.addChild(assistant("gone")); s.tui.renderNow(); },
+    (_x, release) => release(),
+  ];
+  const other = screen(document(md(PROSE)));
+  install(other.tui); // Another installation keeps the patch alive.
+  for (const drop of drops) {
+    const x = linked();
+    const release = install(x.s.tui);
+    x.s.click(x.s.find("docs"));
+    drop(x, release);
+    vi.advanceTimersByTime(2000);
+    expect(x.openUrl).not.toHaveBeenCalled();
+    expect((x.s.tui as any).openUrl).toBe(x.openUrl);
+  }
+});
+
+test("an error in Pi's release handler leaves its link opener in place", () => {
+  const { s, openUrl } = linked();
+  install(s.tui);
+  const at = s.find("docs");
+  vi.advanceTimersByTime(1000);
+  s.send(0, ...at);
+  const stop = vi.spyOn(s.tui as any, "stopSelectionAutoScroll").mockImplementation(() => { throw new Error("broken"); });
+  expect(() => (s.tui as any).handleSelectionMouseEvent({ button: 0, release: true, x: at[0], y: at[1] })).toThrow("broken");
+  stop.mockRestore();
+  expect((s.tui as any).openUrl).toBe(openUrl);
 });

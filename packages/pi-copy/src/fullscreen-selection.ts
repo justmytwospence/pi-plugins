@@ -1,13 +1,15 @@
 // Mouse selection in Pi's fullscreen transcript copies the lines a message wrote, not the rows the
-// screen had room for.
+// screen had room for, and repeated clicks copy a paragraph, code block, address or whole message.
 //
 // Pi selects and copies by screen row, and its viewport takes mouse input before any extension
 // listener sees it. This wraps the few TuiAltScreen methods that turn a selection into text and a
-// click into a word or line; input, highlighting, links, scrolling and the clipboard stay Pi's.
+// click into a word or line; input, highlighting, scrolling and the clipboard stay Pi's. A click on a
+// message's link opens it once it can no longer be the first half of a double click.
 // They are private methods: when one is missing nothing is patched, and anything this cannot answer
 // (another panel, a dialog, text whose wraps it cannot prove, an error here) gets Pi's own answer.
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import * as piTui from "@earendil-works/pi-tui";
+import { resolveClick } from "./click-target.ts";
 import { LogicalDocument, type LogicalLine, cellToOffset, lineSegments, offsetInLine, offsetToCell, positionInLine } from "./copy-mode/logical.ts";
 import { PRESETS, findAll } from "./copy-mode/text.ts";
 import { plainRow, transcriptJoins } from "./copy-mode/wraps.ts";
@@ -24,9 +26,15 @@ interface Layout { root?: unknown }
 interface Host {
   currentLayout?: Layout;
   selectionAnchor?: Point;
+  selectionFocus?: Point;
   selectionGranularity?: string;
   selectionInitialRange?: Range;
-  lastClick?: { row: number; scrollView?: unknown };
+  selectionDragged?: boolean;
+  pressedUrl?: string;
+  openUrl?: (url: string) => void;
+  lastClick?: { row: number; scrollView?: unknown; timestamp?: number };
+  handleSelectionMouseEvent(event: { button: number; release: boolean; x: number; y: number }): void;
+  updateSelectionFocus(point: Point): void;
   getActiveSelectionText(): string | undefined;
   getSelectionBounds(): Range | undefined;
   getSelectionSourceLine(point: Point): string;
@@ -36,15 +44,22 @@ interface Host {
   applySelection(screen: string[], layout?: Layout): string[];
   resetTextSelection(): void;
 }
-const PATCHED = ["getActiveSelectionText", "getLineSelection", "getWordSelection", "getClickCount", "applySelection"] as const;
-const USED = ["getSelectionBounds", "getSelectionSourceLine", "resetTextSelection"] as const;
+const PATCHED = ["getActiveSelectionText", "getLineSelection", "getWordSelection", "getClickCount", "applySelection", "handleSelectionMouseEvent", "updateSelectionFocus", "resetTextSelection"] as const;
+const USED = ["getSelectionBounds", "getSelectionSourceLine"] as const;
+/** Pi's double-click window: a second press this long after the first still counts. */
+const DOUBLE_CLICK_MS = 500;
 
 interface State {
   active: boolean;
   /** Live installations, each with Pi's stable TUI reference (it outlives a renderer swap). */
   owners: Set<{ readonly tui: unknown }>;
+  /** Drops links waiting to open in a transcript no installation owns any more. */
+  prune(): void;
   restore(): void;
 }
+
+/** The transcript as drawn at one moment. */
+interface Frame { view: TranscriptView; document: object; width: number; lines: Lines }
 
 type Lines = readonly string[];
 interface Mapping { view: unknown; document: object; width: number; from: number; to: number; doc: LogicalDocument }
@@ -56,12 +71,30 @@ const contentWidth = (layout: Layout | undefined, view: TranscriptView): number 
   return width === undefined ? undefined : Math.floor(view.getContentWidth(Math.floor(width)));
 };
 
-/** The transcript on screen as logical lines, read for rows `from` to `to` (inclusive). */
-function selectionDocument(host: Host, view: TranscriptView, from: number, to: number): LogicalDocument | undefined {
+/** What is on screen now; reads the last layout and renders nothing. */
+function currentFrame(host: Host, view: TranscriptView): Frame | undefined {
   const lines = transcriptViewBox(host, view)?.scrollContentLines;
   const document = transcriptDocument(view);
   const width = contentWidth(host.currentLayout, view);
-  if (!lines || !document || !width) return undefined;
+  return lines && document && width ? { view, document, width, lines } : undefined;
+}
+
+/** Whether two frames show the same thing in rows `from` to `to` (inclusive). */
+function sameFrame(a: Frame, b: Frame, from: number, to: number): boolean {
+  if (a.view !== b.view || a.document !== b.document || a.width !== b.width) return false;
+  if (a.lines === b.lines) return true;
+  for (let row = from; row <= to; row++) {
+    const x = a.lines[row], y = b.lines[row];
+    if (x === undefined || y === undefined || (x !== y && plainRow(x) !== plainRow(y))) return false;
+  }
+  return true;
+}
+
+/** The transcript on screen as logical lines, read for rows `from` to `to` (inclusive). */
+function selectionDocument(host: Host, view: TranscriptView, from: number, to: number): LogicalDocument | undefined {
+  const frame = currentFrame(host, view);
+  if (!frame) return undefined;
+  const { lines, document, width } = frame;
   const known = mappings.get(lines);
   const same = known && known.view === view && known.document === document && known.width === width ? known : undefined;
   if (same && same.from <= from && same.to >= to) return same.doc;
@@ -121,7 +154,7 @@ function patch(proto: Host & { [STATE]?: State }): State | undefined {
   if (![...PATCHED, ...USED].every((name) => typeof proto[name] === "function")) return undefined;
   const native = Object.fromEntries(PATCHED.map((name) => [name, Object.getOwnPropertyDescriptor(proto, name)])) as Record<string, PropertyDescriptor | undefined>;
   if (!PATCHED.every((name) => native[name]?.configurable && typeof native[name]!.value === "function")) return undefined;
-  const { getActiveSelectionText, getLineSelection, getWordSelection, getClickCount, applySelection } =
+  const { getActiveSelectionText, getLineSelection, getWordSelection, getClickCount, applySelection, handleSelectionMouseEvent, updateSelectionFocus, resetTextSelection } =
     Object.fromEntries(PATCHED.map((name) => [name, native[name]!.value])) as Pick<Host, typeof PATCHED[number]>;
 
   /** The live transcript a point belongs to, when an installation still owns it. */
@@ -135,9 +168,62 @@ function patch(proto: Host & { [STATE]?: State }): State | undefined {
   const clicked = new WeakMap<Range, Range>();
   /** What a selection was made against: its rows mean nothing once the text wraps differently. */
   const selectedAt = new WeakMap<Host, { view: unknown; width: number }>();
+  /** The last press in the transcript, until its button is released. */
+  const presses = new WeakMap<Host, { point: Point; count: number; frame: Frame }>();
+  /** Hosts inside Pi's release handler. */
+  const releasing = new WeakSet<Host>();
+  /** Selections that stand for a source text, by Pi's initial range. */
+  const sources = new WeakMap<Range, { text: string; frame: Frame }>();
+  /** Clicked links waiting out the double-click window. */
+  const links = new Map<Host, { timer: ReturnType<typeof setTimeout>; view: unknown; open(): void }>();
+
+  const dropLink = (host: Host) => { clearTimeout(links.get(host)?.timer); links.delete(host); };
+  /** Opens `url` unless a second click comes first, or the link is gone from where it was clicked. */
+  const openLater = (host: Host, url: string, frame: Frame, point: Point, openUrl: (url: string) => void) => {
+    dropLink(host);
+    const open = () => {
+      dropLink(host);
+      attempt(() => {
+        const view = transcript(host, frame.view);
+        const now = view && currentFrame(host, view);
+        if (now && sameFrame(frame, now, point.row, point.row) && piTui.getOsc8LinkAtColumn(now.lines[point.row]!, point.col) === url) openUrl.call(host, url);
+      });
+    };
+    const timer = setTimeout(open, Math.max(0, (host.lastClick?.timestamp ?? Date.now()) + DOUBLE_CLICK_MS + 1 - Date.now()));
+    timer.unref?.();
+    links.set(host, { timer, view: frame.view, open });
+  };
+  /** Turns a finished double or triple click into the source it stands for. */
+  const selectSource = (host: Host, point: Point) => {
+    const press = presses.get(host);
+    if (!press || (press.count !== 2 && press.count !== 3) || host.selectionDragged !== false) return;
+    if (point.row !== press.point.row || point.col !== press.point.col || point.scrollView !== press.point.scrollView) return;
+    const view = transcript(host, point.scrollView);
+    const frame = view && currentFrame(host, view);
+    if (!frame) return;
+    const target = resolveClick(frame.document, frame.width, frame.lines, point, press.count);
+    if (!target || !sameFrame(press.frame, frame, target.start.row, target.end.row)) return;
+    const range: Range = { start: { ...point, ...target.start }, end: { ...point, ...target.end, boundary: true } };
+    host.selectionAnchor = range.start;
+    host.selectionFocus = range.end;
+    host.selectionInitialRange = range;
+    sources.set(range, { text: target.text, frame });
+  };
 
   const wrappers: Pick<Host, typeof PATCHED[number]> = {
     getActiveSelectionText(this: Host) {
+      const range = this.selectionInitialRange;
+      const source = state.active && range ? sources.get(range) : undefined;
+      if (source && range && this.selectionAnchor === range.start && this.selectionFocus === range.end) {
+        const current = attempt(() => {
+          const view = transcript(this, source.frame.view);
+          const now = view && currentFrame(this, view);
+          return !!now && sameFrame(source.frame, now, range.start.row, range.end.row);
+        });
+        if (current) return source.text;
+        this.resetTextSelection();
+        return undefined;
+      }
       const text = getActiveSelectionText.call(this);
       if (!text?.includes("\n")) return text;
       return attempt(() => {
@@ -172,7 +258,47 @@ function patch(proto: Host & { [STATE]?: State }): State | undefined {
       }) ?? word;
     },
     getClickCount(this: Host, point, word) {
-      return getClickCount.call(this, point, (word && clicked.get(word)) ?? word);
+      const count = getClickCount.call(this, point, (word && clicked.get(word)) ?? word);
+      attempt(() => {
+        // A second click takes the link back; a click elsewhere leaves nothing to wait for.
+        if (count === 1) links.get(this)?.open(); else dropLink(this);
+      });
+      presses.delete(this);
+      attempt(() => {
+        const view = transcript(this, point.scrollView);
+        const frame = view && currentFrame(this, view);
+        if (frame) presses.set(this, { point, count, frame });
+      });
+      return count;
+    },
+    handleSelectionMouseEvent(this: Host, event) {
+      if (!event.release) return handleSelectionMouseEvent.call(this, event);
+      const press = presses.get(this), url = this.pressedUrl, openUrl = this.openUrl;
+      const link = attempt(() => {
+        if (!press || press.count !== 1 || !url || typeof openUrl !== "function" || this.selectionDragged !== false) return undefined;
+        if (!Object.getOwnPropertyDescriptor(this, "openUrl")?.writable) return undefined;
+        const view = transcript(this, press.point.scrollView);
+        const frame = view && currentFrame(this, view);
+        const { point } = press;
+        return frame && resolveClick(frame.document, frame.width, frame.lines, point, 1)?.text === url ? { frame, point } : undefined;
+      });
+      const deferred = (target: string) => openLater(this, target, link!.frame, link!.point, openUrl!);
+      releasing.add(this);
+      if (link) this.openUrl = deferred;
+      try { return handleSelectionMouseEvent.call(this, event); } finally {
+        if (link && this.openUrl === deferred) this.openUrl = openUrl;
+        releasing.delete(this);
+        presses.delete(this);
+      }
+    },
+    updateSelectionFocus(this: Host, point) {
+      updateSelectionFocus.call(this, point);
+      if (releasing.has(this)) attempt(() => selectSource(this, point));
+    },
+    resetTextSelection(this: Host) {
+      presses.delete(this);
+      dropLink(this);
+      resetTextSelection.call(this);
     },
     applySelection(this: Host, screen, layout = this.currentLayout) {
       attempt(() => {
@@ -201,8 +327,12 @@ function patch(proto: Host & { [STATE]?: State }): State | undefined {
   const state: State = {
     active: true,
     owners: new Set(),
+    prune() {
+      for (const [host, link] of [...links]) if (!attempt(() => transcript(host, link.view))) dropLink(host);
+    },
     restore() {
       state.active = false; // A later wrapper may still call ours.
+      for (const host of [...links.keys()]) dropLink(host);
       for (const name of PATCHED) if (proto[name] === wrappers[name]) Object.defineProperty(proto, name, native[name]!);
       if (proto[STATE] === state) delete proto[STATE];
     },
@@ -241,7 +371,10 @@ export function installSelection(ui: ExtensionContext["ui"]): () => void {
     if (!state) return () => undefined;
     const owner = { tui };
     state.owners.add(owner);
-    return () => { if (state.owners.delete(owner) && !state.owners.size) state.restore(); };
+    return () => {
+      if (!state.owners.delete(owner)) return;
+      if (state.owners.size) state.prune(); else state.restore();
+    };
   } catch {
     return () => undefined;
   }

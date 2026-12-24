@@ -10,7 +10,7 @@ The global [System 1](/plugins/pi-system1/) configuration (`/system1`) sets an o
 
 - **Use it for:** Copy a message fragment, code block, command, path or URL instead of a whole response.
 - **Enable:** Select `packages/pi-copy/src/index.ts` with [`pi config`](/guides/install/#enable-an-explicit-subset).
-- **Controls:** `/yank`, Ctrl+Shift+X; `/copy-mode`, Alt+S (or `/` `?` in pi-vim Normal mode) for vim-style copy mode over the whole transcript. Pi `/copy` remains separate. Mouse selections in the fullscreen transcript copy wrapped lines whole. `/paste-unwrap` previews and inserts a paste without its wrapping.
+- **Controls:** `/yank`, Ctrl+Shift+X; `/copy-mode`, Alt+S (or `/` `?` in pi-vim Normal mode) for vim-style copy mode over the whole transcript. Pi `/copy` remains separate. Mouse selections in the fullscreen transcript copy wrapped lines whole. There, double click copies a paragraph, code block or address, and triple click the message. `/paste-unwrap` previews and inserts a paste without its wrapping.
 - **Settings:** `copy.json` user/project layers; last 30 turns, 120-piece ceiling, classifier ranking on when available; `shortcut` registers at load.
 - **Requirements, cost & privacy:** TUI and Pi clipboard support. Local recency/filtering is free; optional ranking sends candidate excerpts and recent requests externally.
 - **Integrations & limits:** Optional Herdr blocked state; handles Ctrl+J/K itself. No judgments means recency; clipboard success cannot prove OSC 52 delivery.
@@ -56,12 +56,17 @@ In fullscreen mode Pi draws every row itself, so a drag used to copy a line brea
 | mouse | copies |
 |---|---|
 | drag | exactly what is selected, with wrapped rows joined |
-| double click | the word; the whole URL or path when a wrap split it |
-| triple click | the whole line, every row of it |
+| double click in a message | the first of these under the pointer: a link's address, the code of a fenced block without its fences, a URL or file path, the paragraph |
+| triple click in a message | the whole message |
+| double or triple click elsewhere | the word (a whole URL or path when a wrap split it), or the whole line |
 
-Everything else is Pi's: highlighting, links, scrolling while you drag, the `Copied!` notice and the clipboard. With `fullscreenCopyOnSelect` on (Pi's default) releasing the button copies, and `ctrl+x` still copies the last reply. With it off, `ctrl+x` copies the selection. Changing the pane's width drops the selection, because its rows no longer exist.
+Repeated clicks copy a message's Markdown source, so emphasis marks, tabs and real line breaks are as written; a drag copies the text as displayed. A message is one prompt or one reply's text, without its thinking and tool calls. Headings, lists, quotes and tables have no block of their own: a double click there takes the address or word, and `/yank` offers the pieces. The source is copied only when pi-copy can prove it draws the rows on screen; otherwise, for example in a code block that is still streaming, you get the word or line. A double click that you turn into a drag selects by words, and a triple click by lines.
 
-Two rows are joined under the same rule as in copy mode: only when pi-copy can prove the break was a wrap. Text it cannot prove, other panels and dialogs copy as Pi copies them. The feature wraps private methods of Pi's fullscreen renderer; if a Pi release changes them, selection falls back to Pi's own behavior. Set `nativeSelection` to `false` and `/reload` to turn it off.
+A single click on a link in a message opens it half a second later, once it cannot be the start of a double click. Clicks on anything else act at once. With copy on select, a triple click copies twice: first what the double click takes, then the message.
+
+Everything else is Pi's: highlighting, scrolling while you drag, the `Copied!` notice and the clipboard. With `fullscreenCopyOnSelect` on (Pi's default) releasing the button copies, and `ctrl+x` still copies the last reply. With it off, `ctrl+x` copies the selection. Changing the pane's width drops the selection, because its rows no longer exist.
+
+For drags, two rows are joined under the same rule as in copy mode: only when pi-copy can prove the break was a wrap. Text it cannot prove, other panels and dialogs copy as Pi copies them. The feature wraps private methods of Pi's fullscreen renderer; if a Pi release changes them, selection falls back to Pi's own behavior. Set `nativeSelection` to `false` and `/reload` to turn it off.
 
 ### Which program owns the selection
 

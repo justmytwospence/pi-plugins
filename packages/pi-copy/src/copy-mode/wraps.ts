@@ -19,8 +19,8 @@ export type Joins = (row: number) => Join | undefined;
 
 export const HARD: Joins = () => undefined;
 
-type Renderable = { render(width: number): string[] };
-type TextLeaf = Renderable & { text: string; paddingX: number };
+export type Renderable = { render(width: number): string[] };
+export type TextLeaf = Renderable & { text: string; paddingX: number };
 interface Leaf { start: number; rows: readonly string[]; node: TextLeaf; width: number }
 
 /** Room for the indentation a list, quote or code block adds to a line. */
@@ -34,13 +34,61 @@ const PROSE_WIDTH_SKIP = Symbol.for("pi-prose-width.skip");
 
 /** A rendered row as text: no styling, links or prompt markers, no padding at its end. */
 export const plainRow = (line: string) => stripTerminalSequences(line).replace(/\s+$/u, "");
-const renderable = (value: unknown): value is Renderable =>
+export const renderable = (value: unknown): value is Renderable =>
   !!value && typeof value === "object" && typeof (value as Renderable).render === "function";
-const isTextLeaf = (value: Renderable): value is TextLeaf => {
+export const isTextLeaf = (value: Renderable): value is TextLeaf => {
   const node = value as Partial<TextLeaf> & { children?: unknown };
   return typeof node.text === "string" && typeof node.paddingX === "number" && !Array.isArray(node.children);
 };
-const sameRows = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((line, i) => line === b[i] || plainRow(line) === plainRow(b[i]!));
+export const sameRows = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((line, i) => line === b[i] || plainRow(line) === plainRow(b[i]!));
+
+type Picker<T> = (node: Renderable, rows: string[], start: number, width: number) => T | "skip" | undefined;
+
+/**
+ * Renders the tree at `width` and collects what `pick` recognizes, with the row it starts on. A pick
+ * or "skip" ends the descent there; anything outside `range` is not looked into. Throws past its limits.
+ */
+function collectRows<T extends object>(document: Renderable, width: number, range: readonly [number, number] | undefined, pick: Picker<T>): { total: number; found: T[] } {
+  const found: T[] = [];
+  let visited = 0;
+  const walk = (node: Renderable, w: number, start: number, depth: number): string[] => {
+    if (depth > 32 || ++visited > 20_000) throw new RangeError("Transcript tree limit");
+    const rows = node.render(w);
+    if (!Array.isArray(rows)) throw new TypeError("Invalid render");
+    if (range && (start >= range[1] || start + rows.length <= range[0])) return rows;
+    const picked = pick(node, rows, start, w);
+    if (picked === "skip") return rows;
+    if (picked) { found.push(picked); return rows; }
+    const raw = node as { children?: unknown; child?: unknown };
+    const children = Array.isArray(raw.children) ? raw.children : renderable(raw.child) ? [raw.child] : undefined;
+    if (!children?.length || !children.every(renderable)) return rows;
+    // Only a node that draws exactly its children's rows, one after another, passes its children's
+    // offsets on; anything else (padding, borders, transforms) is opaque.
+    const mark = found.length;
+    const composed: string[] = [];
+    for (const child of children) for (const row of walk(child, w, start + composed.length, depth + 1)) composed.push(row);
+    if (!sameRows(composed, rows)) found.length = mark;
+    return rows;
+  };
+  return { total: walk(document, width, 0, 0).length, found };
+}
+
+export interface MessageRows { node: object; start: number; rows: readonly string[] }
+
+/** The user or assistant message drawn at `row`, when it still draws the rows on screen (`expected`). */
+export function messageAtRow(document: unknown, width: number, expected: readonly string[], row: number): MessageRows | undefined {
+  if (!renderable(document)) return undefined;
+  try {
+    const { found } = collectRows<MessageRows>(document, width, [row, row + 1], (node, rows, start) => {
+      const name = node.constructor?.name;
+      if (name === "UserMessageComponent" || name === "AssistantMessageComponent") return { node, start, rows };
+      // Tool cards and panels may hold components that only look like a message.
+      return name === "Container" ? undefined : "skip";
+    });
+    const message = found[0];
+    return found.length === 1 && message && sameRows(message.rows, expected.slice(message.start, message.start + message.rows.length)) ? message : undefined;
+  } catch { return undefined; }
+}
 
 /**
  * Soft wraps of the document Pi's transcript view renders at `width`. Finding the text leaves is
@@ -50,32 +98,12 @@ const sameRows = (a: readonly string[], b: readonly string[]) => a.length === b.
  * `range` (first row, row after the last) leaves everything outside it unread and hard.
  */
 export function transcriptJoins(document: unknown, width: number, total: number, expected?: readonly string[], range?: readonly [number, number]): Joins {
-  const leaves: Leaf[] = [];
-  let visited = 0;
-  // Returns the node's rows; text leaves found under it are recorded at their offsets.
-  const walk = (node: Renderable, w: number, start: number, depth: number): string[] => {
-    if (depth > 32 || ++visited > 20_000) throw new RangeError("Transcript tree limit");
-    const rows = node.render(w);
-    if (!Array.isArray(rows)) throw new TypeError("Invalid render");
-    if (range && (start >= range[1] || start + rows.length <= range[0])) return rows;
-    if (isTextLeaf(node)) {
-      leaves.push({ start, rows, node: throwaway(node), width: w });
-      return rows;
-    }
-    const raw = node as { children?: unknown; child?: unknown };
-    const children = Array.isArray(raw.children) ? raw.children : renderable(raw.child) ? [raw.child] : undefined;
-    if (!children?.length || !children.every(renderable)) return rows;
-    // Only a node that draws exactly its children's rows, one after another, passes its children's
-    // offsets on; anything else (padding, borders, transforms) is opaque.
-    const mark = leaves.length;
-    const composed: string[] = [];
-    for (const child of children) for (const row of walk(child, w, start + composed.length, depth + 1)) composed.push(row);
-    if (!sameRows(composed, rows)) leaves.length = mark;
-    return rows;
-  };
+  let leaves: Leaf[];
   try {
     if (!renderable(document)) return HARD;
-    if (walk(document, width, 0, 0).length !== total && !expected) return HARD;
+    const walked = collectRows<Leaf>(document, width, range, (node, rows, start, w) => isTextLeaf(node) ? { start, rows, node: throwaway(node), width: w } : undefined);
+    if (walked.total !== total && !expected) return HARD;
+    leaves = walked.found;
   } catch { return HARD; }
   const drawn = (leaf: Leaf, at: number) => {
     if (!expected) return true;
@@ -99,11 +127,11 @@ export function transcriptJoins(document: unknown, width: number, total: number,
 }
 
 /** A copy of `leaf` with empty render caches, so rendering it leaves the original's caches alone. */
-function throwaway(leaf: TextLeaf): TextLeaf {
+export function throwaway(leaf: TextLeaf, skipProseWidth = true): TextLeaf {
   const copy = Object.assign(Object.create(Object.getPrototypeOf(leaf)), leaf) as TextLeaf & Record<PropertyKey, unknown>;
   for (const key of ["cachedText", "cachedWidth", "cachedLines", "blocks"]) if (key in copy) copy[key] = undefined;
   if (copy.options && typeof copy.options === "object") copy.options = { ...copy.options };
-  copy[PROSE_WIDTH_SKIP] = true;
+  if (skipProseWidth) copy[PROSE_WIDTH_SKIP] = true;
   return copy;
 }
 
