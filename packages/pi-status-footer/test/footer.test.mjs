@@ -14,6 +14,7 @@ const tuiPath = path.join(modules, "pi-tui/dist/index.js");
 const { createJiti } = await import(pathToFileURL(path.join(root, "dist/core/extensions/jiti-loader.js")));
 const jiti = createJiti(import.meta.url, { moduleCache: false, alias: { "@earendil-works/pi-tui": tuiPath } });
 const mod = await jiti.import(entry);
+const { familyTable } = await jiti.import(path.join(path.dirname(entry), "model-families.ts"));
 const { visibleWidth, sliceByColumn } = await import(pathToFileURL(tuiPath));
 const { getThemeByName } = await import(pathToFileURL(path.join(root, "dist/modes/interactive/theme/theme.js")));
 const now = Date.parse("2026-09-23T12:00:00Z");
@@ -991,6 +992,179 @@ async function refreshFrame(h) {
   h.footer.render(120);
   await new Promise((resolve) => setImmediate(resolve));
 }
+
+const ASTRA_OPUS = { id: "astra-opus", name: "Astra-Opus", members: [
+  { route: "openai", family: "astra", tiers: ["premium"] },
+  { route: "anthropic", family: "opus", tiers: ["strong"] },
+  { route: "anthropic", family: "sonnet", tiers: ["balanced", "fast"] },
+] };
+/** Runs with a private agent directory, offline; `write` replaces its model-families.json. */
+async function withFamilies(run) {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "pi-footer-families-"));
+  const originalFetch = globalThis.fetch;
+  const saved = ["PI_CODING_AGENT_DIR", "CLAUDE_STATUSLINE_CACHE_DIR"].map((key) => [key, process.env[key]]);
+  for (const [key] of saved) process.env[key] = dir;
+  globalThis.fetch = async () => { throw new Error("Offline test: no network"); };
+  const file = path.join(dir, "model-families.json");
+  const write = (value) => writeFile(file, typeof value === "string" ? value : JSON.stringify({ version: 1, hybrids: [value] }));
+  const hosts = [];
+  const start = async (provider, id, mode = "tui") => {
+    const h = host([], dir, mode);
+    hosts.push(h);
+    h.ctx.modelRegistry.getApiKeyForProvider = async () => undefined;
+    h.ctx.model = { provider, id, api: "fake", contextWindow: 200000, reasoning: true };
+    return h;
+  };
+  try { await run({ write, start }); } finally {
+    for (const h of hosts) await h.handlers.get("session_shutdown")?.({}, h.ctx);
+    globalThis.fetch = originalFetch;
+    for (const [key, value] of saved) if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+const modelRow = (h, width = 160) => h.footer.render(width).map(plain).find((row) => /reasoning/.test(row)) ?? "";
+
+test("familyLabel names the active hybrid, else the model's route", () => {
+  const table = (hybrid) => familyTable([], { version: 1, hybrids: hybrid ? [hybrid] : [] });
+  const label = (provider, id, hybrid = ASTRA_OPUS, exhausted = []) => mod.familyLabel(table(hybrid), provider, id, new Set(exhausted));
+  for (const [provider, id] of [["openai", "gpt-6.3-astra"], ["openai-codex", "gpt-6.3-astra"], ["anthropic", "claude-opus-5-6"], ["anthropic", "claude-sonnet-5-5"]]) {
+    assert.equal(label(provider, id), "AstraOpus", `${provider}/${id}`);
+  }
+  for (const blocked of ["anthropic", "openai-codex", "hybrid:astra-opus"]) {
+    assert.equal(label("openai-codex", "gpt-6.3-astra", ASTRA_OPUS, [blocked]), "OpenAI", blocked);
+    assert.equal(label("anthropic", "claude-opus-5-6", ASTRA_OPUS, [blocked]), "Anthropic", blocked);
+  }
+  assert.equal(label("openai", "gpt-6.3-astra", { ...ASTRA_OPUS, enabled: false }), "OpenAI");
+  assert.equal(label("openai", "gpt-6.3-astra", { ...ASTRA_OPUS, name: "Research Team" }), "Research Team");
+  assert.equal(label("openai", "gpt-6.3-astra", { ...ASTRA_OPUS, name: "\x1b[31mRed\x1b[0m\nTeam" }), "Red Team");
+  assert.equal(label("openai", "gpt-6.3-astra", { ...ASTRA_OPUS, name: " " }), "AstraOpus", "a blank name uses the id");
+  assert.equal(label("openai", "gpt-6.3-astra", null), "OpenAI");
+  assert.equal(label("anthropic", "claude-fable-5-5"), "Anthropic");
+  assert.equal(label("openai", "gpt-6.3-sol"), "OpenAI");
+  assert.equal(label("google", "gemini-4-neon"), "Gemini");
+  assert.equal(label("google", "antigravity-gemini-4-neon"), "Antigravity Gemini");
+  assert.equal(label("google", "antigravity-claude-opus-5-5"), "Antigravity Claude");
+  assert.equal(label("muse-code", "muse-spark-1.1"), "Muse Code");
+  assert.equal(label("google", "mystery"), undefined);
+  assert.equal(label("ollama", "llama"), undefined);
+});
+
+test("the model row follows the family through changes, quota, model switches and restarts", () => withFamilies(async ({ write, start }) => {
+  await write(ASTRA_OPUS);
+  const h = await start("openai-codex", "gpt-6.3-astra");
+  let catalogReads = 0, rungs;
+  h.ctx.modelRegistry.getAll = () => { catalogReads++; return []; };
+  h.pi.events.on("pi-plugins.model-waterfall.v1", (request) => {
+    if (rungs) request.snapshot = { version: 1, skipped: [], observedAt: Date.now(), rungs };
+  });
+  await h.handlers.get("session_start")({}, h.ctx);
+  assert.match(modelRow(h), /gpt-6\.3-astra · AstraOpus · .*reasoning xhigh/);
+  for (let i = 0; i < 5; i++) await refreshFrame(h);
+  assert.equal(catalogReads, 1, "rendering never reloads the table");
+
+  await write({ ...ASTRA_OPUS, enabled: false });
+  h.pi.events.emit("pi-plugins.model-families-changed.v1", {});
+  await refreshFrame(h);
+  assert.match(modelRow(h), /astra · OpenAI · /);
+  await write(ASTRA_OPUS);
+  h.pi.events.emit("pi-plugins.model-families-changed.v1", {});
+  await refreshFrame(h);
+  assert.match(modelRow(h), /astra · AstraOpus · /);
+
+  const rung = (provider, state, members) => ({ provider, model: "m", state, ...(members ? { members } : {}) });
+  for (const [state, expected] of [
+    [[rung("anthropic", "exhausted")], "OpenAI"],
+    [[rung("anthropic", "unknown")], "AstraOpus"],
+    [[rung("hybrid:astra-opus", "exhausted", [rung("anthropic", "available")])], "OpenAI"],
+    [[rung("hybrid:astra-opus", "available")], "AstraOpus"],
+  ]) {
+    rungs = state;
+    await refreshFrame(h);
+    // The next frame shows what the refresh above prepared.
+    assert.match(modelRow(h), new RegExp(`astra · ${expected} · `), JSON.stringify(state));
+  }
+
+  h.ctx.model = { ...h.ctx.model, provider: "anthropic", id: "claude-haiku-5-5" };
+  await h.handlers.get("model_select")({}, h.ctx);
+  await refreshFrame(h);
+  assert.match(modelRow(h), /haiku-5\.5 · Anthropic · /);
+  h.ctx.model = { ...h.ctx.model, provider: "ollama", id: "llama" };
+  await h.handlers.get("model_select")({}, h.ctx);
+  await refreshFrame(h);
+  assert.match(modelRow(h), /llama · [^·]*reasoning/, "an unknown route has no label");
+
+  await h.handlers.get("session_shutdown")({}, h.ctx);
+  h.pi.events.emit("pi-plugins.model-families-changed.v1", {});
+  await write("{ not json");
+  h.ctx.model = { ...h.ctx.model, provider: "anthropic", id: "claude-opus-5-6" };
+  h.ctx.modelRegistry.getAll = () => { throw new Error("no catalog"); };
+  await h.handlers.get("session_start")({}, h.ctx);
+  assert.match(modelRow(h), /opus-5\.6 · Anthropic · /, "broken settings and catalog keep the built-in routes");
+}));
+
+test("the family follows the physical model for routed, worker and other sessions, and RPC loads none", () => withFamilies(async ({ write, start }) => {
+  await write(ASTRA_OPUS);
+  const h = await start("waterfall", "auto");
+  h.ctx.model.api = "pi-virtual";
+  h.ctx.modelRegistry.find = (provider, id) => ({ provider, id, api: "fake", contextWindow: 200000, reasoning: true });
+  let physical, pair;
+  h.pi.events.on("pi-plugins.model-waterfall.v1", (request) => {
+    request.snapshot = { version: 1, skipped: [], observedAt: Date.now(), ...(physical ? { physical } : {}) };
+  });
+  h.pi.events.on("pi-plugins.plan-pair.v2", (request) => { if (request.kind === "query" && pair) request.snapshot = structuredClone(pair); });
+  await h.handlers.get("session_start")({}, h.ctx);
+  assert.doesNotMatch(modelRow(h), /AstraOpus|Anthropic|OpenAI/, "nothing has answered yet");
+  physical = { provider: "anthropic", id: "claude-opus-5-6", thinkingLevel: "high" };
+  await refreshFrame(h);
+  assert.match(modelRow(h), /auto → .*opus-5.6 · AstraOpus · /);
+
+  const fable = { provider: "anthropic", id: "claude-fable-5-5" }, astra = { provider: "openai-codex", id: "gpt-6.3-astra" };
+  h.ctx.model = { ...astra, api: "fake", contextWindow: 200000, reasoning: true };
+  pair = { version: 2, phase: "build", home: fable, worker: astra, next: astra };
+  await refreshFrame(h);
+  assert.match(modelRow(h), /astra building · then fable-5\.5 · AstraOpus · /);
+  h.ctx.model = { ...h.ctx.model, ...fable };
+  pair = { ...pair, phase: "consult", next: fable };
+  await refreshFrame(h);
+  assert.match(modelRow(h), /fable-5\.5 consulting · then gpt-6\.3-astra · Anthropic · /);
+
+  const request = { version: 1 };
+  h.pi.events.emit("pi-plugins.session-chrome.v1", request);
+  const child = (provider, model) => request.service.footer({
+    cwd: h.ctx.cwd, provider, model, thinking: "low",
+    context: { tokens: 1000, contextWindow: 200000, percent: 1 },
+    totals: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, compactions: 0, started: Date.now() },
+  }, 160, theme).map(plain).find((row) => /reasoning/.test(row));
+  assert.match(child("openai-codex", "gpt-6.3-astra"), /astra · AstraOpus · /);
+  assert.match(child("ollama", "llama"), /llama · [^·]*reasoning/, "main's family is not inherited");
+
+  const rpc = await start("openai-codex", "gpt-6.3-astra", "rpc");
+  rpc.ctx.modelRegistry.getAll = () => assert.fail("RPC never loads the table");
+  await rpc.handlers.get("session_start")({}, rpc.ctx);
+  rpc.pi.events.emit("pi-plugins.model-families-changed.v1", {});
+  await rpc.handlers.get("model_select")({}, rpc.ctx);
+  assert.equal(rpc.footer, undefined);
+}));
+
+test("the family segment is inert, never wraps and yields before other model state", () => {
+  const s = { ...fixture(), family: "AstraOpus", actions: { "model.open": {}, "reasoning.cycle": {} }, primaryKeys: { model: "ctrl+l" } };
+  for (const width of [46, 120, 180]) {
+    const { lines, hits } = mod.layoutFooter(s, width, theme);
+    assert.ok(lines.every((line) => visibleWidth(line) <= width));
+    assert.equal(lines.length, mod.layoutFooter({ ...s, family: undefined }, width, theme).lines.length);
+    const index = lines.findIndex((line) => /reasoning/.test(line)), line = lines[index];
+    const own = hits.filter((hit) => hit.row === index);
+    assert.deepEqual(own.map((hit) => [hit.action, sliceByColumn(line, hit.startCol, hit.endCol - hit.startCol)]),
+      [["model.open", "opus-5.5"], ["reasoning.cycle", "xhigh"], ["model.open", "ctrl+l"]], `hits at ${width}`);
+    if (width >= 120) assert.match(line, /opus-5\.5 · AstraOpus · .*reasoning xhigh · ctrl\+l/);
+    const compact = mod.renderFooter({ ...s, compact: true }, width, theme);
+    assert.equal(compact.length, 1);
+    assert.doesNotMatch(compact[0], /AstraOpus/);
+  }
+  const long = mod.renderFooter({ ...s, model: "auto", routedTo: "claude-opus-5-5", family: "A very long research family name" }, 60, theme).find((line) => /reasoning/.test(line));
+  assert.match(long, /auto → opus-5\.5 · .*reasoning xhigh · ctrl\+l/);
+  assert.doesNotMatch(long, /research/);
+});
 
 test("Git polling exposes staging details and outside Git stays quiet without a native branch fallback", async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "pi-footer-git-poll-"));

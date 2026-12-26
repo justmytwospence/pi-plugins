@@ -91,7 +91,7 @@ function statusFooter(width, statuses, { compact = false, phase = 'idle', provid
     ...(absorbed.headsUp ? { 'headsup.open': { key: "ctrl+'" } } : {}),
   };
   const snapshot = {
-    cwd: '/tmp/pi-plugins', model: 'claude-opus-5-5', provider: 'anthropic', thinking: 'high', oauth: true,
+    cwd: '/tmp/pi-plugins', model: 'claude-opus-5-5', provider: 'anthropic', family: 'AstraOpus', thinking: 'high', oauth: true,
     context: { tokens: 24000, contextWindow: 200000, percent: 12 },
     git: { project: 'pi-plugins', branch: 'main' },
     totals: { input: 23000, output: 1500, cacheRead: 90000, cacheWrite: 400, cost: 1.24, compactions: 1, started: NOW - 60000 },

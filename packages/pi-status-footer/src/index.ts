@@ -31,7 +31,8 @@ import { settingsCycles, SETTINGS_REASONING_COMMITTED, type SettingCycleSnapshot
 import { createFooterActionController, createFooterComponent, type FooterEditor, type FooterTui, type FooterHit, type FooterLayout } from "./interactions.ts";
 import { NEON_MODEL, neonQuotaVariant, createProviderUsageCollector, dispatchProviderUsage, isUsageStale, selectGooglePool, type NeonQuotaVariant, type ExtraUsage, type ProviderUsage, type UsageSource, type UsageWindow } from "./provider-usage.ts";
 import { isVirtual, routedModel } from "./routed-model.ts";
-import { queryWaterfall } from "./waterfall-contract.ts";
+import { queryWaterfall, type WaterfallSnapshot } from "./waterfall-contract.ts";
+import { activeHybrid, exhaustedProviders, familyName, loadFamilyTable, MODEL_FAMILIES_CHANGED, parentRoute, type FamilyTable } from "./model-families.ts";
 import { queryPlanPair, type PlanPairPhase } from "./plan-pair-contract.ts";
 import { parseClaudeQuota, codexRateLimitsEvent, mergeQuota, parseClaudeHeaders, readCodexUsage, readGoogleAiUltraToken, readPiAnthropicUsage, claudeCodeUserAgent, type Quota } from "@justmytwospence/pi-subscription-usage";
 export { parseClaudeQuota, parseCodexUsage, codexRateLimitsEvent, codexAccountId, mergeQuota, parseCodexHeaders, parseClaudeHeaders, codexWindowLabel } from "@justmytwospence/pi-subscription-usage";
@@ -107,6 +108,8 @@ export interface Snapshot {
   primaryKeys?: { model?: string; reasoning?: string; workflow?: string; approvals?: string };
   /** Other-session chrome is string-only: no inherited controls or primary hints. */
   readOnly?: boolean;
+  /** The tier ladder in force for the physical model: an active hybrid's name, else its route's. */
+  family?: string;
   cwd: string; model: string; /** The physical model behind a virtual selection, once it has answered. */ routedTo?: string; /** A worker build published by pi-plan-mode: its phase and the model the session returns to (while consulting, the worker that continues). */ build?: { phase: PlanPairPhase; then: string }; provider: string; thinking?: string; oauth: boolean;
   sessionName?: string; phase?: string; queued: boolean;
   context: { tokens: number | null; contextWindow: number; percent: number | null };
@@ -809,6 +812,21 @@ function partsSegment(parts: Part[], priority: number, short?: Part[]): Segment 
   const full = compose(parts), shortened = short && compose(short);
   return { ...full, priority, ...(shortened ? { short: shortened.text, shortHits: shortened.hits } : {}) };
 }
+const ROUTE_LABELS: Record<string, string> = {
+  anthropic: "Anthropic",
+  openai: "OpenAI",
+  "google/gemini": "Gemini",
+  "google/antigravity-gemini": "Antigravity Gemini",
+  "google/antigravity-claude": "Antigravity Claude",
+  "muse-code": "Muse Code",
+};
+/** The ladder a model's tiers come from: its active hybrid (`Astra-Opus` reads `AstraOpus`), else its route. */
+export function familyLabel(table: FamilyTable, provider: string, id: string, exhausted: ReadonlySet<string>): string | undefined {
+  const hybrid = activeHybrid(table, provider, id, exhausted)?.hybrid;
+  if (hybrid) return (clean(hybrid.name) || clean(familyName(hybrid.id))).replace(/([a-z])-(?=[A-Z])/g, "$1") || undefined;
+  const route = parentRoute(table.routes, provider, id);
+  return route ? ROUTE_LABELS[route.id] ?? (clean(route.id) || undefined) : undefined;
+}
 // Drop secondary statistics before shrinking the important gauges. The same
 // fitting decisions produce both the text and its final ANSI/cell-aware hits.
 export function fitSegmentLayout(segments: Segment[], width: number, theme: Paint): { text: string; hits: SegmentHit[] } {
@@ -1239,6 +1257,8 @@ export function layoutFooter(snapshot: Snapshot, width: number, theme: Paint): F
           [{ text: model, action: action("model.open") }],
         )
       : partsSegment([{ text: model, action: action("model.open") }], 100),
+    // Below 50: it yields before a routed model or a build's return target is shortened away.
+    { text: s.family ? theme.fg("muted", s.family) : "", priority: 45 },
     { ...partsSegment(reasoningParts, 65), atomic: !!pending("reasoning") },
     { text: phaseText, priority: 120 },
     { text: s.queued ? theme.fg("warning", "queued") : "", priority: 115 },
@@ -1785,6 +1805,21 @@ export default function statusFooter(pi: ExtensionAPI): void {
     blockedHolds = hold?.active === true ? blockedHolds + 1 : Math.max(0, blockedHolds - 1);
     requestRender?.();
   });
+  // The family table is read here and on changes, never while rendering.
+  let families: FamilyTable | undefined;
+  let exhausted: ReadonlySet<string> = new Set();
+  const loadFamilies = (context: ExtensionContext) => {
+    let catalog: ReturnType<ExtensionContext["modelRegistry"]["getAll"]> = [];
+    try { catalog = context.modelRegistry.getAll(); } catch { /* The built-in families need no catalog. */ }
+    families = loadFamilyTable(catalog);
+  };
+  const familyFor = (provider?: string, id?: string) =>
+    families && provider && id ? familyLabel(families, provider, id, exhausted) : undefined;
+  pi.events?.on(MODEL_FAMILIES_CHANGED, () => {
+    if (!active || usageOnly || !ctx) return;
+    loadFamilies(ctx);
+    requestRender?.();
+  });
   pi.events?.on(WORKING_MESSAGE_EVENT, (data) => {
     const claim = data as Partial<WorkingMessageClaim> | undefined;
     if (!active || typeof claim?.owner !== "string") return;
@@ -1828,8 +1863,8 @@ export default function statusFooter(pi: ExtensionAPI): void {
       if (next?.connected !== mcp?.connected || next?.total !== mcp?.total) { mcp = next; requestRender?.(); }
     } catch { /* The footer must not fail over a tool list or config read. */ } finally { if (epoch === generation) mcpBusy = false; }
   };
-  const activeRoute = (context: ExtensionContext) => {
-    const routed = context.model?.provider === "waterfall" ? queryWaterfall(pi.events)?.physical : undefined;
+  const activeRoute = (context: ExtensionContext, waterfall: () => WaterfallSnapshot | undefined = () => queryWaterfall(pi.events)) => {
+    const routed = context.model?.provider === "waterfall" ? waterfall()?.physical : undefined;
     const last = isVirtual(context.model) ? routedModel(context) : undefined;
     const published = context.model && !isVirtual(context.model) ? queryPlanPair(pi.events) : undefined;
     const build = published && published.next.provider === context.model!.provider && published.next.id === context.model!.id ? published : undefined;
@@ -1989,7 +2024,10 @@ export default function statusFooter(pi: ExtensionAPI): void {
   const snapshot = (branch: string | null, statuses: ReadonlyMap<string, string>): Snapshot => {
     if (!ctx) throw new Error("Footer rendered outside its session lifecycle");
     const current = ctx;
-    const { routed, build, physical: physicalModel, thinking } = activeRoute(current);
+    // A direct model's hybrid depends on the waterfall's quota states too.
+    const waterfall = queryWaterfall(pi.events);
+    exhausted = exhaustedProviders(waterfall?.rungs);
+    const { routed, build, physical: physicalModel, thinking } = activeRoute(current, () => waterfall);
     const provider = routed?.provider ?? current.model?.provider ?? "no provider";
     const quotas: Quota[] = [];
     let unavailableQuota: string | undefined;
@@ -2022,6 +2060,7 @@ export default function statusFooter(pi: ExtensionAPI): void {
       ...(build
         ? { build: { phase: build.phase, then: (build.phase === "build" ? build.home : build.worker).id } }
         : isVirtual(current.model) && physicalModel && physicalModel !== current.model ? { routedTo: physicalModel.id } : {}),
+      family: familyFor(physicalModel?.provider, physicalModel?.id),
       thinking: current.model?.reasoning ? pi.getThinkingLevel() : undefined,
       oauth: physicalModel ? current.modelRegistry.isUsingOAuth(physicalModel) : false,
       sessionName: ownName(pi.getSessionName(), recapName), phase, queued: current.hasPendingMessages(),
@@ -2056,6 +2095,7 @@ export default function statusFooter(pi: ExtensionAPI): void {
       workflow: undefined, mode: undefined, permissionPrompts: undefined,
       cache: undefined, lean: undefined,
       cwd: session.cwd, provider: session.provider, model: session.model, build: undefined, routedTo: undefined, thinking: session.thinking,
+      family: familyFor(session.provider, session.model),
       oauth: false, quotas, unavailableQuota, providerUsage: usage.rows, providerUsageMore: usage.more,
       sessionName: session.sessionName, phase: session.phase, queued: session.queued === true,
       context: session.context, totals: session.totals, cacheHit: undefined,
@@ -2216,6 +2256,7 @@ export default function statusFooter(pi: ExtensionAPI): void {
     ctx = undefined; requestRender = undefined;
     mainEditor = undefined; mainTui = undefined; mainKeys = undefined; releaseInput = undefined;
     refreshSnapshot = undefined; prepared = undefined; discoveredActions = {}; discoveredSystem1 = undefined;
+    families = undefined; exhausted = new Set();
     promptDepth = 0; blockedHolds = 0;
     timer = undefined; codexAbort = undefined; quotaFlight = undefined;
     workingTimer = undefined; mcpTimer = undefined; runStarted = 0; workingShown = undefined; working.reset();
@@ -2284,6 +2325,7 @@ export default function statusFooter(pi: ExtensionAPI): void {
       return;
     }
     restorePreferences(context);
+    loadFamilies(context);
     account(); wrapEditor(context); attach();
     void updateGit(true); void updateQuota(true); void updateCodex(); void updateMcp(); void updateProviderUsage();
     mcpTimer = setInterval(() => { if (active && epoch === generation) void updateMcp(); }, MCP_TICK_MS);
@@ -2316,7 +2358,7 @@ export default function statusFooter(pi: ExtensionAPI): void {
     // Codex limits are per account, not per model; keep them across switches.
     ctx = context; phase = undefined;
     invalidateGoogleUsage();
-    if (!usageOnly) account();
+    if (!usageOnly) { loadFamilies(context); account(); }
     publishUsageStatus();
     void updateQuota(true); void updateCodex(); void updateProviderUsage(); requestRender?.();
   });
