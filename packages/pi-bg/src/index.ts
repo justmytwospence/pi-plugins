@@ -77,7 +77,7 @@ import {
   stoppable,
 } from "./activity.ts";
 import { type DialogResult, TasksDialog } from "./dialog.ts";
-import { onWebCommand, tasksWebView } from "./pifi-web.ts";
+import { onWebCommand, tasksWebView, taskWebView, text as webText } from "./pifi-web.ts";
 import { FULL_SCREEN } from "./frame.ts";
 import { PillView } from "./pill.ts";
 import { LiveRows } from "./live-rows.ts";
@@ -97,6 +97,9 @@ const WAIT_MAX_S = 3_600;
 const LOGS_DEFAULT = 60;
 const LOGS_MAX = 400;
 const LOGS_BYTES = 12_000;
+/** The log tail in a task's view (`/tasks output <id>`). */
+const OUTPUT_LINES = 80;
+const OUTPUT_BYTES = 8_000;
 const EXTERNAL_KEEP_MS = 10 * 60_000;
 
 /** What another extension says about a task (bg:annotate). */
@@ -1421,6 +1424,31 @@ export default function piBg(pi: ExtensionAPI) {
     },
   });
 
+  /** The end of a task's log, bounded for a view or a notice. */
+  const outputTail = (t: Task) => bounded(tail(t.logPath, OUTPUT_LINES), OUTPUT_BYTES).text;
+
+  /**
+   * Stop asked for from a remote surface (`--ask`): confirm, then read each task again, so one
+   * that ended, or a session that was replaced while the question was open, is left alone.
+   */
+  const confirmStop = async (c: ExtensionContext, targets: Task[]) => {
+    const generation = sessionGeneration;
+    const what = targets.length === 1 ? `${targets[0]!.name} (${targets[0]!.id})` : `${targets.length} background tasks`;
+    const detail = targets.map((t) => `${t.name}: ${t.command.slice(0, 120)}`).join("\n");
+    if (!(await c.ui.confirm(`Stop ${what}?`, detail))) return;
+    if (generation !== sessionGeneration || sessionIdOf(c) !== sessionId) return c.ui.notify("bg: the session changed; nothing stopped.", "warning");
+    const still = targets.map((t) => reg.find(t.id, sessionId)).filter((t): t is Task => t !== undefined && isActive(t));
+    if (!still.length) return c.ui.notify(`bg: ${what} already ended; nothing stopped.`, "info");
+    await Promise.all(still.map((t) => stopTask(t, "user")));
+    c.ui.notify(`bg: stopped ${still.map((t) => t.name).join(", ")}`, "info");
+  };
+
+  /** Takes `--ask` off the end of a command's arguments. */
+  const takeAsk = (value: string) => {
+    const rest = value.replace(/(^|\s+)--ask$/u, "");
+    return { ask: rest !== value, rest };
+  };
+
   // ---- the dialog and its commands ----
 
   const openLog = async (ui: ExtensionContext["ui"], t: Task) => {
@@ -1493,9 +1521,9 @@ export default function piBg(pi: ExtensionAPI) {
   };
 
   const tasksCommand = {
-    description: "Background tasks (also /bashes, /ps, /bg): `host` shows the read-only host queue; `run <command>` starts one, `kill <id>` stops one, `clear` hides ended ones",
+    description: "Background tasks (also /bashes, /ps, /bg): `host` shows the read-only host queue; `run <command>` starts one, `output <id>` shows its log, `kill <id>` stops one, `clear` hides ended ones",
     getArgumentCompletions: (prefix: string) => {
-      const subs = ["host", "run ", "kill ", "clear"].filter((x) => x.startsWith(prefix));
+      const subs = ["host", "run ", "output ", "kill ", "clear"].filter((x) => x.startsWith(prefix));
       return subs.length ? subs.map((x) => ({ value: x, label: x.trim() })) : null;
     },
     handler: async (args: string, c: ExtensionContext) => {
@@ -1506,20 +1534,33 @@ export default function piBg(pi: ExtensionAPI) {
         startUserTask(c, arg);
         return;
       }
-      if (sub === "kill") {
+      if (sub === "output") {
         const t = reg.find(rest.join(" "), sessionId);
-        if (!t || !isActive(t)) return c.ui.notify(`No active task matches "${arg}".`, "warning");
+        if (!t) return c.ui.notify(`No task matches "${arg}".`, "warning");
+        if (c.mode === "tui") return openLog(c.ui, t);
+        return c.ui.notify(`${header(t)}\n${outputTail(t) || "No output yet."}`, "info");
+      }
+      if (sub === "kill") {
+        const { ask, rest: ref } = takeAsk(rest.join(" "));
+        const t = reg.find(ref, sessionId);
+        if (!t || !isActive(t)) return c.ui.notify(`No active task matches "${takeAsk(arg).rest}".`, "warning");
+        if (ask) return confirmStop(c, [t]);
         await stopTask(t, "user");
         return c.ui.notify(`bg: stopped ${t.name}`, "info");
       }
       if (sub === "clear") {
-        let n = 0;
-        for (const t of reg.list(sessionId)) {
-          if (isActive(t)) continue;
-          reg.cleared.add(t.id);
-          n++;
+        let ended = reg.list(sessionId).filter((t) => !isActive(t));
+        if (takeAsk(arg).ask && ended.length) {
+          const generation = sessionGeneration;
+          if (!(await c.ui.confirm(`Clear ${ended.length} ended task${ended.length === 1 ? "" : "s"}?`, ended.map((t) => t.name).join("\n")))) return;
+          if (generation !== sessionGeneration || sessionIdOf(c) !== sessionId) return c.ui.notify("bg: the session changed; nothing cleared.", "warning");
+          // Only what the question listed, and only what is still ended and ours.
+          const asked = new Set(ended.map((t) => t.id));
+          ended = reg.list(sessionId).filter((t) => asked.has(t.id) && !isActive(t));
         }
+        for (const t of ended) reg.cleared.add(t.id);
         refresh();
+        const n = ended.length;
         return c.ui.notify(n ? `Cleared ${n} ended task${n === 1 ? "" : "s"}.` : "Nothing to clear.", "info");
       }
       if (c.mode === "tui") return openDialog(c.ui, sub === "host");
@@ -1533,7 +1574,13 @@ export default function piBg(pi: ExtensionAPI) {
   for (const name of ["tasks", "bashes", "ps", "bg"]) pi.registerCommand(name, tasksCommand);
 
   // PiFi's web app shows the task list as a view instead of the TUI dialog.
-  onWebCommand(pi, ["tasks", "bashes", "ps", "bg"], (_n, args) => args === "", () => tasksWebView(reg.list(sessionId)));
+  onWebCommand(pi, ["tasks", "bashes", "ps", "bg"], (_n, args) => args === "" || /^output\s+\S+$/u.test(args), (_n, args) => {
+    const ref = args.replace(/^output\s*/u, "");
+    if (!ref) return tasksWebView(reg.list(sessionId));
+    const t = reg.find(ref, sessionId);
+    if (!t) return { title: "Background tasks", body: webText(`No task matches "${ref}".`), actions: [{ label: "All tasks", command: "/tasks" }] };
+    return taskWebView(t, outputTail(t));
+  });
 
   // Codex's /stop: stop every background task this pi started (kept services from earlier sessions
   // stay). Other sources' work (subagents, notebooks, herdr children) is stopped from its own
@@ -1541,16 +1588,18 @@ export default function piBg(pi: ExtensionAPI) {
   pi.registerCommand("stop", {
     description: "Stop a background task by id/name, or every background task this session started (not kept services from earlier sessions; subagents, notebooks and herdr children are stopped from /tasks or their own commands)",
     handler: async (args, c) => {
-      const target = args.trim();
+      const { ask, rest: target } = takeAsk(args.trim());
       const running = reg.active(sessionId).filter((t) => !t.adopted);
       if (target) {
         const match = running.find((t) => t.id === target || t.name === target);
         if (!match) return c.ui.notify(`No running background task matching ${target}.`, "warning");
+        if (ask) return confirmStop(c, [match]);
         await stopTask(match, "user");
         c.ui.notify(`bg: stopped ${match.name}`, "info");
         return;
       }
       if (!running.length) return c.ui.notify("No background tasks running.", "info");
+      if (ask) return confirmStop(c, running);
       await Promise.all(running.map((t) => stopTask(t, "user")));
       c.ui.notify(`bg: stopped ${running.length} task${running.length === 1 ? "" : "s"}`, "info");
     },

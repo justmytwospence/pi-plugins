@@ -174,6 +174,28 @@ describe("contract v2", () => {
     expect(links).toEqual([]);
   });
 
+  it("rows offer steer, stop and resume only where the host runs commands", () => {
+    const features = [...V2, "composer.footer.v1", "adapter.commands.v1"];
+    const commands: string[] = [];
+    const { ctx, contributions } = makeCtx(true, {}, features);
+    (ctx as { runCommand?: (c: string) => void }).runCommand = (c) => void commands.push(c);
+    const entry = (id: string, status: string) => ({ type: "custom", customType: "subagents:run", data: { id, label: id, status } });
+    for (const [id, status] of [["live", "running"], ["off", "stopped"], ["ok", "done"]]) adapter.onEntry(entry(id!, status!), ctx);
+    const node = contributions.filter((c) => c.id === "subagents-tracker").at(-1)?.value?.node as { rows: { title: string; actions?: { id: string }[] }[] };
+    expect(Object.fromEntries(node.rows.map((r) => [r.title, r.actions?.map((a) => a.id)]))).toEqual({
+      live: ["steer:live", "stop:live"], off: ["resume:off"], ok: undefined,
+    });
+    expect(adapter.onAction("steer:live", undefined, ctx)).toBeUndefined();
+    expect(adapter.onAction("stop:live", undefined, ctx)).toEqual({ message: "Confirm stopping live", tone: "info" });
+    expect(adapter.onAction("resume:off", undefined, ctx)).toEqual({ message: "Resuming off", tone: "info" });
+    adapter.onAction("stop:live; rm", undefined, ctx);
+    adapter.onAction("other:live", undefined, ctx);
+    expect(commands).toEqual(["/subagents steer live", "/subagents stop live --ask", "/subagents resume off"]);
+    const plain = makeCtx(true, {}, V2);
+    adapter.onEntry(entry("live", "running"), plain.ctx);
+    expect(JSON.stringify(plain.contributions)).not.toContain("steer:live");
+  });
+
   it("a subagent call is a one-line row that opens to its runs", () => {
     const { ctx } = makeCtx(true, {}, V2);
     expect(adapter.toolView({ toolCallId: "c1", name: "subagent", args: { task: "Fix the tests\nmore", agent: "worker" } }, ctx)).toEqual({

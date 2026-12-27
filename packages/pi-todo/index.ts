@@ -239,7 +239,25 @@ export default function (pi: ExtensionAPI, importOverlay: TodoOverlayImporter = 
 	});
 
 	registerTodoTool(pi, lookup);
-	registerTodosCommand(pi, lookup);
+	// Sessions with a `todo` call whose result is not on the branch yet: it would replay over a
+	// `/todos` update made now, so that update waits for the turn to end.
+	const unsaved = new Set<string>();
+	pi.on("tool_execution_start", async (event, ctx) => {
+		if (event.toolName === TOOL_NAME) unsaved.add(sid(ctx));
+	});
+	pi.on("turn_end", async (_event, ctx) => { unsaved.delete(sid(ctx)); });
+	pi.on("agent_end", async (_event, ctx) => { unsaved.delete(sid(ctx)); });
+	registerTodosCommand(pi, lookup, {
+		busy: (id) => unsaved.has(id),
+		changed: async (id) => {
+			if (id !== getActiveRenderSession()) return;
+			try {
+				await updateTodoOverlay();
+			} catch (e) {
+				if (!isStaleCtxError(e)) console.warn(`[pi-todo] overlay refresh failed: ${formatError(e)}`);
+			}
+		},
+	});
 
 	pi.on("context", (event, ctx) => {
 		const id = sid(ctx);
@@ -371,6 +389,7 @@ export default function (pi: ExtensionAPI, importOverlay: TodoOverlayImporter = 
 		contexts.delete(s);
 		anchors.delete(s);
 		recover.delete(s);
+		unsaved.delete(s);
 		pendingSeeds.delete(s);
 		facts.delete(s);
 		scanned.delete(s);

@@ -24,9 +24,9 @@ import type {
 const ROW_ORDER = 10;
 
 export type SubagentLink = Parameters<HostContext["linkSubagent"]>[0];
-/** What the adapter uses of its context; `setContribution` is missing on the oldest hosts. */
+/** What the adapter uses of its context; `setContribution` and `runCommand` are missing on older hosts. */
 export type AdapterContext = Pick<HostContext, "state" | "setPanel" | "linkSubagent" | "features"> &
-  Partial<Pick<HostContext, "setContribution">>;
+  Partial<Pick<HostContext, "setContribution" | "runCommand">>;
 
 /** Contract v2 feature guard: `ctx.features` is undefined on a host from before v2. */
 const supports = (ctx: { readonly features?: readonly string[] }, feature: AdapterFeature): boolean =>
@@ -163,7 +163,15 @@ function renderTracker(ctx: AdapterContext & Required<Pick<AdapterContext, "setC
     ctx.setContribution("subagents-tracker", null);
     return;
   }
-  const rows = runs.map(runRow);
+  const controls =
+    supports(ctx, "ui.nodes.v2") &&
+    supports(ctx, "composer.footer.v1") &&
+    supports(ctx, "adapter.commands.v1") &&
+    typeof ctx.runCommand === "function";
+  const rows = runs.map((run) => {
+    const actions = controls ? rowActions(run) : [];
+    return actions.length ? { ...runRow(run), actions } : runRow(run);
+  });
   const failed = !running.length && runs.some((r) => r.seenAt === last && (r.status === "failed" || r.status === "lost"));
   const first = running[0];
   const step = first ? [runLink(first).label, first.activity].filter(Boolean).join(": ") : undefined;
@@ -183,6 +191,23 @@ function renderTracker(ctx: AdapterContext & Required<Pick<AdapterContext, "setC
     order: ROW_ORDER,
   });
 }
+
+/**
+ * What can be asked of a run from its row. These only send commands: pi-subagents reads the run
+ * again and refuses one that is no longer running (or resumable), and a stop asks first.
+ */
+function rowActions(run: RunView): NonNullable<UIRow["actions"]> {
+  if (!RUN_ID.test(run.id)) return [];
+  if (run.status === "running") {
+    return [
+      { id: `steer:${run.id}`, label: "Steer" },
+      { id: `stop:${run.id}`, label: "Stop", tone: "danger" },
+    ];
+  }
+  return run.status === "stopped" || run.status === "lost" ? [{ id: `resume:${run.id}`, label: "Resume" }] : [];
+}
+
+const RUN_ID = /^[a-zA-Z0-9._-]+$/;
 
 /** Keep the latest view of a run for the tracker; true when it changed what the tracker shows. */
 function see(run: RunView, ctx: AdapterContext): boolean {
@@ -296,5 +321,18 @@ export default {
   onToolEnd(e: ToolEndEvent, ctx: AdapterContext): void {
     if (e.name !== TOOL_NAME) return;
     for (const run of runsOf(e)) publish(run, ctx);
+  },
+
+  onAction(actionId: string, _payload: unknown, ctx: AdapterContext): { message: string; tone: "info" } | void {
+    const match = /^(steer|stop|resume):(.+)$/.exec(actionId);
+    if (!match || typeof ctx.runCommand !== "function") return;
+    const [, verb, id] = match;
+    if (!RUN_ID.test(id!)) return;
+    const run = ctx.state.get<Seen>(VIEW_KEY + id);
+    const name = run ? runLink(run).label : id;
+    ctx.runCommand(`/subagents ${verb} ${id}${verb === "stop" ? " --ask" : ""}`);
+    // Steering opens its own dialog for the message.
+    if (verb === "stop") return { message: `Confirm stopping ${name}`, tone: "info" };
+    if (verb === "resume") return { message: `Resuming ${name}`, tone: "info" };
   },
 };

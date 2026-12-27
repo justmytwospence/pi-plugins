@@ -218,10 +218,10 @@ describe("contract v2", () => {
     it("stopping a task reports an outcome naming it", () => {
       const { ctx, commands } = withCommands(V3);
       adapter.onEntry(entry(task({})), ctx);
-      expect(adapter.onAction("stop:a1", undefined, ctx)).toEqual({ message: "Stopping train", tone: "info" });
-      expect(adapter.onAction("stop:zz", undefined, ctx)).toEqual({ message: "Stopping zz", tone: "info" });
+      expect(adapter.onAction("stop:a1", undefined, ctx)).toEqual({ message: "Confirm stopping train", tone: "info" });
+      expect(adapter.onAction("stop:zz", undefined, ctx)).toEqual({ message: "Confirm stopping zz", tone: "info" });
       expect(adapter.onAction("stop-all", undefined, ctx)).toMatchObject({ tone: "info" });
-      expect(commands).toEqual(["/stop a1", "/stop zz", "/stop"]);
+      expect(commands).toEqual(["/stop a1 --ask", "/stop zz --ask", "/stop --ask"]);
     });
 
     it("choosing a task switches the tab without a command", () => {

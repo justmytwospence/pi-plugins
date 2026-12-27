@@ -414,15 +414,16 @@ export default {
       return;
     }
     if (typeof ctx.runCommand !== "function") return;
+    // `--ask`: pi-bg confirms in a dialog before it stops anything.
     if (actionId === "stop-all") {
-      ctx.runCommand("/stop");
-      return { message: "Stopping all background tasks", tone: "info" };
+      ctx.runCommand("/stop --ask");
+      return { message: "Confirm stopping all background tasks", tone: "info" };
     }
     const match = /^stop:([a-zA-Z0-9._-]+)$/.exec(actionId);
     if (match) {
-      ctx.runCommand(`/stop ${match[1]}`);
+      ctx.runCommand(`/stop ${match[1]} --ask`);
       const name = tasksOf(ctx).find((t) => t.id === match[1])?.name;
-      return { message: `Stopping ${name ?? match[1]}`, tone: "info" };
+      return { message: `Confirm stopping ${name ?? match[1]}`, tone: "info" };
     }
   },
 };

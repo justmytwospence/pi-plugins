@@ -8,7 +8,9 @@ plugin: pi-todo
 
 The optional adapter presents tool-provided, non-deleted items. On hosts with adapter contract v2 they are a **Todo** tracker above the input (`Todo 2/5 · writing tests`: done of total, then the item in progress by its `activeForm`), opening to a checklist; each `todo` call is one transcript row (`Completed todo Write the tests · 3/5`) that opens to the list after the call. Older hosts get a **Todo** session panel (desktop tab or portable phone Details) and a noninteractive **Todo: N of M complete** composer pill. Empty lists clear them. Adapter reload restores the saved normalized display without running the todo tool again.
 
-This is read-only presentation, not a second task reducer: it does not edit Pi todos, infer dependencies from text or create PiFi board tasks. Pi owns all mutations. Older hosts use the legacy Todo panel; newer hosts remove that duplicate when publishing the portable slots. Terminal widget and footer geometry are unchanged.
+The adapter is read-only presentation, not a second task reducer: it does not edit Pi todos, infer dependencies from text or create PiFi board tasks. Pi owns all mutations.
+
+Running `/todos` from PiFi opens the list; opening a task offers **Start**, **Pause**, **Done**, **Edit** and **Delete** (`/todos start|pause|done|edit|delete <id>`, which also work in the terminal). They go through the same reducer as the `todo` tool, so readiness, linked work and evidence rules hold, and are saved as a session entry that replay reads. Delete confirms first. An action from a view that no longer matches the task is refused, as are changes to inherited work and changes while the agent's own todo result is still being saved. The model is not messaged; it sees the change on its next todo call. Older hosts use the legacy Todo panel; newer hosts remove that duplicate when publishing the portable slots. Terminal widget and footer geometry are unchanged.
 
 See the [PiFi integration contract](/architecture/pifi/).
 

@@ -1,3 +1,6 @@
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import piBg from "../src/index.ts";
 import { isActive, type Task } from "../src/registry.ts";
@@ -26,6 +29,11 @@ beforeEach(async () => {
   registryMock.mockReturnValue({
     tasks,
     cleared: new Set<string>(),
+    find: (ref: string, session?: string) => {
+      const t = tasks.get(ref);
+      return t && (session === undefined || t.sessionId === session) ? t : undefined;
+    },
+    kill: vi.fn(async () => undefined),
     list: () => [...tasks.values()],
     running: () => [...tasks.values()].filter((t) => t.status === "running"),
     active: () => [...tasks.values()].filter(isActive),
@@ -51,22 +59,27 @@ const ask = async (name: string, args: string, probe: boolean) => {
 };
 
 describe("tasks web view", () => {
-  it("accepts only the bare command", async () => {
+  it("accepts the bare command and a task's output, not its actions", async () => {
     expect((await ask("tasks", "", true)).req.accept).toBe(true);
     expect((await ask("bg", "", true)).req.accept).toBe(true);
+    expect((await ask("tasks", "output 1", true)).req.accept).toBe(true);
     expect((await ask("tasks", "kill 1", true)).req.accept).toBeUndefined();
+    expect((await ask("tasks", "kill 1 --ask", true)).req.accept).toBeUndefined();
+    expect((await ask("tasks", "clear --ask", true)).req.accept).toBeUndefined();
     expect((await ask("stop", "", true)).req.accept).toBeUndefined();
   });
 
-  it("lists tasks with stop and clear actions", async () => {
+  it("lists tasks with stop, output and clear actions", async () => {
     tasks.set("a", task("a", "running"));
     tasks.set("b", task("b", "done"));
     const { view } = await ask("tasks", "", false);
     expect(view.title).toBe("Background tasks");
     expect(view.body.t).toBe("section");
     expect(view.actions).toEqual([
-      { label: "Stop a", command: "/tasks kill a", tone: "danger" },
-      { label: "Clear ended", command: "/tasks clear", tone: "danger" },
+      { label: "Stop a", command: "/tasks kill a --ask", tone: "danger" },
+      { label: "Output a", command: "/tasks output a" },
+      { label: "Output b", command: "/tasks output b" },
+      { label: "Clear ended", command: "/tasks clear --ask", tone: "danger" },
     ]);
   });
 
@@ -87,15 +100,78 @@ describe("tasks web view", () => {
         ] },
       ],
     });
-    expect(view.actions).toEqual([
-      { label: "Stop build", command: "/tasks kill build", tone: "danger" },
-      { label: "Stop suite", command: "/tasks kill suite", tone: "danger" },
-      { label: "Stop fit", command: "/tasks kill fit", tone: "danger" },
+    expect(view.actions.filter((a: any) => a.tone === "danger")).toEqual([
+      { label: "Stop build", command: "/tasks kill build --ask", tone: "danger" },
+      { label: "Stop suite", command: "/tasks kill suite --ask", tone: "danger" },
+      { label: "Stop fit", command: "/tasks kill fit --ask", tone: "danger" },
     ]);
   });
 
   it("says when there are none", async () => {
     const { view } = await ask("tasks", "", false);
     expect(view.body).toEqual({ t: "text", text: "No background tasks." });
+  });
+
+  it("never offers more actions than PiFi accepts, and keeps Clear ended", async () => {
+    for (let i = 0; i < 40; i++) tasks.set(`r${i}`, task(`r${i}`, "running"));
+    tasks.set("old", task("old", "done"));
+    const { view } = await ask("tasks", "", false);
+    expect(view.actions).toHaveLength(30);
+    expect(view.actions.at(-1).label).toBe("Clear ended");
+  });
+
+  it("shows one task's output, progress and actions", async () => {
+    const logPath = join(mkdtempSync(join(tmpdir(), "bg-web-")), "a.log");
+    writeFileSync(logPath, "epoch 1\nepoch 2\n");
+    tasks.set("a", { ...task("a", "running"), logPath });
+    const { view } = await ask("tasks", "output a", false);
+    expect(view.title).toBe("a");
+    expect(JSON.stringify(view.body)).toContain("epoch 1\\nepoch 2");
+    expect(view.actions).toEqual([
+      { label: "Refresh", command: "/tasks output a" },
+      { label: "Stop", command: "/tasks kill a --ask", tone: "danger" },
+      { label: "All tasks", command: "/tasks" },
+    ]);
+    expect((await ask("tasks", "output zz", false)).view.body).toEqual({ t: "text", text: 'No task matches "zz".' });
+    tasks.set("other", { ...task("other", "running"), sessionId: "another" });
+    expect((await ask("tasks", "output other", false)).view.body).toEqual({ t: "text", text: 'No task matches "other".' });
+  });
+});
+
+describe("confirmed stop and clear", () => {
+  const run = async (name: string, args: string, confirm: () => boolean | Promise<boolean>) => {
+    const c = fakeCtx("/tmp");
+    const asked: string[] = [];
+    (c.ctx.ui as any).confirm = async (title: string) => { asked.push(title); return confirm(); };
+    await f.commands.get(name).handler(args, c.ctx);
+    return { notes: c.notes, asked };
+  };
+  const reg = () => registryMock() as { kill: ReturnType<typeof vi.fn>; cleared: Set<string> };
+
+  it("stops only after a yes", async () => {
+    tasks.set("a", task("a", "running"));
+    await run("tasks", "kill a --ask", () => false);
+    await run("stop", "a --ask", () => false);
+    await run("stop", "--ask", () => false);
+    expect(reg().kill).not.toHaveBeenCalled();
+    const yes = await run("tasks", "kill a --ask", () => true);
+    expect(yes.asked).toEqual(["Stop a (a)?"]);
+    expect(reg().kill).toHaveBeenCalledExactlyOnceWith("a", "user");
+  });
+
+  it("reads the task again after the answer", async () => {
+    tasks.set("a", task("a", "running"));
+    const ended = await run("stop", "a --ask", () => { tasks.set("a", task("a", "done")); return true; });
+    expect(reg().kill).not.toHaveBeenCalled();
+    expect(ended.notes.at(-1)).toBe("bg: a (a) already ended; nothing stopped.");
+  });
+
+  it("clears only the ended tasks the question listed", async () => {
+    tasks.set("a", task("a", "done"));
+    tasks.set("b", task("b", "running"));
+    await run("tasks", "clear --ask", () => false);
+    expect(reg().cleared.size).toBe(0);
+    await run("tasks", "clear --ask", () => { tasks.set("late", task("late", "done")); return true; });
+    expect([...reg().cleared]).toEqual(["a"]);
   });
 });

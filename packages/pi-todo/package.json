@@ -37,6 +37,7 @@
 		"UPSTREAM.json",
 		"locales/",
 		"src/pifi/",
+		"src/pifi-web.ts",
 		"src/transcript-style.ts",
 		"todo.ts",
 		"todo-overlay.ts",

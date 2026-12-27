@@ -176,7 +176,8 @@ A task's log, full screen, refreshed every second. It follows new output until y
 |---|---|
 | `/tasks` (`/bashes`, `/ps`, `/bg`) | the view above; outside the TUI, a plain list |
 | `/tasks run <command>` | start a job yourself; it notifies you when it ends and does not wake the agent |
-| `/tasks kill <id>` | stop a running task |
+| `/tasks output <id>` | that task's log (the log view in the terminal) |
+| `/tasks kill <id>` | stop a running task (`--ask`, which PiFi adds, confirms first; also on `clear` and `/stop`) |
 | `/tasks clear` | hide ended tasks |
 | `/stop` | stop every running task this Pi process started. It leaves alone kept services adopted from earlier Pi processes, subagent runs, plan-mode planners, marimo notebooks and Herdr children; stop those from `/tasks` or their own commands |
 

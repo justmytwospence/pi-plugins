@@ -2,6 +2,8 @@ import type { ExtensionAPI, SessionEntry } from "@earendil-works/pi-coding-agent
 import { describe, expect, it, vi } from "vitest";
 import register from "../index.ts";
 import type { Seed } from "../state/plan.ts";
+import { replayFromBranch } from "../state/replay.ts";
+import { getState, replaceState } from "../state/store.ts";
 import type { TaskDetails } from "../tool/types.ts";
 import { createMockCtx, createMockPi, makeUserMessage } from "./fixtures.ts";
 
@@ -73,5 +75,112 @@ describe("optional execution integrations", () => {
 		expect(a.messages[1]).toMatchObject({ content: expect.stringContaining("Actionable: #1 Run tests") });
 		expect(b.messages).toEqual([...a.messages, next]);
 		expect(h.pi.appendEntry).toHaveBeenCalledTimes(1);
+	});
+});
+
+describe("/todos from PiFi", () => {
+	const setup = async () => {
+		const bus = new Map<string, Array<(data: unknown) => void>>();
+		const events = {
+			on: (name: string, handler: (data: unknown) => void) => bus.set(name, [...(bus.get(name) ?? []), handler]),
+			emit: (name: string, data: unknown) => { for (const handler of bus.get(name) ?? []) handler(data); },
+		};
+		const { pi, captured } = createMockPi({ events: events as unknown as ExtensionAPI["events"] });
+		register(pi);
+		const branch: SessionEntry[] = [];
+		vi.mocked(pi.appendEntry).mockImplementation((customType, data) => {
+			branch.push({ id: String(branch.length), parentId: null, timestamp: new Date().toISOString(), type: "custom", customType, data: structuredClone(data) });
+		});
+		const ctx = createMockCtx({ branch, hasUI: true });
+		const ui = ctx.ui as unknown as { notify: ReturnType<typeof vi.fn>; confirm: unknown; editor: unknown; input: unknown };
+		const fire = async (name: string, data: unknown) => { for (const handler of captured.events.get(name) ?? []) await handler(data, ctx); };
+		await fire("session_start", { reason: "new" });
+		const call = (input: Record<string, unknown>) => captured.tools.get("todo")!.execute("local", input as never, undefined, undefined, ctx as never);
+		const command = (args: string) => captured.commands.get("todos")!.handler(args, ctx);
+		const view = async (args: string) => {
+			const req: any = { version: 1, name: "todos", args, probe: false, ctx };
+			events.emit("pifi.web-command.v1", req);
+			return req.view;
+		};
+		const accepts = (args: string) => {
+			const req: any = { version: 1, name: "todos", args, probe: true };
+			events.emit("pifi.web-command.v1", req);
+			return req.accept === true;
+		};
+		const action = async (id: number, label: string) => {
+			const found = (await view(`show ${id}`)).actions.find((a: { label: string }) => a.label === label);
+			return String(found.command).replace("/todos ", "");
+		};
+		const tasks = () => replayFromBranch(ctx as never).tasks;
+		return { pi, ui, ctx, branch, fire, call, command, view, accepts, action, tasks, note: () => ui.notify.mock.calls.at(-1)?.[0] };
+	};
+
+	it("claims the list and one task, never an update", async () => {
+		const h = await setup();
+		expect([h.accepts(""), h.accepts("show 1")]).toEqual([true, true]);
+		for (const args of ["start 1", "done 1 @abc", "delete 1", "edit 1"]) expect(h.accepts(args)).toBe(false);
+	});
+
+	it.each(["legacy", "execution"])("updates %s todos through the reducer and saves them for replay", async (kind) => {
+		const h = await setup();
+		if (kind === "legacy") await h.call({ action: "create", subject: "Write tests" });
+		else await h.call({ action: "apply", goal: "Ship", items: [{ subject: "Write tests" }] });
+		expect((await h.view("")).actions).toEqual([{ label: "#1 Write tests", command: "/todos show 1" }]);
+		await h.command(await h.action(1, "Start"));
+		expect(h.tasks()[0]).toMatchObject({ status: "in_progress" });
+		h.ui.editor = async (_title: string, prefill: string) => `${prefill} first`;
+		await h.command(await h.action(1, "Edit"));
+		expect(h.tasks()[0]).toMatchObject({ subject: "Write tests first" });
+		await h.command(await h.action(1, "Done"));
+		expect(h.tasks()[0]).toMatchObject({ status: "completed" });
+		expect((await h.view("show 1")).actions.map((a: { label: string }) => a.label)).toEqual(["Edit", "Delete", "All todos"]);
+	});
+
+	it("refuses a stale view, and deletes only after a yes", async () => {
+		const h = await setup();
+		await h.call({ action: "create", subject: "Old" });
+		const stale = await h.action(1, "Done");
+		await h.call({ action: "update", id: 1, status: "in_progress" });
+		await h.command(stale);
+		expect(h.note()).toBe("Todo #1 changed since it was shown; open it again.");
+		expect(h.pi.appendEntry).not.toHaveBeenCalled();
+		h.ui.confirm = async () => false;
+		await h.command("delete 1");
+		expect(h.pi.appendEntry).not.toHaveBeenCalled();
+		h.ui.confirm = async () => true;
+		await h.command("delete 1");
+		expect(h.tasks()[0]).toMatchObject({ status: "deleted" });
+		await h.command("start 1");
+		expect(h.note()).toBe("Todo #1 is no longer on the list.");
+	});
+
+	it("re-reads the task after a question", async () => {
+		const h = await setup();
+		await h.call({ action: "create", subject: "Old" });
+		h.ui.confirm = async () => { await h.call({ action: "clear" }); await h.call({ action: "create", subject: "New" }); return true; };
+		await h.command(await h.action(1, "Delete"));
+		expect(h.note()).toBe("Todo #1 changed since it was shown; open it again.");
+		expect(h.pi.appendEntry).not.toHaveBeenCalled();
+	});
+
+	it("waits while the agent's own todo result is unsaved", async () => {
+		const h = await setup();
+		await h.call({ action: "create", subject: "Busy" });
+		await h.fire("tool_execution_start", { toolName: "todo" });
+		await h.command("start 1");
+		expect(h.note()).toBe("The agent is updating todos; try again in a moment.");
+		await h.fire("turn_end", {});
+		await h.command("start 1");
+		expect(h.tasks()[0]).toMatchObject({ status: "in_progress" });
+	});
+
+	it("keeps inherited work read only", async () => {
+		const h = await setup();
+		await h.call({ action: "apply", goal: "Ship", items: [{ subject: "Theirs" }] });
+		const state = getState("test-session");
+		replaceState("test-session", { ...state, execution: { ...state.execution!, originSession: "parent" } });
+		expect((await h.view("show 1")).actions.map((a: { label: string }) => a.label)).toEqual(["All todos"]);
+		await h.command("done 1");
+		expect(h.note()).toBe("Inherited todos are read only until the agent takes them up.");
 	});
 });

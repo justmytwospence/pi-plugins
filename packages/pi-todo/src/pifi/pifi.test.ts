@@ -117,6 +117,14 @@ describe("execution entries", () => {
 });
 
 describe("contract v2", () => {
+  it("follows the entries a /todos update saves", () => {
+    const { ctx, panels } = makeCtx();
+    const task = { id: 1, subject: "Next", status: "completed" };
+    adapter.onEntry({ type: "custom", customType: "pi-todo:seed:v2", data: { action: "update", params: { action: "update", id: 1 }, tasks: [task], nextId: 2 } }, ctx);
+    expect(ctx.state.get("items")).toEqual([{ title: "Next", status: "completed" }]);
+    expect(panels).toHaveLength(1);
+  });
+
   const V2 = ["tool.views.v1", "ui.nodes.v2", "adapter.trackers.v1", "interaction.kinds.v1"];
   const tasks = [
     { id: 1, subject: "Write the tests", activeForm: "writing tests", status: "in_progress" },

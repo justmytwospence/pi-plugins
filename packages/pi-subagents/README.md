@@ -139,6 +139,9 @@ An optional widget above the editor, off by default (`"widget": "background"` fo
 | `/subagents <id>` | open one run directly (id or unique prefix) |
 | `/subagents stop <id>` | stop a running run (with no id, the only running one) |
 | `/subagents stop all` | stop every running run |
+| `/subagents show <id>` | open a run (in PiFi: its result or recent activity, with its controls) |
+| `/subagents steer <id> [message]` | send a running run a message; asks for it when omitted |
+| `/subagents resume <id>` | continue a stopped or lost run in the background |
 | `/subagents stats [all]` | delegation stats for this session, or with `all` (or `--all`) for every session under `~/.pi/agent/sessions` (`$PI_CODING_AGENT_DIR/sessions`), the latest record per run id |
 
 `stats` shows the number of runs, the share of runs by where the model came from (`explicit`: the call's `model`; `profile`: the role's profile or agent file; `tier`: the automatic tier pick; `default`: the parent's model; `unknown`: records from before the source was kept), per role the runs with median and total cost, per model the runs and median cost per turn, the failed runs (and how many hit the rate limit) and the total cost. Each run's record carries `source: { model, thinking }` (thinking is `explicit`, `profile`, `jev` or `default`). The tool asks the main agent to pass a role and leave `model` and `thinking` empty unless the user pins them or the task requires a deliberate override; `stats` shows each model's provenance.

@@ -44,7 +44,7 @@ import { transcriptCheckpoint } from "./transcript-contract.ts";
 import { WORKING_MESSAGE_EVENT } from "./working-message.ts";
 import { declareReadOnlyCalls } from "./read-only-call.ts";
 import { SUBAGENTS_RUN_CHANNEL, type SubagentsRunRequest } from "./subagents-run-contract.ts";
-import { onWebCommand, section, table as webTable, text as webText } from "./pifi-web.ts";
+import { onWebCommand, runsWebView, runWebView, section, table as webTable, text as webText } from "./pifi-web.ts";
 import { routedModel } from "./routed-model.ts";
 
 const finalReport = <T extends { details?: object }>(value: T, id: string) =>
@@ -391,6 +391,38 @@ export function savedOutput(run: Run): string {
 export function resumable(state: Pick<ChildState, "status" | "error">): boolean {
   return state.status === "stopped" || state.status === "lost" || (state.status === "failed" && isRateLimit(state.error));
 }
+
+/** The hint a refused steer or stop ends with. */
+const resumeHint = (run: Run): string => (resumable(run.state) ? ` action=resume with id ${run.id} continues it in a new run.` : "");
+
+/** Why a run this runtime does not hold cannot be steered or stopped. */
+const notRunningHere = (run: Run): Error => new Error(`Run ${run.id} is not running in this session (${run.state.status}); its record can be read with status or result.${resumeHint(run)}`);
+
+/** Sends a running run a message (the tool's and `/subagents steer`). Throws why it cannot. */
+function steerRun(run: Run, message: string | undefined): void {
+  if (!message?.trim()) throw new Error("steer needs `message`.");
+  if (!run.child?.steer(message)) throw new Error(`Run ${run.id} is ${run.state.status}; only running runs can be steered.${resumeHint(run)}`);
+}
+
+/** The call that continues a stopped or lost run as a new one: same agent, model, thinking and folder. */
+function resumeCall(old: Run) {
+  if (old.child && old.state.status === "running") throw new Error(`Run ${old.id} is still running; steer it instead.`);
+  if (!resumable(old.state)) throw new Error(`Run ${old.id} is ${old.state.status}; only a stopped or lost run can be resumed (or one that failed on the rate limit).`);
+  return {
+    action: "run",
+    task: resumeTask(old.task, old.conversation.messages),
+    label: `${runLabel(old).replace(/ \(resumed\)$/u, "")} (resumed)`,
+    agent: old.agent,
+    model: old.model,
+    thinking: old.thinking,
+    ...(old.cwd ? { cwd: old.cwd } : {}),
+    async: old.async,
+  };
+}
+
+/** How much of a running run's transcript, and of an ended run's reply, its web view shows. */
+const VIEW_LOG_CHARS = 6_000;
+const VIEW_RESULT_CHARS = 12_000;
 
 /** Whether a subagent call only reads: action=status or result (run is the default action). */
 export function subagentCallReadOnly(input: Record<string, unknown>): boolean {
@@ -1517,19 +1549,7 @@ export default function subagents(pi: ExtensionAPI) {
         if (action === "resume") {
           const found = findRun(params.id, ctx);
           if (!found) throw new Error(`No run ${params.id ?? "(missing id)"}. Use action=status to list runs.`);
-          const old = found.run;
-          if (old.child && old.state.status === "running") throw new Error(`Run ${old.id} is still running; steer it instead.`);
-          if (!resumable(old.state)) throw new Error(`Run ${old.id} is ${old.state.status}; only a stopped or lost run can be resumed (or one that failed on the rate limit).`);
-          params = {
-            action: "run",
-            task: resumeTask(old.task, old.conversation.messages),
-            label: `${runLabel(old).replace(/ \(resumed\)$/u, "")} (resumed)`,
-            agent: old.agent,
-            model: old.model,
-            thinking: old.thinking,
-            ...(old.cwd ? { cwd: old.cwd } : {}),
-            async: old.async,
-          };
+          params = resumeCall(found.run) as typeof params;
           action = "run";
         }
 
@@ -1542,13 +1562,9 @@ export default function subagents(pi: ExtensionAPI) {
           const found = findRun(params.id, ctx);
           if (!found) throw new Error(`No run ${params.id ?? "(missing id)"}. Use action=status to list runs.`);
           const { run } = found;
-          const resumeHint = resumable(run.state) ? ` action=resume with id ${run.id} continues it in a new run.` : "";
-          if ((action === "steer" || action === "stop") && !found.live) {
-            throw new Error(`Run ${run.id} is not running in this session (${run.state.status}); its record can be read with status or result.${resumeHint}`);
-          }
+          if ((action === "steer" || action === "stop") && !found.live) throw notRunningHere(run);
           if (action === "steer") {
-            if (!params.message?.trim()) throw new Error("steer needs `message`.");
-            if (!run.child?.steer(params.message)) throw new Error(`Run ${run.id} is ${run.state.status}; only running runs can be steered.${resumeHint}`);
+            steerRun(run, params.message);
             return { content: [{ type: "text", text: `Steered ${run.id}.` }], details: { mode: "single", runs: [view(run)] } as Details };
           }
           if (action === "stop") {
@@ -1945,8 +1961,21 @@ export default function subagents(pi: ExtensionAPI) {
   });
 
   // PiFi's web app shows the runs and stats as views instead of the TUI list.
-  onWebCommand(pi, ["subagents"], (_n, args) => args === "" || /^stats(\s+(all|--all))?$/u.test(args), (_n, args, ctx) => {
+  onWebCommand(pi, ["subagents"], (_n, args) => args === "" || /^stats(\s+(all|--all))?$/u.test(args) || /^show\s+\S+$/u.test(args), (_n, args, ctx) => {
     const usdText = (v: number | undefined) => (v === undefined ? "-" : `$${v.toFixed(2)}`);
+    if (args.startsWith("show")) {
+      const found = findRun(args.split(/\s+/u)[1], ctx);
+      if (!found) return { title: "Subagent runs", body: webText("No such run in this session."), actions: [{ label: "Back to runs", command: "/subagents" }] };
+      const { run } = found;
+      const running = run.state.status === "running";
+      return runWebView(view(run), {
+        ...(running
+          ? { log: compactTranscript(run.conversation.messages, run.task, VIEW_LOG_CHARS) }
+          : { result: savedOutput(run).slice(0, VIEW_RESULT_CHARS) }),
+        steer: found.live && running && Boolean(run.child),
+        resume: resumable(run.state) && recordedOnBranch(ctx, run.id),
+      });
+    }
     if (args.startsWith("stats")) {
       const all = /\b(all|--all)\b/u.test(args);
       const records = all
@@ -1964,21 +1993,73 @@ export default function subagents(pi: ExtensionAPI) {
         actions: [{ label: "Back to runs", command: "/subagents" }],
       };
     }
-    const views = allRuns(ctx).map((e) => e.view);
-    const body = views.length
-      ? webTable(["Run", "Status", "Label", "Agent", "Model", "Turns", "Cost"], views.map((v) => [v.id.slice(0, 8), v.status, runLabel(v), v.agent, v.model, String(v.turns), usdText(v.cost)]))
-      : webText("No subagent runs in this session.");
-    const actions = views
-      .filter((v) => v.status === "running")
-      .map((v) => ({ label: `Stop ${v.id.slice(0, 8)}`, command: `/subagents stop ${v.id}`, tone: "danger" as const }));
-    actions.push({ label: "Stats", command: "/subagents stats" } as never, { label: "Stats (all sessions)", command: "/subagents stats all" } as never);
-    return { title: "Subagent runs", body, actions };
+    return runsWebView(allRuns(ctx).map((e) => e.view));
   });
 
+  /** Whether the current branch records this run; a resume starts new work from that record. */
+  const recordedOnBranch = (ctx: Pick<ExtensionContext, "sessionManager">, id: string): boolean =>
+    ((ctx.sessionManager.getBranch() ?? []) as Array<{ type?: string; customType?: string; data?: { id?: unknown } }>).some((e) => e.type === "custom" && e.customType === RUN_ENTRY && e.data?.id === id);
+
+  /** Whether this runtime still serves the session a command came from (it may change while a dialog is open). */
+  const owns = (ctx: Pick<ExtensionContext, "sessionManager">): boolean => live && boundSessionKey !== undefined && sessionKey(ctx.sessionManager) === boundSessionKey;
+  const resuming = new Set<string>();
+
+  /** `/subagents steer <id> [message]`: asks for the message when none came, then reads the run again. */
+  const steerCommand = async (ref: string | undefined, message: string, ctx: ExtensionContext) => {
+    const running = () => {
+      const found = owns(ctx) ? findRun(ref, ctx) : undefined;
+      if (!found) throw new Error(`No run ${ref ?? "(missing id)"} in this session.`);
+      if (!found.live) throw notRunningHere(found.run);
+      if (!found.run.child || found.run.state.status !== "running") throw new Error(`Run ${found.run.id} is ${found.run.state.status}; only running runs can be steered.`);
+      return found.run;
+    };
+    try {
+      let run = running();
+      let text: string | undefined = message;
+      if (!text.trim()) {
+        text = await ctx.ui.input(`Message for ${runLabel(run)} (${run.id})`, "What should it do differently?");
+        if (!text?.trim()) return;
+        run = running();
+      }
+      steerRun(run, text);
+      ctx.ui.notify(`Steered ${runLabel(run)} (${run.id}).`, "info");
+    } catch (error) {
+      ctx.ui.notify(error instanceof Error ? error.message : String(error), "warning");
+    }
+  };
+
+  /** `/subagents resume <id>`: the tool's resume, started in the background for the user. */
+  const resumeCommand = async (ref: string | undefined, ctx: ExtensionContext) => {
+    const found = owns(ctx) ? findRun(ref, ctx) : undefined;
+    if (!found || !recordedOnBranch(ctx, found.run.id)) return ctx.ui.notify(`No run ${ref ?? "(missing id)"} on this branch.`, "warning");
+    const { id } = found.run;
+    if (!runTool) return ctx.ui.notify("Subagents cannot be started in this session.", "warning");
+    if (resuming.has(id)) return ctx.ui.notify(`Run ${id} is already being resumed.`, "warning");
+    resuming.add(id);
+    try {
+      const result = await runTool(`command-${randomUUID()}`, { ...resumeCall(found.run), async: true }, undefined, undefined, ctx);
+      const started = (result.details as Details | undefined)?.runs?.[0];
+      ctx.ui.notify(`Resumed ${id}${started ? ` as ${started.id}` : ""} in the background; its result arrives as a message.`, "info");
+    } catch (error) {
+      ctx.ui.notify(error instanceof Error ? error.message : String(error), "warning");
+    } finally {
+      resuming.delete(id);
+    }
+  };
+
   pi.registerCommand("subagents", {
-    description: "Browse this session's subagent runs and view their conversations (/subagents [id], /subagents stop [id|all], /subagents stats [all])",
+    description: "Browse this session's subagent runs and view their conversations (/subagents [id], /subagents show|steer|resume <id>, /subagents stop [id|all], /subagents stats [all])",
     handler: async (args, ctx) => {
       const [verb, target] = args.trim().split(/\s+/u);
+      if (verb === "steer") return steerCommand(target, args.trim().replace(/^steer\s*\S*\s*/u, ""), ctx);
+      if (verb === "resume") return resumeCommand(target, ctx);
+      if (verb === "show") {
+        const found = findRun(target, ctx);
+        if (!found) return ctx.ui.notify(`No single run matches "${target ?? ""}".`, "warning");
+        if (ctx.mode === "tui") return fleet.show(ctx.ui, found.run);
+        const v = view(found.run);
+        return ctx.ui.notify(`${v.id}  ${v.status}  ${runLabel(v)} · ${v.agent}\n\n${savedOutput(found.run).slice(0, 2_000) || "(no output yet)"}`, "info");
+      }
       if (verb === "stats") {
         const all = args.split(/\s+/u).some((a) => a === "all" || a === "--all");
         const records = all
@@ -1991,11 +2072,21 @@ export default function subagents(pi: ExtensionAPI) {
       }
       if (verb === "stop") {
         const running = [...runs.values()].filter((r) => r.child && r.state.status === "running");
-        const chosen = target === "all" || (!target && running.length === 1) ? running : target ? running.filter((r) => r.id.startsWith(target)) : [];
+        const ask = /\s--ask$/u.test(args.trimEnd());
+        const wanted = target === "--ask" ? undefined : target;
+        let chosen = wanted === "all" || (!wanted && running.length === 1) ? running : wanted ? running.filter((r) => r.id.startsWith(wanted)) : [];
         if (!chosen.length) {
           const which = running.map((r) => `${r.id} ${runLabel(r)} · ${r.agent}`).join(", ");
-          ctx.ui.notify(!running.length ? "No subagents are running." : target ? `No running run matches "${target}". Running: ${which}.` : `Say which: /subagents stop <id> or all. Running: ${which}.`, "info");
+          ctx.ui.notify(!running.length ? "No subagents are running." : wanted ? `No running run matches "${wanted}". Running: ${which}.` : `Say which: /subagents stop <id> or all. Running: ${which}.`, "info");
           return;
+        }
+        if (ask) {
+          const names = chosen.map((r) => `${runLabel(r)} · ${r.agent} (${r.id})`);
+          if (!(await ctx.ui.confirm(chosen.length === 1 ? `Stop ${names[0]}?` : `Stop ${chosen.length} subagents?`, names.join("\n")))) return;
+          if (!owns(ctx)) return ctx.ui.notify("The session changed; nothing stopped.", "warning");
+          // Only what the question listed, and only what is still running.
+          chosen = chosen.filter((r) => runs.get(r.id) === r && r.child && r.state.status === "running");
+          if (!chosen.length) return ctx.ui.notify("Already ended; nothing stopped.", "info");
         }
         for (const r of chosen) r.child?.stop();
         ctx.ui.notify(`Stopping ${chosen.map((r) => `${runLabel(r)} · ${r.agent} (${r.id})`).join(", ")}.`, "info");
