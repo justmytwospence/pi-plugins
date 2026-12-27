@@ -48,6 +48,11 @@ jobs:
           version: ${{ env.PNPM_VERSION }}
           package_json_file: ${{ env.PIFI_DIR }}/package.json
       - run: npm install -g @earendil-works/pi-coding-agent@${{ matrix.pi }}
+      # Match a provisioned host: the file picker uses fd to find nested paths.
+      - run: |
+          sudo apt-get update && sudo apt-get install -y fd-find ripgrep
+          ln -s "$(command -v fdfind)" "$RUNNER_TEMP/fd"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
       - run: |
           npm ci
           # The host cases load whatever the root manifest ships, so install all of it.
