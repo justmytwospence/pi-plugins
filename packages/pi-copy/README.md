@@ -97,6 +97,12 @@ A line Pi wrapped to fit the screen counts as one line for whole-line yanks, sea
 
 Outside fullscreen mode (`tuiMode: "regular"`, where the terminal's own scrollback and copy mode work), it falls back to the session's text, marked `(session text)`. The snapshot does not follow output that arrives while it is open.
 
+## In PiFi
+
+While a [PiFi](https://github.com/justmytwospence/pifi) host that takes typed dialogs is attached, `/yank` and `/copy-mode` also ask its clients, beside the terminal view: a query over a list, up to 50 matching pieces, then the whole piece. `/yank` searches its Suggested or All list. `/copy-mode` searches the same transcript snapshot as the terminal view, with the same pattern rules as `/`, over everything or only your prompts, replies, tool calls and shell commands, or errors; a piece is one message, tool call or shell command as displayed.
+
+The client copies with its own clipboard; the host's is untouched. **Add to draft** appends the whole piece to Pi's editor draft without sending it. The first side to finish closes the other. Only this session's text is sent, never earlier searches. The shortcuts, and `/` and `?` in pi-vim, open the terminal view alone. Without such a host nothing changes.
+
 ## Mouse selection
 
 In fullscreen mode Pi draws every row itself, so a drag used to copy a line break wherever the pane ran out of columns. With pi-copy, Pi's own mouse selection copies wrapped lines whole, at any pane width. Real line breaks, blank lines and indentation stay.

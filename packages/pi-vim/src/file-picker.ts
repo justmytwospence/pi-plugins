@@ -202,6 +202,31 @@ export function score(label: string, term: string): number | undefined {
   return total;
 }
 
+/** Merge each source's entries for a term, best first. */
+function rank(sources: Source[], lists: string[][], term: string, recentFirst: boolean): Match[] {
+  const ranked: { match: Match; score: number; order: number }[] = [];
+  const seen = new Set<string>();
+  sources.forEach((source, order) => {
+    for (const entry of lists[order] ?? []) {
+      const abs = join(source.root, entry); // keeps a directory's trailing slash
+      if (seen.has(abs)) continue;
+      seen.add(abs);
+      const label = source.prefix + entry;
+      const value = term ? score(label, term) : 0;
+      if (value !== undefined) ranked.push({ match: { label, abs }, score: value, order });
+    }
+  });
+  // Best score first; ties go to the project, then to shorter paths.
+  if (term && !recentFirst) ranked.sort((a, b) => a.score - b.score || a.order - b.order || a.match.label.length - b.match.label.length);
+  return ranked.slice(0, 500).map((r) => r.match);
+}
+
+/** The project's own matches for a term, relative to `cwd`; the term never names another directory. */
+export async function projectMatches(cwd: string, term: string, lister: Lister = defaultLister): Promise<string[]> {
+  const entries = await lister(cwd, true);
+  return rank([{ root: cwd, prefix: "", project: true }], [entries], term, false).map((match) => match.label);
+}
+
 export class FilePicker implements Component, Focusable {
   focused = true;
   private input = new Input({ prompt: "file: " });
@@ -280,21 +305,7 @@ export class FilePicker implements Component, Focusable {
 
   private apply(sources: Source[], lists: string[][], term: string): void {
     this.loading = false;
-    const ranked: { match: Match; score: number; order: number }[] = [];
-    const seen = new Set<string>();
-    sources.forEach((source, order) => {
-      for (const entry of lists[order] ?? []) {
-        const abs = join(source.root, entry); // keeps a directory's trailing slash
-        if (seen.has(abs)) continue;
-        seen.add(abs);
-        const label = source.prefix + entry;
-        const value = term ? score(label, term) : 0;
-        if (value !== undefined) ranked.push({ match: { label, abs }, score: value, order });
-      }
-    });
-    // Best score first; ties go to the project, then to shorter paths.
-    if (term && !this.recentFirst) ranked.sort((a, b) => a.score - b.score || a.order - b.order || a.match.label.length - b.match.label.length);
-    this.matches = ranked.slice(0, 500).map((r) => r.match);
+    this.matches = rank(sources, lists, term, this.recentFirst);
     this.selected = 0;
   }
 

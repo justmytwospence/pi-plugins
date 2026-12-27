@@ -12,10 +12,13 @@ import { loadConfig } from "./config.ts";
 import { whileBlocked } from "./herdr.ts";
 import { type JevConfig, askJev } from "./jev.ts";
 import { SYSTEM1_CHANGED, getSystem1RoutingKey, installSystem1Notifications, provenanceOf, resolveSystem1Target } from "./system1.js";
-import { Picker, type PickerModel } from "./picker.ts";
+import { Picker, type PickerModel, matchSegments } from "./picker.ts";
+import { remotePresent } from "./pifi-present.ts";
+import { pickRemotely } from "./remote.ts";
 import { DEFAULT_RANK, type Judged, type RankSettings, chronological, piecesToJudge, rankQuestions, rankState, readJudgments, suggested } from "./rank.ts";
-import { type Segment, extractSegments, segmentKey } from "./segments.ts";
+import { type Segment, extractSegments, preview, segmentKey } from "./segments.ts";
 import { clip, messageText } from "./transcript.ts";
+import { copyModeSource } from "./copy-mode/pieces.ts";
 import { type Snapshot, snapshotSession, snapshotTranscript } from "./copy-mode/snapshot.ts";
 import { CopyModeView } from "./copy-mode/view.ts";
 import { installSelection } from "./fullscreen-selection.ts";
@@ -51,6 +54,12 @@ export const DEFAULT_CONFIG: CopyConfig = {
   nativeSelection: true,
 };
 
+/** Add text after whatever is already drafted; nothing is submitted. */
+function appendDraft(ctx: ExtensionContext, text: string): void {
+  const draft = ctx.ui.getEditorText();
+  ctx.ui.setEditorText(draft ? `${draft}${/\s$/.test(draft) ? "" : " "}${text}` : text);
+}
+
 export default function piCopy(pi: ExtensionAPI) {
   installSystem1Notifications(pi);
   // Cache partitions use the chain and actual configured target, not a reported model version.
@@ -72,7 +81,8 @@ export default function piCopy(pi: ExtensionAPI) {
   };
   pi.events.on(SYSTEM1_CHANGED, () => { syncTarget(); });
 
-  const open = async (ctx: ExtensionContext) => {
+  /** `command` marks /yank, the only route a PiFi client has; the shortcut stays in the terminal. */
+  const open = async (ctx: ExtensionContext, command = false) => {
     if (ctx.mode !== "tui") {
       ctx.ui.notify("/yank needs the interactive terminal UI.", "warning");
       return;
@@ -130,17 +140,50 @@ export default function piCopy(pi: ExtensionAPI) {
     });
 
     let chosen: Segment | undefined;
+    const present = command ? remotePresent(pi) : undefined;
+    const remote = new AbortController();
+    // A piece a client adds to the draft; the client copies with its own clipboard.
+    let added: string | undefined;
     try {
       chosen = await whileBlocked(pi.events, "Yank picker", () =>
         ctx.ui.custom<Segment | undefined>((tui, theme, keybindings, done) => {
-          picker = new Picker(model(valid ? state : "unavailable"), theme as never, () => tui.requestRender(), done, keybindings, () => { syncTarget(); });
+          let closed = false;
+          const close = (segment: Segment | undefined) => {
+            if (closed) return;
+            closed = true;
+            remote.abort("terminal");
+            done(segment);
+          };
+          picker = new Picker(model(valid ? state : "unavailable"), theme as never, () => tui.requestRender(), close, keybindings, () => { syncTarget(); });
+          if (present) {
+            void pickRemotely(present, {
+              id: "yank",
+              title: "Copy from this session",
+              placeholder: "Blank lists everything",
+              lists: [
+                { value: "suggested", label: "Suggested", pieces: () => model(state).suggested },
+                { value: "all", label: "All, newest first", pieces: () => model(state).all },
+              ],
+              match: matchSegments,
+              label: (segment) => `${segment.kind} · ${preview(segment)}`,
+            }, remote.signal).then((text) => {
+              if (remote.signal.aborted || closed) return;
+              added = text;
+              close(undefined);
+            }, () => { /* the terminal picker stays in charge */ });
+          }
           return picker;
         }),
       );
     } finally {
       open = false;
+      remote.abort("terminal");
       controller.abort();
       rankings.delete(invalidate);
+    }
+    if (added !== undefined) {
+      appendDraft(ctx, added);
+      return;
     }
     if (!chosen) return;
     try {
@@ -156,8 +199,11 @@ export default function piCopy(pi: ExtensionAPI) {
   let copyModeOpen = false;
   let releaseSelection: (() => void) | undefined;
 
-  /** Copy mode over the whole transcript; `search` opens it with the search line active. */
-  const openCopyMode = async (ctx: ExtensionContext, search?: "forward" | "backward") => {
+  /**
+   * Copy mode over the whole transcript; `search` opens it with the search line active and
+   * `command` marks /copy-mode, the only route a PiFi client has.
+   */
+  const openCopyMode = async (ctx: ExtensionContext, search?: "forward" | "backward", command = false) => {
     if (ctx.mode !== "tui") {
       ctx.ui.notify("Copy mode needs the interactive terminal UI.", "warning");
       return;
@@ -165,22 +211,39 @@ export default function piCopy(pi: ExtensionAPI) {
     if (copyModeOpen) return;
     copyModeOpen = true;
     let snap: Snapshot | undefined;
+    const present = command ? remotePresent(pi) : undefined;
+    const remote = new AbortController();
+    let added: string | undefined;
     try {
       const result = await ctx.ui.custom<{ row: number } | undefined>((tui, theme, _keys, done) => {
+        let closed = false;
+        const close = (r?: { row: number }) => {
+          if (closed) return;
+          closed = true;
+          remote.abort("terminal");
+          done(r);
+        };
         const width = (tui as { terminal?: { columns?: number } }).terminal?.columns ?? 80;
         snap = snapshotTranscript(tui, width, { userWords: collectUserWords(pi.events) }) ?? snapshotSession(ctx.sessionManager.getBranch(), width);
+        const captured = snap;
+        if (present) {
+          void pickRemotely(present, copyModeSource(() => captured), remote.signal).then((text) => {
+            if (remote.signal.aborted || closed) return;
+            added = text;
+            close();
+          }, () => { /* the terminal view stays in charge */ });
+        }
         return new CopyModeView(snap, theme as never, () => (tui as { terminal?: { rows?: number } }).terminal?.rows ?? 24, {
           copy: (text) => copyToClipboard(text),
-          insert: (text) => {
-            const draft = ctx.ui.getEditorText();
-            ctx.ui.setEditorText(draft ? `${draft}${/\s$/.test(draft) ? "" : " "}${text}` : text);
-          },
-          done: (r) => done(r),
+          insert: (text) => appendDraft(ctx, text),
+          done: close,
           requestRender: () => tui.requestRender(),
         }, { search });
       }, FULL_SCREEN as never);
-      if (result && snap?.scrollTo) snap.scrollTo(result.row);
+      if (added !== undefined) appendDraft(ctx, added);
+      else if (result && snap?.scrollTo) snap.scrollTo(result.row);
     } finally {
+      remote.abort("terminal");
       copyModeOpen = false;
     }
   };
@@ -197,7 +260,7 @@ export default function piCopy(pi: ExtensionAPI) {
     description: "Vim-style copy mode over the whole transcript: / search, n/N, v/y yank, f hints, [[ ]] jumps",
     handler: async (args, ctx) => {
       const arg = args.trim();
-      await openCopyMode(ctx, arg === "/" ? "forward" : arg === "?" ? "backward" : undefined);
+      await openCopyMode(ctx, arg === "/" ? "forward" : arg === "?" ? "backward" : undefined, true);
     },
   });
 
@@ -267,7 +330,7 @@ export default function piCopy(pi: ExtensionAPI) {
     description: "Pick something from this session to copy: replies, code, commands, paths, URLs",
     handler: async (args, ctx) => {
       if (args.trim()) { ctx.ui.notify("Usage: /yank", "warning"); return; }
-      await open(ctx);
+      await open(ctx, true);
     },
   });
 

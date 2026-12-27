@@ -35,6 +35,11 @@ const BADGE: Record<Segment["kind"], string> = {
   paragraph: "text",
 };
 
+/** The picker's filtering, shared with the remote search. */
+export function matchSegments(base: readonly Segment[], query: string): Segment[] {
+  return query ? fuzzyFilter([...base], query, (s) => `${BADGE[s.kind]} ${s.text}`) : [...base];
+}
+
 const VISIBLE_ROWS = 12;
 const PREVIEW_LINES = 14;
 
@@ -69,7 +74,7 @@ export class Picker {
   /** The rows on the current tab, filtered. */
   items(): Segment[] {
     const base = this.tab === "suggested" ? this.model.suggested : this.model.all;
-    return this.query ? fuzzyFilter(base, this.query, (s) => `${BADGE[s.kind]} ${s.text}`) : base;
+    return this.query ? matchSegments(base, this.query) : base;
   }
 
   /** New ranking: reorder, keeping the cursor on the piece you moved to (or at the top). */

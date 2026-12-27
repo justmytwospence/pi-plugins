@@ -15,6 +15,7 @@ import {
 } from "./default-mode.ts";
 import { installMainScreenDoRenderPatch, isLazyProxyTui } from "../utils/fullscreen-detect.ts";
 import { showCcstylePanel } from "../config/panel.ts";
+import { remotePresent } from "../pifi-present.ts";
 import {
 	config,
 	formatConfigStatus,
@@ -173,6 +174,7 @@ export default function (
 						{ applyStyleMode, refreshCurrentTranscript },
 						hooks.toolGrouping,
 						compactThinking,
+						remotePresent(pi),
 					);
 				} else {
 					applyStyleMode(arg as CompactStyleMode, ctx, hooks.toolGrouping);

@@ -27,6 +27,10 @@ The picker is always a search field: printable keys, including `j` and `k`, go i
 
 Because the filter is a text field, Ctrl+U and Ctrl+D keep text meanings: Ctrl+U clears the query, and Ctrl+D is delete-forward at the end of the query, which has nothing to delete. Neither scrolls the list. Backspace removes the last character; a bracketed paste goes into the filter with control characters replaced by spaces. Preview length is limited, but copying uses the selected piece's text, not the truncated preview. Extracted commands can omit shell prompts, and code pieces omit their enclosing fences: inspect the selected kind rather than assuming every piece is a byte-for-byte message copy.
 
+## In PiFi
+
+While a PiFi host that takes typed dialogs is attached, `/yank` also asks its clients, beside the terminal picker: a query over the Suggested or All list, up to 50 matching pieces, then the whole piece. The client copies with its own clipboard from that code block; the host's clipboard is untouched. **Add to draft** appends the piece to Pi's editor draft (not the client's own message box) without sending it. The first side to finish closes the other. The `/copy-mode` command has the same remote controls, with a transcript filter. Terminal shortcuts, mouse selection and your past searches stay local.
+
 ## Copy mode
 
 `/copy-mode` (or `alt+s`, or `/` and `?` in pi-vim's idle Normal mode) opens a vim-style copy mode over the whole fullscreen transcript, like herdr's or tmux's copy mode. Those only see the screen, while this one covers the history above it. It takes a snapshot of every rendered transcript line, folded tool output as folded, and opens where you were looking. Esc clears the search highlights, then closes; `q` closes.

@@ -11,7 +11,7 @@ plugin: pi-history-search
 - **Controls:** Ctrl+R or `/history-search` opens the picker; configured native history actions browse prefixes. Enter restores text; Escape/Ctrl+C cancels.
 - **Settings:** No plugin configuration. Bind Pi's `tui.editor.historyPrevious` and `tui.editor.historyNext` yourself; the plugin never rewrites keybindings or model-cycling settings.
 - **Requirements, cost & privacy:** Interactive terminal UI and focus inspection; no external executable, network, model call, credentials or inference cost. Reads user-message text from the active session branch, not other session files.
-- **Integrations & limits:** Independently usable; pi-vim and pi-select-nav are optional. Normal Ctrl+R remains Vim redo. Text only, no attachment restoration; terminal-operated picker, not a remote editable composer.
+- **Integrations & limits:** Independently usable; pi-vim and pi-select-nav are optional. Normal Ctrl+R remains Vim redo. Text only, no attachment restoration. [PiFi](#in-pifi) clients can search through `/history-search`.
 
 ## Enable
 
@@ -56,6 +56,10 @@ At the focused main prompt, press **Ctrl+R**, or run **`/history-search`** with 
 The compact picker temporarily replaces the normal prompt area through native custom UI, not a floating overlay. The conversation remains visible above it; the footer and Sidebar stay outside the picker. It uses the prompt area's width and at most 13 rows without blank padding, normally showing up to eight single-line previews (fewer on short terminals). Preview whitespace is flattened and terminal controls are stripped, but acceptance restores the complete original multiline text. Confirming with no matches does nothing. Cancellation preserves the full draft text, including long pasted content. Collapsed pastes are expanded while the picker is open so concurrent native dialogs cannot save dangling paste markers. Native editor restoration may reset the cursor and undo history; the original visual paste markers need not survive. A result is discarded if the session, branch leaf, editor or original draft has changed before it can be applied.
 
 An empty history reports `No prompts in this session yet.`. Non-TUI invocation reports that the interactive terminal UI is required. The picker is terminal-operated, like native tree navigation: remote clients must not treat its filter as an editable prompt composer. Use the terminal to type and select; this is not a model question or a remote form.
+
+## In PiFi
+
+While a PiFi host that takes typed dialogs is attached, `/history-search` also asks its clients, beside the terminal picker: a query, up to 50 matching prompts from the current branch, then the whole prompt, where the client's copy control uses its own clipboard. **Add to draft** appends it after what Pi's editor already holds (this is Pi's draft, not the client's own message box), and nothing is sent. The first side to finish closes the other; cancelling on a client closes the picker. Ctrl+R and prefix navigation stay in the terminal and show clients nothing.
 
 ## Prefix navigation and boundaries
 

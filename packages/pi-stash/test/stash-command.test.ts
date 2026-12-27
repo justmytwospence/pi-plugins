@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "vitest";
 import promptStash, { LEASE, STASH_KEY, STATUS_ID } from "../src/index.ts";
+import { promptId } from "../src/pifi/adapter.ts";
 import { harness } from "./harness.ts";
 
 const globals = globalThis as Record<symbol, unknown>;
@@ -53,6 +54,22 @@ test("/stash drop removes the newest, or the nth from the newest", async () => {
   await run("drop 1");
   expect(saved().at(-1)).toEqual({ version: 1, prompt: null });
   expect(s.status.get(STATUS_ID)).toBeUndefined();
+});
+
+test("/stash drop with an id drops that prompt wherever it is, or nothing", async () => {
+  const { s, run, saved } = await start();
+  for (const text of ["a", "b", "c"]) await run(`push ${JSON.stringify(text)}`);
+  s.notes.length = 0;
+  await run(`drop 1 #${promptId("b")}`); // the client saw b on top, before c was stashed
+  expect(saved().at(-1)).toMatchObject({ prompts: [{ text: "a" }, { text: "c" }] });
+  await run(`drop 9 #${promptId("a")}`);
+  expect(saved().at(-1)).toMatchObject({ prompt: { text: "c" } });
+  const writes = saved().length;
+  await run(`drop 1 #${promptId("b")}`);
+  expect(saved()).toHaveLength(writes);
+  expect(s.notes).toEqual([{ message: "pi-stash: that prompt is no longer stashed; nothing was dropped.", type: "warning" }]);
+  await run("drop 1 #zz");
+  expect(s.notes.at(-1)!.message).toBe("Usage: /stash drop [n]");
 });
 
 test("/stash drop refuses a number outside the stash", async () => {

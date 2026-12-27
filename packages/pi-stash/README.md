@@ -45,7 +45,7 @@ An unrecognized global stash can therefore be retained state from a retired copy
 
 ## PiFi
 
-The bundled PiFi adapter (`src/pifi/`) reads the stash from the plugin's structured state (`pifi.state.v1`, key `prompt-stash`), falling back to the `pi-stash.state` entries on older hosts. On PiFi clients with keyboard shortcuts, `ctrl+s` stashes the composer draft and shows a toast.
+The bundled PiFi adapter (`src/pifi/`) reads the stash from the plugin's structured state (`pifi.state.v1`, key `prompt-stash`), falling back to the `pi-stash.state` entries on older hosts. On PiFi clients with keyboard shortcuts, `ctrl+s` stashes the composer draft and shows a toast. **Load** puts a prompt into the composer and takes that prompt out of the stash. Its command names the prompt (`/stash drop <n> #<id>`), so if the terminal changed the stash meanwhile it still drops the same prompt, or nothing when it is gone; a repeated Load is refused. `/stash drop [n]` works as before.
 
 ## Load independently
 

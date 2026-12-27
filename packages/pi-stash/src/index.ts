@@ -39,6 +39,7 @@ import {
   type DraftTarget,
   type StashedPrompt,
 } from "./core.ts";
+import { promptId } from "./pifi/adapter.ts";
 import { detachPrompts, readStashState, serializeStash, STASH_ENTRY_TYPE, type PersistedStashState, type StashStack } from "./persistence.ts";
 
 /** Footer status key and text; pi-status-footer absorbs exactly this pair into its stash row. */
@@ -589,6 +590,7 @@ export default function promptStash(pi: ExtensionAPI): void {
 
   // For PiFi's stash chip: the terminal's Ctrl+S, as commands an adapter can run.
   pi.registerCommand("stash", {
+    // `drop n #id` is what the adapter sends: only that prompt is dropped, wherever it is by now.
     description: 'Prompt stash: push "<json string>", drop [n] (n = 1 is the newest)',
     getArgumentCompletions: (prefix: string) =>
       ["push", "drop"].filter((name) => name.startsWith(prefix)).map((name) => ({ value: name, label: name })),
@@ -619,12 +621,19 @@ export default function promptStash(pi: ExtensionAPI): void {
       }
       if (sub === "drop") {
         const n = rest.length === 0 ? 1 : Number(rest[0]);
-        if (rest.length > 1 || !Number.isInteger(n) || n < 1 || n > stash.entries.length) {
+        const id = /^#([0-9a-f]{16})$/u.exec(rest[1] ?? "")?.[1];
+        if (rest.length > (id ? 2 : 1) || !Number.isInteger(n) || n < 1 || (!id && n > stash.entries.length)) {
           ctx.ui.notify("Usage: /stash drop [n]", "warning");
           return;
         }
         const list = [...stash.entries];
-        list.splice(list.length - n, 1);
+        let at = list.length - n;
+        if (id && (at < 0 || promptId(list[at]!.text) !== id)) at = list.findLastIndex((entry) => promptId(entry.text) === id);
+        if (at < 0) {
+          ctx.ui.notify("pi-stash: that prompt is no longer stashed; nothing was dropped.", "warning");
+          return;
+        }
+        list.splice(at, 1);
         stash.load(list, stash.autoRestore);
         persist(state);
         updateStatus(state);

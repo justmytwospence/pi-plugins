@@ -2,6 +2,8 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { type Component, type TUI, getKeybindings, isKeyRelease, matchesKey } from "@earendil-works/pi-tui";
 import { PrefixHistory, sessionPrompts } from "./history.ts";
 import { HistoryPicker } from "./picker.ts";
+import { remotePresent } from "./pifi-present.ts";
+import { searchRemotely } from "./remote.ts";
 
 // Layout nodes are exposed through Pi's shared structural symbol. Avoid resolving
 // private SDK files: installed extensions only receive the public loader aliases.
@@ -161,7 +163,8 @@ export default function historySearch(pi: ExtensionAPI) {
     previous?.close?.();
   }
 
-  async function search(ctx: ExtensionContext) {
+  /** `command` marks /history-search, the only route a PiFi client has; keys stay in the terminal. */
+  async function search(ctx: ExtensionContext, command = false) {
     if (ctx.mode !== "tui") {
       ctx.ui.notify("Prompt history search requires the interactive terminal UI.", "warning");
       return;
@@ -182,6 +185,10 @@ export default function historySearch(pi: ExtensionAPI) {
     const pending: { close?: () => void } = {};
     opening = pending;
     let preClose: { text: string } | undefined;
+    const present = command ? remotePresent(pi) : undefined;
+    const remote = new AbortController();
+    // A prompt chosen on a client is added to the draft rather than replacing it.
+    let added: string | undefined;
     // Ordinary custom dialogs snapshot getText(), then restore with setText(),
     // clearing native paste storage. Keep this editor marker-free throughout
     // our interaction, not just at opening: external pastes must be expanded
@@ -241,17 +248,27 @@ export default function historySearch(pi: ExtensionAPI) {
         pending.close = () => close(undefined);
         const picker: HistoryPicker = new HistoryPicker(snapshot, draft.replace(/\s+/g, " "), theme, keys,
           () => ui.requestRender(), close, (width) => pickerHeight(ui, picker, width));
+        if (present) {
+          void searchRemotely(present, snapshot, remote.signal).then((text) => {
+            if (remote.signal.aborted || preClose) return;
+            added = text;
+            close(undefined);
+          }, () => { /* the terminal picker stays in charge */ });
+        }
         return picker;
       });
-      if (selected !== undefined && preClose?.text === draft && generation === currentGeneration
+      const next = selected ?? (added === undefined ? undefined
+        : draft ? `${draft}${/\s$/.test(draft) ? "" : "\n"}${added}` : added);
+      if (next !== undefined && preClose?.text === draft && generation === currentGeneration
         && ctx.sessionManager.getSessionId() === session && ctx.sessionManager.getLeafId() === leaf
         && focusedEditor() === editor && ctx.ui.getEditorText() === draft) {
-        ctx.ui.setEditorText(selected);
+        ctx.ui.setEditorText(next);
         tui?.requestRender();
       }
     } catch (error) {
       ctx.ui.notify(`history-search: ${error instanceof Error ? error.message : String(error)}`, "error");
     } finally {
+      remote.abort("terminal");
       releaseDraft();
       if (opening === pending) opening = undefined;
     }
@@ -264,7 +281,7 @@ export default function historySearch(pi: ExtensionAPI) {
         ctx.ui.notify("Usage: /history-search", "warning");
         return;
       }
-      await search(ctx);
+      await search(ctx, true);
     },
   });
 

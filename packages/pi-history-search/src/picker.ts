@@ -12,6 +12,12 @@ export interface PickerTheme {
 
 const VISIBLE = 8;
 
+/** The picker's matching: fuzzy, newest first among equals. Shared with the remote search. */
+export function matchPrompts(prompts: readonly string[], query: string): string[] {
+  // fuzzyFilter's stable score sort preserves recency on equal scores.
+  return query ? fuzzyFilter([...prompts], query, (text) => text) : [...prompts];
+}
+
 /** Display-only text: never return this in place of the original prompt. */
 function preview(text: string): string {
   return stripVTControlCharacters(text).replace(/\s+/gu, " ")
@@ -57,9 +63,7 @@ export class HistoryPicker implements Component, Focusable {
   }
 
   private filter(): void {
-    const query = this.input.getValue();
-    // fuzzyFilter's stable score sort preserves recency on equal scores.
-    this.matches = query ? fuzzyFilter(this.prompts, query, (text) => text) : [...this.prompts];
+    this.matches = matchPrompts(this.prompts, this.input.getValue());
     this.selected = 0;
   }
 

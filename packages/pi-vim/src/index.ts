@@ -25,6 +25,8 @@ import { EmbeddedEditor } from "./embedded-editor.ts";
 import { EX_BUILTIN_COMMAND_NAMES } from "./engine/modal-editor.ts";
 import { cancelModeChangeCommands } from "./engine/mode-change-command.ts";
 import { FilePicker } from "./file-picker.ts";
+import { remotePresent } from "./pifi-present.ts";
+import { pickFileRemotely } from "./remote.ts";
 import { MainEditor } from "./main-editor.ts";
 import { collectUserWords } from "./transcript-index.ts";
 import { scrollToCheckpoint } from "./transcript-viewport.ts";
@@ -216,6 +218,43 @@ export default function piVim(pi: ExtensionAPI) {
 
   pi.events.on(MODE_CHANGE_EVENT, (data) => {
     if (isForeignModeChange(data)) warnDuplicate(session?.ctx);
+  });
+
+  // Ctrl-X Ctrl-F as a command: the only route to the file picker from a PiFi client.
+  // Embedding harnesses drive the editor with a partial API, so commands are optional.
+  pi.registerCommand?.("insert-file", {
+    description: "Find a file and add its @mention to the draft",
+    handler: async (args, ctx) => {
+      if (args.trim()) return ctx.ui.notify("Usage: /insert-file", "warning");
+      if (ctx.mode !== "tui") return ctx.ui.notify("/insert-file needs the interactive terminal UI.", "warning");
+      const present = remotePresent(pi);
+      const remote = new AbortController();
+      let added: string | undefined;
+      try {
+        const picked = await ctx.ui.custom<string | undefined>((tui, theme, _keybindings, done) => {
+          let closed = false;
+          const close = (text: string | undefined) => {
+            if (closed) return;
+            closed = true;
+            remote.abort("terminal");
+            done(text);
+          };
+          if (present) {
+            void pickFileRemotely(present, ctx.cwd, remote.signal).then((text) => {
+              if (remote.signal.aborted || closed) return;
+              added = text;
+              close(undefined);
+            }, () => { /* the terminal picker stays in charge */ });
+          }
+          return new FilePicker(ctx.cwd, theme as never, () => tui.requestRender(), close);
+        });
+        const text = picked ?? added;
+        // Inserted at the cursor: what is already drafted stays, and nothing is submitted.
+        if (text !== undefined) ctx.ui.pasteToEditor(text);
+      } finally {
+        remote.abort("terminal");
+      }
+    },
   });
 
   pi.on("session_start", (_event, ctx) => {

@@ -1,9 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import adapter, {
   type AdapterContext,
   DRAFT_ID,
   parsePluginPrompts,
   parseStashEntry,
+  promptId,
   SHORTCUT_ID,
   TRACKER_ID,
 } from "../src/pifi/adapter.ts";
@@ -58,11 +59,11 @@ describe("stash PiFi adapter", () => {
       tracker: { count: "2", status: "idle", role: "control" },
     });
     expect(stash.node.children[0].rows).toEqual([
-      { title: "new", actions: [{ id: "load:1", label: "Load", tone: "primary", insert: "new" }] },
+      { title: "new", actions: [{ id: `load:1:${promptId("new")}`, label: "Load", tone: "primary", insert: "new" }] },
       {
         title: "old",
         meta: "2 lines",
-        actions: [{ id: "load:2", label: "Load", tone: "primary", insert: "old\nsecond line" }],
+        actions: [{ id: `load:2:${promptId("old\nsecond line")}`, label: "Load", tone: "primary", insert: "old\nsecond line" }],
       },
     ]);
     const older = makeCtx(V2);
@@ -89,9 +90,10 @@ describe("stash PiFi adapter", () => {
   it("runs /stash drop for Load and /stash push for a draft, as one escaped line", () => {
     const commands: string[] = [];
     const { ctx } = makeCtx(V3, commands);
-    adapter.onAction("load:2", undefined, ctx);
+    adapter.onEntry(entry(v2("a", "b")), ctx);
+    adapter.onAction(`load:2:${promptId("a")}`, undefined, ctx);
     adapter.onAction("push", { draft: 'line one\nline "two"' }, ctx);
-    expect(commands).toEqual(["/stash drop 2", '/stash push "line one\\nline \\"two\\""']);
+    expect(commands).toEqual([`/stash drop 2 #${promptId("a")}`, '/stash push "line one\\nline \\"two\\""']);
     expect(commands[1]).not.toContain("\n");
     adapter.onAction("push", { draft: "   " }, ctx);
     adapter.onAction("push", { draft: "x".repeat(15_001) }, ctx);
@@ -166,7 +168,53 @@ describe("plugin state and shortcut (plugin.state.v1, adapter.ui.v4)", () => {
     const { ctx } = makeCtx(V4, commands);
     expect(adapter.onAction("push", { draft: "hi" }, ctx)).toEqual({ message: "Draft stashed", tone: "success" });
     expect(adapter.onAction("push", { draft: " " }, ctx)).toEqual({ message: "The draft is empty", tone: "info" });
-    expect(adapter.onAction("load:1", undefined, ctx)).toEqual({ message: "Loaded into the prompt", tone: "info" });
-    expect(commands).toEqual(['/stash push "hi"', "/stash drop 1"]);
+    adapter.onPluginState("prompt-stash", state("a"), ctx);
+    expect(adapter.onAction(`load:1:${promptId("a")}`, undefined, ctx)).toEqual({ message: "Loaded into the prompt", tone: "info" });
+    expect(commands).toEqual(['/stash push "hi"', `/stash drop 1 #${promptId("a")}`]);
+  });
+
+  it("loads the prompt that was shown, wherever it is by now, and nothing once it is gone", () => {
+    const commands: string[] = [];
+    const { ctx } = makeCtx(V4, commands);
+    adapter.onPluginState("prompt-stash", state("a", "b"), ctx);
+    const shown = `load:1:${promptId("b")}`;
+    adapter.onPluginState("prompt-stash", state("a", "b", "c"), ctx);
+    expect(adapter.onAction(shown, undefined, ctx)).toMatchObject({ tone: "info" });
+    expect(commands).toEqual([`/stash drop 2 #${promptId("b")}`]);
+    adapter.onPluginState("prompt-stash", state("a", "c"), ctx);
+    for (const id of [shown, "load:1", "load:x", "load:"]) expect(adapter.onAction(id, undefined, ctx)).toMatchObject({ tone: "error" });
+    expect(commands).toHaveLength(1);
+  });
+
+  it("loads once until the stash changes, so equal texts can both be loaded", () => {
+    const commands: string[] = [];
+    const { ctx } = makeCtx(V4, commands);
+    adapter.onPluginState("prompt-stash", state("a", "a"), ctx);
+    const load = () => (adapter.onAction(`load:1:${promptId("a")}`, undefined, ctx) as { tone: string }).tone;
+    expect([load(), load()]).toEqual(["info", "error"]);
+    adapter.onEntry(entry(v2("a")), ctx); // saved, but the rows still show the plugin's older state
+    expect(load()).toBe("error");
+    adapter.onPluginState("prompt-stash", state("a"), ctx);
+    expect(load()).toBe("info");
+    expect(commands).toHaveLength(2);
+  });
+
+  it("lets a Load be tried again when its drop never showed", () => {
+    vi.useFakeTimers();
+    try {
+      const { ctx } = makeCtx(V4, []);
+      adapter.onPluginState("prompt-stash", state("a"), ctx);
+      const load = () => adapter.onAction(`load:1:${promptId("a")}`, undefined, ctx);
+      load();
+      expect(load()).toMatchObject({ tone: "error" });
+      vi.advanceTimersByTime(5_000);
+      expect(load()).toMatchObject({ tone: "info" });
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("gives different texts different ids", () => {
+    const texts = ["", "a", "b", "ab", "ba", "a ", "é", "a".repeat(20_000), `${"a".repeat(19_999)}b`];
+    expect(new Set(texts.map(promptId)).size).toBe(texts.length);
+    for (const text of texts) expect(promptId(text)).toMatch(/^[0-9a-f]{16}$/);
   });
 });

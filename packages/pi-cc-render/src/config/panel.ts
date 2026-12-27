@@ -8,6 +8,7 @@ import { getSettingsListTheme } from "@earendil-works/pi-coding-agent";
 import { Input, SettingsList, matchesKey, truncateToWidth } from "@earendil-works/pi-tui";
 import type { CompactThinkingController } from "../feature/compact-thinking.ts";
 import { applyStartupHeader, clearStartupHeader } from "../feature/shell/startup-header.ts";
+import type { Present } from "../pifi-present.ts";
 import type { ToolGroupingHooks } from "../renderer/tool/grouping.ts";
 import {
 	config,
@@ -38,6 +39,7 @@ import {
 	type DiffIndicatorMode,
 	type DiffViewMode,
 } from "./config.ts";
+import { editSettingsRemotely, type RemoteSection, type RemoteSetting } from "./remote.ts";
 
 /** Rendering side effects injected by the renderer; the panel itself does not touch rendering state. */
 export type CcstylePanelHooks = {
@@ -108,6 +110,19 @@ function featureToggleSetting(
 	};
 }
 
+function excludeCandidates(): string[] {
+	return [...new Set([...EXCLUDE_RENDERER_CANDIDATES, ...config.excludeRenderers])].sort((a, b) =>
+		a.localeCompare(b),
+	);
+}
+
+function setRendererExcluded(name: string, exclude: boolean): void {
+	const excluded = new Set(config.excludeRenderers);
+	if (exclude) excluded.add(name);
+	else excluded.delete(name);
+	updateConfig({ excludeRenderers: [...excluded].sort((a, b) => a.localeCompare(b)) });
+}
+
 function buildExcludeRenderersSubmenu(
 	onClose: () => void,
 	onLiveChange: () => void,
@@ -116,9 +131,7 @@ function buildExcludeRenderersSubmenu(
 	invalidate: () => void;
 	handleInput: (data: string) => void;
 } {
-	const candidates = [
-		...new Set([...EXCLUDE_RENDERER_CANDIDATES, ...config.excludeRenderers]),
-	].sort((a, b) => a.localeCompare(b));
+	const candidates = excludeCandidates();
 	const items = candidates.map((name) => ({
 		id: name,
 		label: name,
@@ -134,10 +147,7 @@ function buildExcludeRenderersSubmenu(
 		Math.min(8, Math.max(4, items.length)),
 		getSettingsListTheme(),
 		(id: string, value: string) => {
-			const excluded = new Set(config.excludeRenderers);
-			if (value === "exclude") excluded.add(id);
-			else excluded.delete(id);
-			updateConfig({ excludeRenderers: [...excluded].sort((a, b) => a.localeCompare(b)) });
+			setRendererExcluded(id, value === "exclude");
 			onLiveChange();
 		},
 		() => onClose(),
@@ -241,13 +251,23 @@ export async function showCcstylePanel(
 	hooks: CcstylePanelHooks,
 	toolGrouping?: ToolGroupingHooks,
 	compactThinking?: CompactThinkingController,
+	/** PiFi's typed dialogs: the same settings for its clients while the panel is open. */
+	present?: Present,
 ): Promise<void> {
 	if (ctx?.mode !== "tui" || !ctx?.hasUI || typeof ctx.ui?.custom !== "function") {
 		ctx.ui?.notify?.("/ccstyle requires TUI mode", "warning");
 		return;
 	}
 
-	await ctx.ui.custom((tui: any, theme: any, _keybindings: any, done: () => void) => {
+	const remote = new AbortController();
+	await ctx.ui.custom((tui: any, theme: any, _keybindings: any, finish: () => void) => {
+		let closed = false;
+		const done = () => {
+			if (closed) return;
+			closed = true;
+			remote.abort("terminal");
+			finish();
+		};
 		const modeSetting = {
 			id: "mode",
 			label: "Mode",
@@ -679,6 +699,42 @@ export async function showCcstylePanel(
 			},
 		];
 
+		if (present) {
+			// The exclude submenu has no values of its own: one choice per tool instead.
+			const exclusions = (): RemoteSetting[] =>
+				excludeCandidates().map((name) => ({
+					id: `exclude:${name}`,
+					label: `${name} renderer`,
+					currentValue: config.excludeRenderers.includes(name) ? "exclude" : "style",
+					values: ["style", "exclude"],
+				}));
+			const remoteSections = (): RemoteSection[] =>
+				sections.map(({ id, label, items }) => ({
+					id,
+					label,
+					items: items.flatMap((item) => (item.id === excludeSetting.id ? exclusions() : [item])),
+				}));
+			const apply = (setting: RemoteSetting, value: string) => {
+				if (setting.id.startsWith("exclude:")) {
+					setRendererExcluded(setting.id.slice("exclude:".length), value === "exclude");
+					excludeSetting.currentValue = formatExcludeRenderers(config.excludeRenderers);
+					excludeSetting.description = excludeRenderersDescription(config.excludeRenderers);
+					hooks.refreshCurrentTranscript(ctx);
+					return;
+				}
+				setting.currentValue = value;
+				onSettingChange(setting.id, value);
+			};
+			void editSettingsRemotely(present, remoteSections, apply, remote.signal).then(
+				() => {
+					if (!remote.signal.aborted) done();
+				},
+				() => {
+					/* the terminal panel stays in charge */
+				},
+			);
+		}
+
 		let activeSection = 0;
 		const settingsTheme = getSettingsListTheme();
 		const lists = sections.map(
@@ -779,6 +835,7 @@ export async function showCcstylePanel(
 			},
 		};
 	});
+	remote.abort("terminal");
 	// After the panel is removed the main transcript remounts; refresh once more to catch a switch whose tree scan failed while it was open.
 	hooks.refreshCurrentTranscript(ctx, toolGrouping);
 }

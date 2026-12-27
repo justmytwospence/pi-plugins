@@ -8,7 +8,7 @@ plugin: pi-vim
 
 - **Use it for:** Edit the main prompt modally and provide optional modal text fields in suite dialogs.
 - **Enable:** Select `packages/pi-vim/src/index.ts` with [`pi config`](/guides/install/#enable-an-explicit-subset).
-- **Controls:** Vim modes/motions; Ctrl+X Ctrl+E for external editor (main Insert/idle Normal); Ctrl+X Ctrl+F for files (main Insert). No slash command/global shortcut.
+- **Controls:** Vim modes/motions; Ctrl+X Ctrl+E for external editor (main Insert/idle Normal); Ctrl+X Ctrl+F for files (main Insert); `/insert-file` opens the same file finder. No global shortcut.
 - **Settings:** Pi's `piVim` settings; clipboard mirror all by default. Settings load at session start; shell `modeChange` is global-only.
 - **Requirements, cost & privacy:** TUI; `fd` for recursive file search, one-level fallback without it. No inference calls. Clipboard mirroring exports register text; external editor/hooks run locally.
 - **Integrations & limits:** Optional embedded consumers, stash, navigation and footer. Explicit Downloads browsing is newest-modified-first; project/home ranking is unchanged. Only one Vim editor.
@@ -85,6 +85,8 @@ When explicitly browsing **`~/Downloads/` or a descendant**, entries are sorted 
 On the main prompt, **Ctrl+X Ctrl+E** opens Pi's external editor in Insert or idle Normal mode, matching the shell convention. It invokes `app.editor.external` even if that action's direct keybinding is disabled. Embedded dialogs, pending Vim commands, and EX input keep their own keys.
 
 Ctrl+X waits one second for the second key. Any other key, or the timeout, passes Ctrl+X on. In Normal mode it then decrements the number at or after the cursor, like Vim; on a line without a number, and in Insert mode, it reaches Pi's default binding (`app.message.copy`), after the delay.
+
+**`/insert-file`** opens the same finder without Vim keys and inserts the mention at the cursor. While a PiFi host that takes typed dialogs is attached, it also asks its clients for a query and then a file. A client searches the session's project only, up to 50 matches: its query never names another directory. The mention goes into Pi's editor draft, not the client's own message box, and the first side to finish closes the other.
 
 ## Embedded editors in suite dialogs
 

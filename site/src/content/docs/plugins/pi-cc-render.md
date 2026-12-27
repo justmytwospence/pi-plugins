@@ -97,6 +97,8 @@ Configuration lives in `~/.pi/agent/pi-cc-render.json`. `PI_CODING_AGENT_DIR` ch
 
 The file name differs from pi-cc-extensions' `pi-cc-extensions.json`, which this component does not read.
 
+In a PiFi terminal session on a host that takes typed dialogs, the open panel also asks its clients: choose a section, change its fields and apply, until **Done**. Each excluded tool is its own style/exclude choice, and only changed fields are saved, through the same settings code as the panel. Closing either side closes the other. The `[click to show more]` text preview is a terminal mouse gesture; PiFi's tool rows already open to the whole output.
+
 ## Requirements and costs
 
 The component makes no model or classifier calls and uses no network service, credentials or external executable. It reads its configuration at load time and writes it when the panel changes a value. Diff syntax highlighting loads `@shikijs/cli` lazily, and only when it can be resolved; bash formatting loads `sh-syntax` (shfmt compiled to WebAssembly) the same way, and without it commands are only broken one step per line. It is an optional dependency of this component, but the root suite lists it as a regular dependency. Without it, diffs keep the theme colors but lose syntax highlighting. Hover, click and wheel support need fullscreen mode and a terminal that reports SGR mouse events. In regular mode, Ctrl+O and the keyboard remain available.

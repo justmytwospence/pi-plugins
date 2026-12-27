@@ -21,7 +21,7 @@ function setup(mode: string, branch: unknown[]) {
 test("the open /yank picker holds herdr:blocked", async () => {
   const { h, ctx } = setup("tui", [userEntry("Run npm test in packages/app")]);
   await h.commands.get("yank").handler("", ctx);
-  expect(h.events).toEqual([
+  expect(h.events.filter((e) => e.channel !== "pifi.remote-ui.v1")).toEqual([
     { channel: "herdr:blocked", data: { active: true, label: "Yank picker" } },
     { channel: "ui.custom", data: undefined },
     { channel: "herdr:blocked", data: { active: false } },

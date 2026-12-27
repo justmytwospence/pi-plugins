@@ -5,7 +5,8 @@
  *
  * - Stash (contract v2): the stashed prompts the plugin records in its `pi-stash.state` entries
  *   become a Stash tracker. On hosts with `adapter.ui.v3` and `adapter.commands.v1`, Load puts a
- *   prompt into PiFi's composer and takes it out of the stash (`/stash drop`), and "Stash draft" in
+ *   prompt into PiFi's composer and takes it out of the stash (`/stash drop`, naming the prompt as
+ *   well as its place, so a list that moved on never drops another one), and "Stash draft" in
  *   the composer's + menu puts the draft back (`/stash push`). The stash lives in the terminal
  *   editor, so a session without one has nothing to show and the commands only warn.
  * - Older hosts keep the generic chip.
@@ -28,6 +29,10 @@ const PROMPTS_KEY = "prompts";
 const SEEN_KEY = "seen";
 /** The plugin's structured state (`pifi.state.v1`), kept apart from what the entries said. */
 const PLUGIN_KEY = "plugin";
+/** When each prompt was loaded (by id), until its `/stash drop` shows in the stash. */
+const LOADING_KEY = "stash.loading";
+/** How long a repeated Load is refused when no change of the stash follows (the drop failed). */
+const LOADING_MS = 5_000;
 /** A draft travels as a JSON string in one slash command, which is limited to 16,000 characters. */
 const MAX_DRAFT = 15_000;
 
@@ -57,6 +62,19 @@ export function parsePluginPrompts(value: unknown): string[] | undefined {
   if (!Array.isArray(prompts)) return undefined;
   const texts = prompts.map((p) => (p as { text?: unknown } | null)?.text);
   return texts.every((t): t is string => typeof t === "string" && t.length > 0) ? texts : undefined;
+}
+
+/** Names a stashed text in an action or command: 16 hex digits from two 32-bit hashes. */
+export function promptId(text: string): string {
+  let a = 0x811c9dc5;
+  let b = 0x9e3779b9;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    a = Math.imul(a ^ c, 0x01000193);
+    b = Math.imul(b ^ c, 0x85ebca6b);
+    b ^= b >>> 13;
+  }
+  return [a, b].map((h) => (h >>> 0).toString(16).padStart(8, "0")).join("");
 }
 
 const firstLine = (text: string): string => {
@@ -108,7 +126,7 @@ export function renderStash(ctx: AdapterContext): void {
     return {
       title: firstLine(text),
       ...(lines > 1 ? { meta: `${lines} lines` } : {}),
-      ...(v3 ? { actions: [{ id: `load:${i + 1}`, label: "Load", tone: "primary" as const, insert: text }] } : {}),
+      ...(v3 ? { actions: [{ id: `load:${i + 1}:${promptId(text)}`, label: "Load", tone: "primary" as const, insert: text }] } : {}),
     };
   });
   const node: UINode = supports(ctx, "ui.nodes.v2")
@@ -146,6 +164,8 @@ export default {
     if (!prompts) return;
     ctx.state.set(PROMPTS_KEY, prompts);
     ctx.state.set(SEEN_KEY, true);
+    // The entry comes before the plugin's own state, which is what the rows show when there is one.
+    if (ctx.state.get(PLUGIN_KEY) === undefined) ctx.state.delete(LOADING_KEY);
     renderStash(ctx);
   },
 
@@ -158,6 +178,7 @@ export default {
       if (!prompts) return;
       ctx.state.set(PLUGIN_KEY, prompts);
     }
+    ctx.state.delete(LOADING_KEY);
     renderStash(ctx);
   },
 
@@ -172,9 +193,17 @@ export default {
 
   onAction(actionId: string, payload: unknown, ctx: AdapterContext): { message: string; tone: "success" | "info" | "error" } | void {
     if (typeof ctx.runCommand !== "function") return;
-    const load = /^load:(\d{1,2})$/.exec(actionId);
-    if (load) {
-      ctx.runCommand(`/stash drop ${Number(load[1])}`);
+    if (actionId.startsWith("load:")) {
+      // An error outcome also keeps the client from inserting the text.
+      const [, place = "", id = ""] = actionId.split(":");
+      const prompts = ctx.state.get<string[]>(PLUGIN_KEY) ?? ctx.state.get<string[]>(PROMPTS_KEY) ?? [];
+      const newest = [...prompts].reverse().map(promptId);
+      const at = newest[Number(place) - 1] === id ? Number(place) - 1 : newest.indexOf(id);
+      if (at < 0) return { message: "That prompt is no longer stashed", tone: "error" };
+      const loading = ctx.state.get<Record<string, number>>(LOADING_KEY) ?? {};
+      if (Date.now() - (loading[id] ?? -Infinity) < LOADING_MS) return { message: "That prompt is already being loaded", tone: "error" };
+      ctx.state.set(LOADING_KEY, { ...loading, [id]: Date.now() });
+      ctx.runCommand(`/stash drop ${at + 1} #${id}`);
       return { message: "Loaded into the prompt", tone: "info" };
     }
     if (actionId === "push") {
