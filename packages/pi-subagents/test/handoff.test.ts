@@ -293,6 +293,38 @@ test("a parallel call keeps its unread members together across a reload and note
   await second.shutdown("quit");
 });
 
+test("a member delivered at a turn's end is not replayed after a reload; the queued warning comes once", async () => {
+  const s = session();
+  const first = await s.runtime();
+  first.state.idle = false;
+  writeProjectConfig(s.cwd, "pi-subagents.json", { concurrency: 1 });
+  await first.run({ tasks: ["first member", "second member", "third member"].map((task) => ({ ...explicit, task })), async: true });
+  (s.children[0] as any).finish("done");
+  await vi.waitFor(() => expect(s.children).toHaveLength(2));
+  const turnEnd = (rt: typeof first) => rt.h.handlers.get("turn_end")![0]!({ type: "turn_end", outcome: "completed", entries: [], continue: false }, rt.ctx) as any;
+  const early = await turnEnd(first);
+  expect(early.entries).toHaveLength(1);
+  expect(early.entries[0].content).toMatch(/^Subagent "first member" finished/u);
+  await first.shutdown("reload");
+  const second = await s.runtime();
+  second.state.idle = false;
+  expect(await turnEnd(second)).toEqual({});
+  (s.children[1] as any).finish("done");
+  await tick();
+  await macrotask();
+  const late = await turnEnd(second);
+  expect(late.entries).toHaveLength(1);
+  expect(late.entries[0].content).toMatch(/^Subagent "second member" finished/u);
+  expect(late.entries[0].content).not.toContain("first member");
+  expect(late.entries[0].content.match(/1 queued task never started/gu)).toHaveLength(1);
+  expect(await turnEnd(second)).toEqual({});
+  second.state.idle = true;
+  await second.h.emit("agent_settled", { type: "agent_settled" }, second.ctx);
+  expect(second.h.messages).toEqual([]);
+  expect(first.stale).toEqual([]);
+  await second.shutdown("quit");
+});
+
 test("reload preserves the queued warning without republishing consumed members", async () => {
   const s = session();
   const first = await s.runtime();

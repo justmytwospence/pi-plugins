@@ -11,7 +11,7 @@ import { Child } from "../src/child.ts";
 import subagents from "../src/index.ts";
 import { WORKING_MESSAGE_EVENT } from "../src/working-message.ts";
 import { harness } from "./harness.ts";
-import { fakeUI } from "./ui-helpers.ts";
+import { fakeUI, normalFocus } from "./ui-helpers.ts";
 
 const explicit = { agent: "general", model: "p/m", thinking: "low" };
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -68,10 +68,21 @@ async function runtime(options: { bg?: boolean; realBg?: boolean; mode?: string 
     }
     return { entries, continue: cont };
   };
+  /** The same for `turn_end`: `over` seeds what earlier handlers proposed. */
+  const turnEnd = async (over: { outcome?: string; entries?: any[]; continue?: boolean } = {}, eventCtx: any = ctx) => {
+    let entries = over.entries ?? [];
+    let cont = over.continue ?? false;
+    for (const handler of h.handlers.get("turn_end") ?? []) {
+      const r = (await handler({ type: "turn_end", outcome: over.outcome ?? "completed", entries, continue: cont, context: { canContinue: true } }, eventCtx)) as any;
+      if (r?.entries !== undefined) entries = r.entries;
+      if (r?.continue !== undefined) cont = r.continue;
+    }
+    return { entries, continue: cont };
+  };
   const settled = async () => { for (const handler of h.handlers.get("agent_settled") ?? []) await handler({ type: "agent_settled" }, ctx); };
   const finish = async (index = 0) => { (children[index] as any).finish("done"); await tick(); };
   const shutdown = () => h.emit("session_shutdown", { type: "session_shutdown", reason: "quit" }, ctx);
-  return { h, ui, ctx, state, run, boundary, settled, finish, shutdown, events, working, visible, children, tools };
+  return { h, ui, ctx, state, run, boundary, turnEnd, settled, finish, shutdown, events, working, visible, children, tools };
 }
 
 test("keeps the turn open until the async call ends, then continues the run with its result", async () => {
@@ -261,5 +272,171 @@ test("with pi-bg present each call is settle outside work, and consuming it supp
   rt.state.idle = true;
   await rt.settled();
   expect(rt.h.messages).toEqual([]);
+  await rt.shutdown();
+});
+
+const nothing = { entries: [], continue: false };
+const parallel = (...tasks: string[]) => ({ tasks: tasks.map((task) => ({ ...explicit, task })), async: true });
+
+test.each([{ bg: false }, { bg: true }, { realBg: true }, { mode: "rpc" }])("a finished parallel member reaches the next model turn while its siblings run (%o)", async (options) => {
+  const rt = await runtime(options);
+  await rt.run(parallel("alpha", "bravo", "charlie", "delta"));
+  expect(await rt.turnEnd()).toEqual(nothing);
+  await rt.finish(0);
+  const first = await rt.turnEnd();
+  expect(first.continue).toBe(true);
+  expect(first.entries).toHaveLength(1);
+  expect(first.entries[0]).toMatchObject({ type: "custom_message", customType: "subagent-result", display: true });
+  expect(first.entries[0].content).toMatch(/^Subagent "alpha" finished after/u);
+  expect(first.entries[0].content).not.toMatch(/bravo|charlie|delta/u);
+  expect(first.entries[0].details).toMatchObject({ mode: "parallel", runs: [{ label: "alpha" }] });
+  for (let i = 0; i < 503; i++) expect(await rt.turnEnd()).toEqual(nothing);
+  for (const index of [1, 2, 3]) await rt.finish(index);
+  const rest = await rt.turnEnd();
+  expect(rest.entries).toHaveLength(1);
+  expect(rest.entries[0].content).toMatch(/^3 subagents \(parallel\) finished: bravo, charlie, delta:/u);
+  expect(rest.entries[0].content).not.toContain("alpha");
+  expect(await rt.boundary()).toEqual(nothing);
+  rt.state.idle = true;
+  await rt.settled();
+  expect(rt.h.messages).toEqual([]);
+  await rt.shutdown();
+});
+
+test("everything ready at one boundary goes out together, after earlier proposals and despite queued input", async () => {
+  const rt = await runtime();
+  await rt.run({ ...explicit, task: "solo", async: true });
+  await rt.run(parallel("left", "right"));
+  await rt.finish(0);
+  await rt.finish(1);
+  rt.state.pending = true;
+  const prev = { type: "custom_message", customType: "other", content: "earlier", display: true };
+  const r = await rt.turnEnd({ entries: [prev], continue: true });
+  expect(r.continue).toBe(true);
+  expect(r.entries).toHaveLength(2);
+  expect(r.entries[0]).toBe(prev);
+  expect(r.entries[1].content).toContain('Subagent "solo" finished');
+  expect(r.entries[1].content).toContain('Subagent "left" finished');
+  expect(r.entries[1].details.batches).toHaveLength(2);
+  // Nothing to add leaves the earlier proposal alone.
+  expect(await rt.turnEnd({ entries: [prev], continue: true })).toEqual({ entries: [prev], continue: true });
+  await rt.shutdown();
+});
+
+test("a failed member is reported at the next turn too", async () => {
+  const rt = await runtime();
+  await rt.run(parallel("breaks", "works"));
+  (rt.children[0] as any).finish("failed", "boom");
+  await tick();
+  expect((await rt.turnEnd()).entries[0].content).toMatch(/breaks[\s\S]*boom/u);
+  await rt.shutdown();
+});
+
+test("a chain is one result: finished steps stay with it until it ends", async () => {
+  const rt = await runtime();
+  await rt.run({ chain: ["step one", "step two"].map((task) => ({ ...explicit, task })), async: true });
+  await rt.finish(0);
+  await vi.waitFor(() => expect(rt.children).toHaveLength(2));
+  expect(await rt.turnEnd()).toEqual(nothing);
+  await rt.finish(1);
+  const r = await rt.turnEnd();
+  expect(r.entries).toHaveLength(1);
+  expect(r.entries[0].content).toContain("step one");
+  expect(r.entries[0].content).toContain("step two");
+  await rt.shutdown();
+});
+
+test("a foreground call keeps its results; moved to the background, its finished members are delivered", async () => {
+  const rt = await runtime();
+  const call = rt.run({ ...parallel("front one", "front two"), async: false });
+  await vi.waitFor(() => expect(rt.children).toHaveLength(2));
+  await rt.finish(0);
+  expect(await rt.turnEnd()).toEqual(nothing);
+  await rt.finish(1);
+  expect((await call).content[0].text).toContain("front one");
+  expect(await rt.turnEnd()).toEqual(nothing);
+
+  normalFocus(rt.ui);
+  const moved = rt.run({ ...parallel("moved one", "moved two"), async: false });
+  await vi.waitFor(() => expect(rt.children).toHaveLength(4));
+  await rt.finish(2);
+  await vi.waitFor(() => expect(rt.ui.customs).toHaveLength(1));
+  rt.ui.customs[0]!.component.handleInput("\x1b");
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  rt.ui.press("\x1b[B");
+  expect(rt.ui.press("b")).toBe(true);
+  expect((await moved).content[0].text).toMatch(/^The user moved this parallel to the background/u);
+  const r = await rt.turnEnd();
+  expect(r.entries).toHaveLength(1);
+  expect(r.entries[0].content).toMatch(/^Subagent "moved one" finished/u);
+  await rt.finish(3);
+  expect((await rt.turnEnd()).entries[0].content).toMatch(/^Subagent "moved two" finished/u);
+  await rt.shutdown();
+});
+
+test("an aborted or failed turn, or another session, takes nothing; the result still arrives once", async () => {
+  const rt = await runtime();
+  await rt.run({ ...explicit, task: "kept", async: true });
+  await rt.finish();
+  expect(await rt.turnEnd({ outcome: "aborted" })).toEqual(nothing);
+  expect(await rt.turnEnd({ outcome: "error" })).toEqual(nothing);
+  expect(await rt.turnEnd({}, { ...rt.ctx, signal: AbortSignal.abort() })).toEqual(nothing);
+  expect(await rt.turnEnd({}, { ...rt.ctx, sessionManager: { getSessionId: () => "other" } })).toEqual(nothing);
+  rt.state.idle = true;
+  await rt.settled();
+  expect(rt.h.messages).toHaveLength(1);
+  expect(rt.h.messages[0].opts).toEqual({ triggerTurn: false });
+  expect(await rt.turnEnd()).toEqual(nothing);
+  await rt.shutdown();
+});
+
+test("reading a finished member suppresses its delivery; a status check does not", async () => {
+  const rt = await runtime();
+  const started = await rt.run(parallel("was read", "was checked", "still going"));
+  await rt.finish(0);
+  await rt.finish(1);
+  await rt.run({ action: "result", id: started.details.runs[0].id });
+  await rt.run({ action: "status", id: started.details.runs[1].id });
+  const r = await rt.turnEnd();
+  expect(r.entries[0].content).toMatch(/^Subagent "was checked" finished/u);
+  expect(r.entries[0].content).not.toContain("was read");
+  await rt.shutdown();
+});
+
+test("real bg_wait and turn delivery consume each member once, and the call's own wake omits both", async () => {
+  const rt = await runtime({ realBg: true });
+  let call = "";
+  rt.h.pi.events.on("bg:external", (data: any) => { if (data.id.startsWith("subagent-call:")) call = data.id; });
+  const started = await rt.run(parallel("waited first", "delivered first", "last one"));
+  const wait = async (id: string) => JSON.stringify(await rt.tools.get("bg_wait").execute("wait", { id }, undefined, undefined, rt.ctx));
+  const id = (index: number) => `subagent:${started.details.runs[index].id}`;
+  await rt.finish(0);
+  expect(await wait(id(0))).toContain('waited first');
+  expect(await rt.turnEnd()).toEqual(nothing);
+  await rt.finish(1);
+  expect((await rt.turnEnd()).entries[0].content).toMatch(/^Subagent "delivered first" finished/u);
+  expect(await wait(id(1))).not.toContain("(no output)");
+  // The turn's end waits for the unfinished sibling; what it reports is only that one.
+  setTimeout(() => void rt.finish(2), 50);
+  const end = await rt.boundary();
+  expect(end.continue).toBe(true);
+  expect(end.entries).toHaveLength(1);
+  expect(end.entries[0].content).toContain("last one");
+  expect(end.entries[0].content).not.toMatch(/Subagent "(waited|delivered) first"|\d subagents/u);
+  expect(await wait(call)).not.toContain("(no output)");
+  rt.state.idle = true;
+  await rt.settled();
+  expect(rt.h.messages).toEqual([]);
+  await rt.shutdown();
+});
+
+test("in RPC a result due after the last turn still joins the run at its end, without a wait", async () => {
+  const rt = await runtime({ mode: "rpc" });
+  await rt.run(parallel("just in time", "unfinished"));
+  await rt.finish(0);
+  const r = await rt.boundary();
+  expect(r.continue).toBe(true);
+  expect(r.entries[0].content).toMatch(/^Subagent "just in time" finished/u);
+  expect(await rt.boundary()).toEqual(nothing);
   await rt.shutdown();
 });

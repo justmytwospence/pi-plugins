@@ -14,7 +14,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { type AgentBeforeSettleEvent, type BoundaryResult, type ExtensionAPI, type ExtensionContext, defineTool, getMarkdownTheme } from "@earendil-works/pi-coding-agent";
+import { type AgentBeforeSettleEvent, type BoundaryResult, type ExtensionAPI, type ExtensionContext, type TurnEndEvent, defineTool, getMarkdownTheme } from "@earendil-works/pi-coding-agent";
 import { type Component, Markdown, Text, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { ACTIVITY_CHANGED, ACTIVITY_GONE, ACTIVITY_HOST, ACTIVITY_SECTION, type ActivityEntry, type ActivitySection, FLEET_HOST_PRIORITY, hostOutranks, readHost } from "./activity.ts";
@@ -713,8 +713,9 @@ export default function subagents(pi: ExtensionAPI) {
     if (reply && live && !owner.aborted && sessionCtx === ctx) (data as RoleModelRequest).reply = reply;
   });
   /**
-   * Results owed to the agent. Sent only while pi is idle: a follow-up queued during a turn is
-   * dropped when the user presses Esc. Several that pile up go out as one message.
+   * Results owed to the agent. While it works they join the run at the end of its current turn
+   * (deliverAtBoundary), so its next request has them; while pi is idle they are sent quietly. Never
+   * queued as a follow-up: Esc drops those. Several that pile up go out as one message.
    */
   const consumedResults = new Set<string>();
   const owedResults: OwedResult[] = [];
@@ -739,9 +740,17 @@ export default function subagents(pi: ExtensionAPI) {
     owedResults.push(item);
     flushResults(sessionCtx);
   };
-  /** Takes the unread owed results as one `subagent-result` message, marking their runs read. */
-  const takeOwed = (consume = true) => {
-    const items = owedResults.splice(0).flatMap((item) => {
+  /** Finished, unread members of background parallel calls that still have others to run; a chain is one result. */
+  const readyParallelResults = (): OwedResult[] =>
+    [...activeCalls].flatMap((active) => {
+      if (active.mode !== "parallel" || active.foreground?.()) return [];
+      // `child` goes once the run's output is written.
+      const ready = active.runs.filter((run) => run.async && !run.child && run.state.status !== "running" && !consumedResults.has(run.id));
+      return ready.length ? [{ content: "", details: undefined, runs: ready, mode: active.mode }] : [];
+    });
+  /** Takes the unread owed results, and `partials` of calls still running, as one `subagent-result` message, marking their runs read. */
+  const takeOwed = (consume = true, partials: OwedResult[] = []) => {
+    const items = [...owedResults.splice(0), ...partials].flatMap((item) => {
       if (!item.runs) return [item];
       const unread = item.runs.filter((run) => !consumedResults.has(run.id));
       if (!unread.length && !item.note) return [];
@@ -752,11 +761,22 @@ export default function subagents(pi: ExtensionAPI) {
     if (consume) for (const item of items) {
       for (const run of item.runs ?? []) consumedResults.add(run.id);
       if (item.callId) safely(() => pi.events.emit("bg:external-consumed", { id: item.callId }));
+      // A partial: its call is still owed, so only its members are acknowledged.
+      else for (const run of item.runs ?? []) safely(() => pi.events.emit("bg:external-consumed", { id: `subagent:${run.id}` }));
     }
     return finalReport({ customType: "subagent-result", content: items.map((i) => i.content).join("\n\n---\n\n"), display: true, details: (items.length === 1 ? items[0]?.details : { batches: items.map((i) => i.details) }) as object | undefined }, randomUUID());
   };
+  /** Whether results may go to `c`: this runtime is live, still on its own session, and done adopting. */
+  const canDeliver = (c: ExtensionContext | undefined): boolean =>
+    Boolean(live && c && sessionCtx && !holdFlush && sessionKey(c.sessionManager) === boundSessionKey && sessionKey(sessionCtx.sessionManager) === boundSessionKey);
+  /** Adds every result ready now to the run, for the agent's next request. */
+  const deliverAtBoundary = (event: TurnEndEvent | AgentBeforeSettleEvent, c: ExtensionContext): BoundaryResult => {
+    if (!canDeliver(c) || event.outcome !== "completed" || c.signal?.aborted) return {};
+    const ready = takeOwed(true, readyParallelResults());
+    return ready ? { entries: [...event.entries, { type: "custom_message" as const, ...ready }], continue: true } : {};
+  };
   const flushResults = (c: ExtensionContext | undefined) => {
-    if (!live || !c || !sessionCtx || sessionKey(c.sessionManager) !== boundSessionKey || sessionKey(sessionCtx.sessionManager) !== boundSessionKey || holdFlush || !owedResults.length || c.isIdle?.() === false) return;
+    if (!canDeliver(c) || !owedResults.length || c?.isIdle?.() === false) return;
     const message = takeOwed(false);
     if (message) safely(() => pi.sendMessage(message, { triggerTurn: false }));
   };
@@ -773,22 +793,18 @@ export default function subagents(pi: ExtensionAPI) {
   pi.on("turn_start", () => {
     indicatorRaised = false;
   });
+  // Between two requests of a long run too, not only when it ends: a result must never wait hours for that.
+  pi.on("turn_end", deliverAtBoundary);
   /**
-   * The turn ends with results owed or async calls running. A result already due goes into this run.
+   * The run ends with results owed or async calls running. A result already due goes into this run.
    * With nothing due and pi-bg absent, the turn stays open until a result arrives (so Herdr, tmux and
    * Pi keep showing it working); pi-bg, when loaded, does that wait for `settle` outside work itself.
    * Typing, a queued message or Esc ends the wait; the result then arrives as a message.
    */
   pi.on("agent_before_settle", async (event: AgentBeforeSettleEvent, c: ExtensionContext): Promise<BoundaryResult> => {
+    const due = deliverAtBoundary(event, c);
+    if (due.continue) return due;
     if (!live || settleWaiting || holdFlush || c.mode !== "tui" || !c.hasUI || event.outcome !== "completed" || c.hasPendingMessages()) return {};
-    const deliver = (): BoundaryResult => {
-      const ready = takeOwed();
-      return ready ? { entries: [...event.entries, { type: "custom_message" as const, ...ready }], continue: true } : {};
-    };
-    if (owedResults.length) {
-      const r = deliver();
-      if (r.continue) return r;
-    }
     if (event.continue || hasBg() || !pendingCalls.size) return {};
     const owner = lifetime.signal;
     const id = `subagents-wait/${randomUUID()}`;
@@ -854,7 +870,7 @@ export default function subagents(pi: ExtensionAPI) {
       if (sentLabels !== undefined) safely(() => emitHold("herdr:waiting", { active: false, id }));
     }
     if (reason !== "done" || owner.aborted) return {};
-    return deliver();
+    return deliverAtBoundary(event, c);
   });
   pi.on("agent_settled", (_event, c) => {
     setMainRequestActive(false);

@@ -100,8 +100,41 @@ try {
   assert.equal(results().length, 1, 'the result is delivered exactly once');
   assert.match(results()[0].content, /finished after[\s\S]*final after \d+ turns/u);
   assert.deepEqual(errors, []);
+
+  // During one long run, a finished parallel member reaches the model's next request while its
+  // sibling still runs: the run's end is not what delivers it.
+  const seen = [];
+  const scripted = session.agent.streamFunction;
+  let polls = 0;
+  script.push(call('local-pair', { tasks: ['Early worker', 'Late worker'].map(task => ({ task, agent: 'general', model: 'anthropic/claude-opus-4-5', thinking: 'off' })), async: true }));
+  session.agent.streamFunction = async (model, context, options) => {
+    seen.push(JSON.stringify(context.messages).includes('Subagent \\"Early worker\\" finished after'));
+    if (seen.length === 2) {
+      const early = /background: (\w+) \(/u.exec(toolText())?.[1];
+      assert(early, `the pair started: ${toolText()}`);
+      script.push(call('local-early', { action: 'steer', id: early, message: 'Finish now.' }));
+    } else if (seen.length > 2 && !seen.at(-1) && polls < 200) {
+      await new Promise(r => setTimeout(r, 25));
+      script.push(call(`local-poll-${++polls}`, { action: 'status' }));
+    } else if (seen.at(-1) && seen.filter(Boolean).length <= 3) script.push(call(`local-after-${seen.length}`, { action: 'status' }));
+    return scripted(model, context, options);
+  };
+  await session.prompt('Delegate to a pair and keep working');
+  assert(polls < 200, 'the finished member arrived between two requests, not at the run\'s end');
+  assert.equal(seen.filter(Boolean).length, 4, 'the finished member was in the run\'s remaining requests');
+  assert.equal(results().length, 2, 'the finished member is delivered exactly once');
+  assert.doesNotMatch(results()[1].content, /Late worker/u);
+  const late = /^(\w+) +running +Late worker/mu.exec(toolText())?.[1];
+  assert(late, `the sibling still runs: ${toolText()}`);
+  session.agent.streamFunction = scripted;
+  script.push(call('local-late', { action: 'stop', id: late }));
+  await session.prompt('Stop the other one');
+  await waitFor('the sibling\'s result', () => results().length > 2);
+  assert.doesNotMatch(results()[2].content, /Early worker/u);
+  assert.deepEqual(errors, []);
   setPiInvocation(undefined);
   console.log('PASS /reload hands a running subagent to the reloaded runtime, which steers it and delivers its result once');
+  console.log('PASS a finished parallel subagent reaches the next model request of a long run while its sibling runs');
 } finally {
   await session?.dispose();
   for (const [key, value] of Object.entries(originalEnv)) {
