@@ -1,6 +1,8 @@
 // Explicit foreground handoff; suggestion UI remains owned by optional pi-next-prompt.
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { failure, handoff, interactiveCommand, type HandoffResult } from "./handoff.ts";
+import { remotePresent } from "./pifi-present.ts";
+import { offerStop } from "./remote.ts";
 import { createFocusProxy, hideDuplicateStatus, layoutShape, resolveTranscript, TranscriptPanels } from "./transcript.ts";
 
 /** What the agent is told when an accepted suggestion's command ends. */
@@ -104,26 +106,36 @@ export default function interactiveShell(pi: ExtensionAPI) {
     if (pending || !ctx.isIdle()) return { result: failure("wait for the current operation to finish before handing over the terminal") };
     // Pi records this result and honors event.excludeFromContext for !!i itself.
     let started = false;
-    pending = ctx.ui.custom<HandoffResult>((tui, theme, _kb, done) => {
-      const resolved = resolveTranscript(tui);
-      if (!("chat" in resolved)) {
-        done(failure(`inline terminal unavailable: ${resolved.reason}; command was not run`));
-        return { render: () => [], invalidate() {} };
-      }
-      const { chat } = resolved;
-      const panel = handoff(tui, theme, command, event.cwd, (result, snapshot) => {
-        if (snapshot) {
-          transcript.replace(chat, panel, snapshot);
-          hideDuplicateStatus(chat, snapshot, event.command, result, () => tui.requestRender());
-        }
-        tui.requestRender();
-        done(result);
-      }, true, true, () => { started = true; lastHandoff = `inline (${resolved.source})`; });
-      active = panel;
-      transcript.insert(chat, panel);
-      return createFocusProxy(panel);
-    }, { overlay: false });
+    let panel: ReturnType<typeof handoff> | undefined;
+    let stopRequested = false;
+    // Declared before the custom screen opens: Pi reports that screen as waiting in the terminal
+    // unless a client surface already exists.
+    const present = remotePresent(pi);
+    const retire = present && offerStop(present, () => {
+      stopRequested = true;
+      void panel?.shutdown();
+    });
     try {
+      pending = ctx.ui.custom<HandoffResult>((tui, theme, _kb, done) => {
+        const resolved = resolveTranscript(tui);
+        if (!("chat" in resolved)) {
+          done(failure(`inline terminal unavailable: ${resolved.reason}; command was not run`));
+          return { render: () => [], invalidate() {} };
+        }
+        const { chat } = resolved;
+        const own = panel = handoff(tui, theme, command, event.cwd, (result, snapshot) => {
+          if (snapshot) {
+            transcript.replace(chat, own, snapshot);
+            hideDuplicateStatus(chat, snapshot, event.command, result, () => tui.requestRender());
+          }
+          tui.requestRender();
+          done(result);
+        }, true, true, () => { started = true; lastHandoff = `inline (${resolved.source})`; });
+        active = own;
+        transcript.insert(chat, own);
+        if (stopRequested) void own.shutdown();
+        return createFocusProxy(own);
+      }, { overlay: false });
       const result = await pending;
       if (started && autoClose && sessionActive) setImmediate(() => {
         if (!sessionActive || mine !== generation || !ctx.isIdle()) return;
@@ -136,6 +148,10 @@ export default function interactiveShell(pi: ExtensionAPI) {
       });
       return { result };
     }
-    finally { pending = undefined; active = undefined; }
+    finally {
+      retire?.(started && sessionActive ? "terminal" : "pi");
+      pending = undefined;
+      active = undefined;
+    }
   });
 }

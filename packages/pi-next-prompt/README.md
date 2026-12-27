@@ -76,6 +76,12 @@ Tab/Right only copies the suggestion. Wait for the current response to finish be
 
 Interactive-shell is inline-only: an unsupported transcript layout produces an explicit command-not-run error, with no overlay fallback and no automatic continuation. `/interactive-shell status` reports availability, layout diagnostics and the last actual handoff path. Live fullscreen panels support wheel/trackpad scrolling; regular mode uses the Ctrl+] keyboard controls. After exit, retained head/tail snapshots are static and memory-only, may contain sensitive text, and can disappear on transcript clear/rebuild, reload, session switch or exit; they are not saved to session history or model context. See [pi-interactive-shell](../pi-interactive-shell/README.md) for controls and privacy limits.
 
+## Shell offers in PiFi
+
+A [PiFi](https://github.com/justmytwospence/pifi) client can offer buttons that accept a `!i` suggestion in Pi's terminal and then submit it. It must not guess the key: `acceptKeys` may not include Tab, and by the time a key arrives the editor may hold a draft or a dialog may have the focus. So while a shell suggestion is live in the terminal UI, the extension publishes the exact terminal input for the next step on `pifi.state.v1` (key `next-prompt`): `{ version: 1, text, accept }`, then `{ version: 1, text, submit }` once that was used, and nothing when the offer ends, the command is edited or it is submitted.
+
+Each is a private control sequence with a random number, good for one step of one offer. `accept` puts the suggestion into the empty main editor, exactly as an accept key does. `submit` becomes Enter only while the main editor is focused and still holds that command, unchanged. Anything else, such as a second press or an offer that is gone, is swallowed with a warning and never reaches the editor or a dialog. The state is not saved to the session, and without PiFi nothing listens to it. The adapter passes it on as `suggestion.accept` and `suggestion.submit` to hosts with `composer.suggestions.v2`; other hosts get the suggestion alone.
+
 ## Keys and focus
 
 The ghost text is drawn by wrapping the focused editor's `render` while a suggestion is shown, so it works with any editor component that draws Pi's cursor: the software block, or the hardware cursor marker (as pi-vim does). An editor that draws neither gets a dim line under the editor instead, for example `→ Run tests  Tab to accept`.

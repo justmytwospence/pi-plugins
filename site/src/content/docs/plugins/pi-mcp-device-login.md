@@ -29,6 +29,10 @@ Entry: `packages/pi-mcp-device-login/src/index.ts`.
 
 Request `offline_access` (through `oauth.scope` or the server's advertised scopes) to get a refresh token; without one the session ends when the access token expires.
 
+## In PiFi
+
+In a PiFi terminal session on a host that takes typed dialogs, the server menu and each pending sign-in are offered to its clients too, declared before the terminal screen opens so PiFi does not also report it as waiting in the terminal. A sign-in's dialog holds only its title and **Cancel**, and shows no code until the server sends one. The link and code are read on demand while that control is on screen, from the same pending flow as the terminal's, and are never written into the dialog, the session or a notification. A link is offered only if it is HTTPS, carries no credentials and is on the authorization server's own domain; otherwise the dialog is replaced by one that says to sign in from the terminal and can still cancel. Only this plugin's polling decides success. Cancelling from a client stops that sign-in, and the terminal screen closes once the others finish.
+
 ## Security
 
 Approve only a code your own terminal just displayed. Device codes can be phished: anyone who gets you to approve their code receives the token. Authorization servers that remember consent may approve a known client without a prompt, which makes that check yours alone.

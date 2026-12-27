@@ -8,11 +8,9 @@ plugin: pi-next-prompt
 
 On hosts with PiFi adapter contract v2, the optional adapter makes each `offer_prompt` and `offer_terminal` call one transcript row, `Offered prompt /reload · displayed` (or `queued behind a draft`, `blocked`), opening to the whole text when it spans several lines. Older hosts show their generic tool row.
 
-See the [PiFi integration contract](/architecture/pifi/).
+With `composer.suggestions.v2`, each step has its own one-use control. Pi checks the offer, current focus and editor contents before accepting a draft and again before submitting. A stale tap cannot run a replacement command. Older clients can copy the command.
 
-## PiFi
-
-In a PiFi-hosted session `offer_terminal` works too: the shell command shows as a suggestion in PiFi's composer, and accepting it copies the raw command for the user to run in their own terminal. PiFi never runs it. Prompt and slash-command suggestions insert into the composer as before.
+In a PiFi-hosted session `offer_terminal` works too: PiFi shows the complete shell command, which you can copy, dismiss or, in a terminal session, review in that terminal, where accepting and submitting are your own keystrokes. PiFi never types or runs the command. `!i` and `!!i` suggestions are published as commands, never as messages to send, and an offer left behind by a killed process is withdrawn when the session is opened again. Prompt and slash-command suggestions insert into the composer as before.
 
 See the [PiFi integration contract](/architecture/pifi/).
 

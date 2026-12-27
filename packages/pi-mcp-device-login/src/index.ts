@@ -9,6 +9,8 @@ import { Spacer, Text, type Component, type SelectItem } from "@earendil-works/p
 import { join } from "node:path";
 import { loadServers, type HttpServer } from "./config.ts";
 import { DeviceFlowError, discover, pollForTokens, requestDeviceCode, type DeviceCode } from "./device.ts";
+import { remotePresent, type Present } from "./pifi-present.ts";
+import { devicePrompt, offerSignIn, pickServerRemotely, type SignInOffer } from "./remote.ts";
 import { hasTokens, saveTokens } from "./store.ts";
 import { DeviceLoginView } from "./ui.ts";
 
@@ -20,7 +22,7 @@ const blockedOn = (kind: "question" | "permission" | "auth", message: string) =>
 
 type Sign =
   | { state: "starting" }
-  | { state: "waiting"; code: DeviceCode; expiresAt: number }
+  | { state: "waiting"; code: DeviceCode; expiresAt: number; issuer: string }
   | { state: "done"; refresh: boolean }
   | { state: "failed"; error: string }
   | { state: "cancelled" };
@@ -43,21 +45,83 @@ async function signIn(server: HttpServer, signal: AbortSignal, update: (sign: Si
     const discovery = await discover(server.url, { authServerMetadataUrl: server.authServerMetadataUrl, signal });
     const scope = server.scope ?? discovery.scopes?.join(" ");
     const code = await requestDeviceCode(discovery, { clientId: server.clientId!, scope }, { signal });
-    update({ state: "waiting", code, expiresAt: Date.now() + code.expiresIn * 1000 });
+    signal.throwIfAborted();
+    update({ state: "waiting", code, expiresAt: Date.now() + code.expiresIn * 1000, issuer: discovery.issuer });
     const tokens = await pollForTokens(discovery, code, { clientId: server.clientId! }, { signal });
+    signal.throwIfAborted();
     await saveTokens(authFile(), server.name, server.url, tokens);
     update({ state: "done", refresh: Boolean(tokens.refresh_token) });
   } catch (error) {
-    if (error instanceof DeviceFlowError && error.code === "cancelled") update({ state: "cancelled" });
+    if (signal.aborted || (error instanceof DeviceFlowError && error.code === "cancelled")) update({ state: "cancelled" });
     else update({ state: "failed", error: (error as Error).message });
   }
 }
 
+/** The server menu as a PiFi client sees it. */
+interface RemoteMenu {
+  picked: Promise<string | undefined>;
+  abort: AbortController;
+}
+
+function offerMenu(present: Present, items: SelectItem[]): RemoteMenu {
+  const abort = new AbortController();
+  const picked = pickServerRemotely(present, items, abort.signal);
+  picked.catch(() => { /* the terminal menu stays in charge */ });
+  return { picked, abort };
+}
+
+/** The `/mcp`-style menu, also answerable from a PiFi client; the first choice wins. */
+function pickServer(view: DeviceLoginView, items: SelectItem[], details: string, remote: RemoteMenu | undefined): Promise<string | undefined> {
+  const menu = view.menu("MCP device sign-in", items, details);
+  if (!remote) return menu;
+  return new Promise((resolve) => {
+    void menu.then((value) => {
+      remote.abort.abort("terminal");
+      resolve(value);
+    });
+    void remote.picked.then((value) => {
+      if (!remote.abort.signal.aborted) resolve(value);
+    }, () => { /* the terminal menu stays in charge */ });
+  });
+}
+
+/** One server's sign-in, and its client dialog when PiFi offers one. */
+interface Run {
+  server: HttpServer;
+  abort: AbortController;
+  offer?: SignInOffer;
+  cancelledRemotely: boolean;
+}
+
+function prepare(servers: HttpServer[], present: Present | undefined): Run[] {
+  return servers.map((server) => {
+    const run: Run = { server, abort: new AbortController(), cancelledRemotely: false };
+    if (present) {
+      run.offer = offerSignIn(present, server.name, () => {
+        run.cancelledRemotely = true;
+        run.abort.abort();
+      });
+    }
+    return run;
+  });
+}
+
+function end(runs: Run[]): void {
+  for (const run of runs) {
+    run.offer?.retire("terminal");
+    run.abort.abort();
+  }
+}
+
 /** Runs the sign-ins in the view; resolves to the names that signed in. */
-async function runSignIns(view: DeviceLoginView, servers: HttpServer[]): Promise<string[]> {
+async function runSignIns(
+  view: DeviceLoginView,
+  runs: Run[],
+  failedRemotely: (name: string) => void,
+): Promise<string[]> {
   const { theme } = view;
+  const servers = runs.map((run) => run.server);
   const signs = new Map<string, Sign>(servers.map((s) => [s.name, { state: "starting" }]));
-  const controller = new AbortController();
   const single = servers.length === 1;
   const title = single ? `Sign in to ${servers[0]!.name}` : `Sign in to ${servers.length} servers`;
   const cancelHint = keyHint("tui.select.cancel", "cancel");
@@ -95,7 +159,7 @@ async function runSignIns(view: DeviceLoginView, servers: HttpServer[]): Promise
       if (finished) return;
       finished = true;
       clearInterval(timer);
-      controller.abort();
+      end(runs);
       resolve(succeeded());
     };
     const render = () => {
@@ -103,7 +167,8 @@ async function runSignIns(view: DeviceLoginView, servers: HttpServer[]): Promise
       const body: Component[] = [];
       for (const [name, sign] of signs) body.push(new Spacer(1), ...describe(name, sign));
       const settled = [...signs.values()].every((s) => s.state !== "starting" && s.state !== "waiting");
-      if (settled && [...signs.values()].every((s) => s.state === "done")) {
+      // A client cannot close the terminal screen, so a sign-in it cancelled closes it itself.
+      if (settled && (runs.some((run) => run.cancelledRemotely) || [...signs.values()].every((s) => s.state === "done"))) {
         close();
         return;
       }
@@ -116,9 +181,16 @@ async function runSignIns(view: DeviceLoginView, servers: HttpServer[]): Promise
     };
     const timer = setInterval(render, 1000);
     render();
-    for (const server of servers) {
-      void signIn(server, controller.signal, (sign) => {
-        signs.set(server.name, sign);
+    for (const run of runs) {
+      const { name } = run.server;
+      void signIn(run.server, run.abort.signal, (sign) => {
+        signs.set(name, sign);
+        if (sign.state === "waiting") {
+          run.offer?.ready(devicePrompt(sign.code, sign.issuer, sign.expiresAt));
+        } else if (sign.state !== "starting") {
+          run.offer?.retire("pi");
+          if (run.offer && sign.state === "failed") failedRemotely(name);
+        }
         render();
       });
     }
@@ -156,46 +228,61 @@ export default function mcpDeviceLogin(pi: ExtensionAPI) {
       }
       const eligible = [...available.values()].filter((s) => !usable(s));
 
-      const signedIn = await ctx.ui.custom<string[]>((tui, theme, keybindings, done) => {
-        const view = new DeviceLoginView(tui, theme, keybindings);
-        void (async () => {
-          let chosen: HttpServer[];
-          if (words.includes("all")) chosen = eligible;
-          else if (words.length) chosen = words.map((n) => available.get(n)!);
-          else {
-            // Servers without a pre-registered public client cannot use the device grant (Pi signs in
-            // to those with dynamic client registration), so they are left out rather than offered.
-            const items: SelectItem[] = [];
-            if (eligible.length > 1) items.push({ value: ALL, label: "All servers", description: `${eligible.length} servers` });
-            for (const server of eligible) {
-              const status = hasTokens(authFile(), server.name, server.url) ? "signed in" : "not signed in";
-              items.push({ value: server.name, label: server.name, description: status });
+      // Servers named on the command line; without names, the menu chooses.
+      const named = words.includes("all") ? eligible : words.length ? words.map((n) => available.get(n)!) : undefined;
+      for (const server of named ?? []) {
+        const problem = usable(server);
+        if (problem) {
+          ctx.ui.notify(`${server.name}: ${problem}; device sign-in needs a pre-registered public client`, "error");
+          return;
+        }
+      }
+      if (named && !named.length) return;
+
+      // Servers without a pre-registered public client cannot use the device grant (Pi signs in
+      // to those with dynamic client registration), so they are left out rather than offered.
+      const items: SelectItem[] = [];
+      if (!named) {
+        if (eligible.length > 1) items.push({ value: ALL, label: "All servers", description: `${eligible.length} servers` });
+        for (const server of eligible) {
+          const status = hasTokens(authFile(), server.name, server.url) ? "signed in" : "not signed in";
+          items.push({ value: server.name, label: server.name, description: status });
+        }
+        if (!items.length) {
+          ctx.ui.notify("No MCP server has an oauth.clientId, which device sign-in needs", "warning");
+          return;
+        }
+      }
+      const hidden = available.size - eligible.length;
+      const details = `Sign in with a code you approve on any device.${hidden ? ` ${hidden} server${hidden === 1 ? "" : "s"} without oauth.clientId not shown.` : ""}`;
+
+      // Clients learn of the menu or the sign-ins before the terminal screen opens: Pi reports a
+      // custom screen as waiting in the terminal unless a client surface already exists.
+      const present = remotePresent(pi);
+      let runs = named ? prepare(named, present) : [];
+      const menu = !named && present ? offerMenu(present, items) : undefined;
+      let signedIn: string[] | undefined;
+      try {
+        signedIn = await ctx.ui.custom<string[]>((tui, theme, keybindings, done) => {
+          const view = new DeviceLoginView(tui, theme, keybindings);
+          void (async () => {
+            if (!named) {
+              const picked = await pickServer(view, items, details, menu);
+              if (!picked) return done([]);
+              runs = prepare(picked === ALL ? eligible : [available.get(picked)!], present);
             }
-            if (!items.length) {
-              ctx.ui.notify("No MCP server has an oauth.clientId, which device sign-in needs", "warning");
-              return done([]);
-            }
-            const hidden = available.size - eligible.length;
-            const details = `Sign in with a code you approve on any device.${hidden ? ` ${hidden} server${hidden === 1 ? "" : "s"} without oauth.clientId not shown.` : ""}`;
-            const picked = await view.menu("MCP device sign-in", items, details);
-            if (!picked) return done([]);
-            chosen = picked === ALL ? eligible : [available.get(picked)!];
-          }
-          for (const server of chosen) {
-            const problem = usable(server);
-            if (problem) {
-              ctx.ui.notify(`${server.name}: ${problem}; device sign-in needs a pre-registered public client`, "error");
-              return done([]);
-            }
-          }
-          if (!chosen.length) return done([]);
-          done(await runSignIns(view, chosen));
-        })().catch((error) => {
-          ctx.ui.notify(error instanceof Error ? error.message : String(error), "error");
-          done([]);
-        });
-        return view;
-      }, blockedOn("auth", "MCP device sign-in"));
+            done(await runSignIns(view, runs,
+              (name) => ctx.ui.notify(`Sign-in to ${name} failed; the terminal shows why`, "error")));
+          })().catch((error) => {
+            ctx.ui.notify(error instanceof Error ? error.message : String(error), "error");
+            done([]);
+          });
+          return view;
+        }, blockedOn("auth", "MCP device sign-in"));
+      } finally {
+        menu?.abort.abort("terminal");
+        end(runs);
+      }
 
       if (!signedIn?.length) return;
       // Pi reconnects a server waiting for sign-in when its tokens change, but not one that failed (on

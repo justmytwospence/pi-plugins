@@ -5,7 +5,7 @@
 // is stripped before the message is stored, so it never reaches the transcript or later context;
 // Jev vets it before it is shown and fails open.
 import type { ExtensionAPI, ExtensionContext, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
-import { type KeyId, type TUI, isKeyRelease, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { type KeyId, type TUI, getKeybindings, isKeyRelease, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { loadConfig } from "./config.ts";
 import { type ClassifierQuestion, type JevConfig, askJev, bool } from "./jev.ts";
@@ -197,6 +197,14 @@ export function traceLines(info: Diagnostics, page: number): string[] {
   ];
 }
 
+/** `pifi.state.v1` key of the live shell handoff. */
+export const HANDOFF_STATE = "next-prompt";
+/** What a client may send to the terminal for a shell offer: `accept` while offered, then `submit`. */
+export interface Handoff { version: 1; text: string; accept?: string; submit?: string }
+/** A private control sequence with a random number: no key sends it, and it names one step of one offer. */
+const HANDOFF_INPUT = /^\x1b\[>7733;\d+~$/u;
+const handoffInput = () => `\x1b[>7733;${Math.floor(Math.random() * 1e12)}~`;
+
 /** Strip the tag lines from an assistant message. Returns the replacement (if changed) and the suggestion. */
 export function processAssistant(message: { role?: string; content?: unknown }, maxChars: number) {
   if (message.role !== "assistant" || !Array.isArray(message.content)) return { suggestion: undefined, replacement: undefined };
@@ -250,7 +258,21 @@ export default function nextPrompt(pi: ExtensionAPI) {
   let uiState = "not attached";
   let rpcUi = false;
   let publishedOfferKey = "";
+  // A shell offer in the terminal, for PiFi's Accept and Submit buttons: live state only, never saved.
+  let handoff: Handoff | undefined;
+  let publishedHandoff: string | undefined;
+  const publishHandoff = (next: Handoff | undefined) => {
+    handoff = next;
+    const json = next && JSON.stringify(next);
+    if (json === publishedHandoff) return;
+    publishedHandoff = json;
+    try { pi.events?.emit?.("pifi.state.v1", { key: HANDOFF_STATE, value: next }); } catch { /* optional host */ }
+  };
   const publishOffer = (offer: { text: string; kind: "prompt" | "command" } | null) => {
+    // State first: a client then never shows an offer without its controls.
+    if (offer && !(handoff?.accept && handoff.text === offer.text)) {
+      publishHandoff(ui && /^!!?i\s/u.test(offer.text) ? { version: 1, text: offer.text, accept: handoffInput() } : undefined);
+    }
     const key = offer ? `${offer.kind}:${offer.text}` : "";
     if (key === publishedOfferKey) return;
     publishedOfferKey = key;
@@ -261,7 +283,14 @@ export default function nextPrompt(pi: ExtensionAPI) {
     }
   };
   const suggestionKind = (text: string): "prompt" | "command" =>
-    explicit?.kind === "terminal" || text.startsWith("!i ") || text.startsWith("/") ? "command" : "prompt";
+    // Shell input of either form is never a chat message a client may send.
+    explicit?.kind === "terminal" || /^!!?i\s/u.test(text) || text.startsWith("/") ? "command" : "prompt";
+  /** A process that died mid-offer left it in the session, where clients still read it as live. */
+  const adoptPublishedOffer = (ctx: ExtensionContext) => {
+    const branch = (ctx.sessionManager?.getBranch?.() ?? []) as Array<{ type?: string; customType?: string; data?: { text?: unknown; kind?: unknown } }>;
+    const last = branch.findLast((entry) => entry.type === "custom" && entry.customType === OFFER_ENTRY);
+    if (last) publishedOfferKey = typeof last.data?.text === "string" ? `${String(last.data.kind)}:${last.data.text}` : "";
+  };
   let vetState = "not run";
   let vetProvenance: System1DecisionProvenance | undefined;
   let mainEditor: Renderable | undefined;
@@ -324,7 +353,13 @@ export default function nextPrompt(pi: ExtensionAPI) {
         observedMainEditors.add(this);
       }
       try { previous?.call(this, text); }
-      finally { if (binding.enabled) scheduleVisibility(); }
+      finally {
+        if (binding.enabled) {
+          // An accepted command the user changed is theirs to submit.
+          if (handoff?.submit && ui?.getEditorText() !== handoff.text) publishHandoff(undefined);
+          scheduleVisibility();
+        }
+      }
     }
     changeBindings.add(binding);
     editor.onChange = binding.wrapper;
@@ -406,6 +441,7 @@ export default function nextPrompt(pi: ExtensionAPI) {
     automaticOffer = undefined;
     conceal(reason);
     publishOffer(null);
+    if (reason !== "accepted") publishHandoff(undefined);
   };
 
   // Events are an optimization: interactions and delayed completion always reread the target.
@@ -789,7 +825,47 @@ export default function nextPrompt(pi: ExtensionAPI) {
     },
   });
 
-  const onKey = (data: string) => {
+  /** Put the suggestion on screen into the empty editor. Nothing is submitted. */
+  const accept = (target: ExtensionUIContext, text: string) => {
+    const shellSuggestion = explicit ? explicit.kind === "terminal" : offerSource === undefined;
+    if (explicit) explicitTakenThisTurn = true;
+    hide("accepted");
+    target.setEditorText(text);
+    if (shellSuggestion && text.startsWith("!i ")) pi.events.emit("interactive-shell:suggestion-accepted", { text });
+    // The owned editor offers an optional local insertion hook; no submission occurs.
+    const editor = mainFocused() as (Renderable & { [key: symbol]: unknown }) | undefined;
+    const insert = editor?.[Symbol.for("pi-plugins.editor-insert.v1")];
+    if (typeof insert === "function") insert.call(editor);
+  };
+
+  /**
+   * Input from a PiFi button rather than a key: it names one offer, so whatever `acceptKeys` are,
+   * and wherever the focus or the offer has gone since the press, it does that one thing once or
+   * nothing. It never reaches the editor or a dialog.
+   */
+  const onHandoff = (data: string): { consume?: boolean; data?: string } => {
+    const refuse = (why: string) => {
+      ui?.notify(`next-prompt: ${why} Nothing was entered.`, "warning");
+      return { consume: true };
+    };
+    if (!ui || !handoff || (data !== handoff.accept && data !== handoff.submit)) return refuse("that command is no longer offered.");
+    if (!mainFocused()) return refuse("the prompt editor is not focused.");
+    const { text } = handoff;
+    if (handoff.accept) {
+      if (shown !== text || ui.getEditorText() !== "" || (explicit && !explicit.acknowledged)) return refuse("the command is not on screen in an empty editor.");
+      accept(ui, text);
+      // What the editor made of it (it turns tabs into spaces) is what will be submitted.
+      const entered = ui.getEditorText();
+      publishHandoff(entered ? { version: 1, text: entered, submit: handoffInput() } : undefined);
+      return { consume: true };
+    }
+    if (ui.getEditorText() !== text) return refuse("the command in the editor changed.");
+    if (!getKeybindings().matches("\r", "tui.input.submit")) return refuse("Enter does not submit here; use your own submit key.");
+    publishHandoff(undefined);
+    return { data: "\r" };
+  };
+
+  const onKey = (data: string): { consume?: boolean; data?: string } | undefined => {
     syncSystem1();
     const focused = mainFocused();
     if (focused) bindEditorChanges(focused);
@@ -800,25 +876,18 @@ export default function nextPrompt(pi: ExtensionAPI) {
         else hide("main editor lost focus");
       }
     }
+    if (HANDOFF_INPUT.test(data)) return onHandoff(data);
     if (offered === undefined || !ui || isKeyRelease(data) || !mainFocused()) return undefined;
     if (matchesKey(data, "tab")) {
       const navigation = { handled: false, phase: "active" };
       pi.events.emit("activity:prompt-tab", navigation);
       if (navigation.handled) return { consume: true };
     }
-    const accept = config.acceptKeys.some((key) => matchesKey(data, key as KeyId));
-    if (accept && explicit && !explicit.acknowledged) return undefined;
-    if (accept && shown !== undefined && ui.getEditorText() === "") {
-      const text = shown;
-      const shellSuggestion = explicit ? explicit.kind === "terminal" : offerSource === undefined;
-      if (explicit) explicitTakenThisTurn = true;
-      hide("accepted");
-      ui.setEditorText(text);
-      if (shellSuggestion && text.startsWith("!i ")) pi.events.emit("interactive-shell:suggestion-accepted", { text });
-      // The owned editor offers an optional local insertion hook; no submission occurs.
-      const editor = mainFocused() as (Renderable & { [key: symbol]: unknown }) | undefined;
-      const insert = editor?.[Symbol.for("pi-plugins.editor-insert.v1")];
-      if (typeof insert === "function") insert.call(editor);
+    const accepts = config.acceptKeys.some((key) => matchesKey(data, key as KeyId));
+    if (accepts && explicit && !explicit.acknowledged) return undefined;
+    if (accepts && shown !== undefined && ui.getEditorText() === "") {
+      accept(ui, shown);
+      publishHandoff(undefined);
       return { consume: true };
     }
     // Once the key has reached the editor: hide while it holds text, show again once it is empty.
@@ -884,6 +953,7 @@ export default function nextPrompt(pi: ExtensionAPI) {
     traceSnapshot = undefined;
     beforeSettlement = undefined;
     afterSettlement = undefined;
+    adoptPublishedOffer(ctx);
     reset("session_start");
     withdrawn = undefined;
     attach(ctx);
@@ -921,7 +991,10 @@ export default function nextPrompt(pi: ExtensionAPI) {
     terminal = undefined;
   });
 
-  pi.on("session_tree", () => reset("session_tree"));
+  pi.on("session_tree", (_event, ctx) => {
+    adoptPublishedOffer(ctx);
+    reset("session_tree");
+  });
   pi.on("model_select", () => reset("model_select"));
   pi.on("session_compact", () => reset("session_compact"));
   pi.on("input", () => {
