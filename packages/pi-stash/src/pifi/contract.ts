@@ -1,4 +1,4 @@
-// Copied from PiFi packages/adapter-sdk/src/contract.ts (contract v2 + composer.suggestions.v1 + adapter.commands.v1 + composer.footer.v1 + interaction.display.v1 + adapter.ui.v3 + plugin.state.v1 + adapter.ui.v4 + adapter.ui.v5 + adapter.ui.v6 + quota.windows.v1).
+// Copied from PiFi packages/adapter-sdk/src/contract.ts (contract v2 + composer.suggestions.v2 + adapter.commands.v1 + composer.footer.v1 + interaction.display.v1 + adapter.ui.v3 + plugin.state.v1 + adapter.ui.v4 + adapter.ui.v5 + adapter.ui.v6 + quota.windows.v1).
 // One identical copy per adapter directory (scripts/test-contracts.mjs); adapters use it
 // with `import type` only, so nothing is imported at run time. Refresh every copy from a PiFi release.
 /**
@@ -277,6 +277,14 @@ export interface ComposerSuggestion {
   text: string;
   /** Presentation hint (default "prompt"). */
   kind?: "prompt" | "command";
+  /**
+   * `composer.suggestions.v2`: one-shot terminal input that puts the offered command in Pi's empty
+   * editor. Exactly `ESC [ > 7733 ; <1 to 12 digits> ~`, new for each offer, checked by the plugin
+   * on arrival. Never together with `submit`.
+   */
+  accept?: string;
+  /** `composer.suggestions.v2`: the same form of input, which submits the accepted, unchanged command. */
+  submit?: string;
 }
 
 /** `adapter.ui.v6`: how the session's Pi edits its prompt. */
@@ -413,6 +421,7 @@ export type AdapterFeature =
   | "interaction.kinds.v1"
   | "interaction.display.v1"
   | "composer.suggestions.v1"
+  | "composer.suggestions.v2"
   | "adapter.commands.v1"
   | "composer.footer.v1"
   | "adapter.ui.v3"
