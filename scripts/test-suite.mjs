@@ -21,6 +21,7 @@ const TASKS = {
   loader: script('test-loader.mjs'),
   shortcuts: script('test-shortcuts.mjs'),
   contracts: script('test-contracts.mjs'),
+  'pifi-surfaces': { command: node, args: ['--test', 'scripts/pifi-surfaces.test.mjs'] },
   'question-flow': script('test-question-flow.mjs'),
   'dialog-focus': script('test-dialog-focus.mjs', { serial: true }),
   'client-paths': { command: node, args: ['--test', 'scripts/remote-clients/client-paths.test.mjs'] },

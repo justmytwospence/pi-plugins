@@ -2,6 +2,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync, realpathSync } from "node:fs";
 import { delimiter, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { checkFixtures } from "./pifi-surfaces.mjs";
 
 const suiteDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const git = (dir, ...args) => execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" }).trim();
@@ -20,6 +21,12 @@ try {
     const version = JSON.parse(readFileSync(resolve(coreDir, "package.json"), "utf8")).version;
     if (git(coreDir, "rev-parse", "HEAD") !== pin.commit || version !== pin.version) throw new Error("PiFi does not match compat-pifi.json");
   }
+  // Every workflow has a remote path (the suite tree) and a named case in this PiFi.
+  const inventory = spawnSync(process.execPath, ["--test", "scripts/pifi-surfaces.test.mjs"], { cwd: suiteDir, stdio: "inherit" });
+  if (inventory.error) throw inventory.error;
+  if (inventory.status !== 0) throw new Error("Workflow inventory failed (scripts/pifi-surfaces.mjs)");
+  const fixtures = checkFixtures(coreDir);
+  if (fixtures.length) throw new Error(`Workflow fixtures missing from PiFi; update the checkout or core pin\n${fixtures.join("\n")}`);
   realpathSync(resolve(coreDir, "packages/adapter-sdk/dist/index.js"));
   const pkg = JSON.parse(readFileSync(resolve(coreDir, "package.json"), "utf8"));
   if (!pkg.scripts?.["test:plugins"]) throw new Error("PiFi must provide test:plugins; update the core pin after publishing the compatibility harness");

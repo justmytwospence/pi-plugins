@@ -12,12 +12,21 @@ concurrency:
 permissions:
   contents: read
 jobs:
+  # Fast and independent of the PiFi pin and Pi versions: a new or unpaired workflow.
+  pifi-surfaces:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '24' }
+      - run: npm ci
+      - run: node --test scripts/pifi-surfaces.test.mjs
   pifi-compat:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        pi: ['1.4.0', '1.5.0', '1.5.2']
+        pi: ['1.4.0', '1.5.0', '1.5.2', '1.11.0']
     env:
       PIFI_DIR: ${{ github.workspace }}/../pifi
       TYPESAFE_API_KEY: ''
@@ -41,8 +50,9 @@ jobs:
       - run: npm install -g @earendil-works/pi-coding-agent@${{ matrix.pi }}
       - run: |
           npm ci
-          for component in pi-ask-user-question pi-tool-gate pi-plan-mode pi-subagents pi-todo pi-bg; do
-            npm ci --prefix "packages/$component"
+          # The host cases load whatever the root manifest ships, so install all of it.
+          for component in $(node -p "[...new Set(require('./package.json').pi.extensions.map((e) => e.split('/').slice(1, 3).join('/')))].join(' ')"); do
+            npm ci --prefix "$component"
           done
       # The counterpart is deliberately built here, never by check:pifi itself.
       - run: pnpm install --frozen-lockfile && pnpm build
@@ -50,11 +60,12 @@ jobs:
       - run: npm run check:pifi
   pifi:
     name: PiFi compatibility
-    needs: [pifi-compat]
+    needs: [pifi-surfaces, pifi-compat]
     if: always()
     runs-on: ubuntu-latest
     steps:
-      - name: Require the compatibility matrix
+      - name: Require the inventory and the compatibility matrix
         env:
+          SURFACES_RESULT: ${{ needs.pifi-surfaces.result }}
           MATRIX_RESULT: ${{ needs.pifi-compat.result }}
-        run: test "$MATRIX_RESULT" = success
+        run: test "$SURFACES_RESULT" = success && test "$MATRIX_RESULT" = success
