@@ -21,7 +21,14 @@ import {
   type ModelSpecThinkingLevel,
 } from "./implementation-models.ts";
 import { modelCatalog, normalizeEffort } from "./model-catalog.ts";
-import { type RemoteUi, raceRemote } from "./pifi-remote.ts";
+import {
+  type PortableAnswer,
+  type PortableDialog,
+  type PortableField,
+  type PortableNode,
+  type RemoteUi,
+  raceRemote,
+} from "./pifi-remote.ts";
 
 /** Pi 1.5's `blocked` option for inline `ctx.ui.custom()` (OSC 7501 program status). The 1.2.0 types here lack it, hence the cast; older Pi ignores it. */
 const blockedOn = (kind: "question" | "permission" | "auth", message: string) =>
@@ -115,6 +122,15 @@ export interface ApprovalResult {
   choice: ApprovalChoice;
   thinkingLevel?: ModelSpecThinkingLevel;
   effortSource: EffortSource;
+  /** What should change, typed in a remote dialog with "keep planning". */
+  feedback?: string;
+}
+
+/** What a typed remote dialog shows above its controls. */
+export interface ApprovalReview {
+  plan: string;
+  /** Concise changes since the declined plan. */
+  changes?: readonly string[] | undefined;
 }
 
 /** Keep this object for one approval, including returns from Edit; not across approvals. */
@@ -141,6 +157,8 @@ export function createApprovalState(): ApprovalState {
 }
 
 const modelId = (spec: ModelSpec) => JSON.stringify([spec.provider, spec.modelId]);
+/** The remote form's "no effort chosen", as the RPC list names it. */
+const MODEL_DEFAULT = "Model default";
 type Catalog = Pick<ReturnType<typeof modelCatalog>, "efforts">;
 type ModelEntry = { spec: ModelSpec | undefined; name: string; worker: boolean; note?: string | undefined };
 type RpcRow = {
@@ -430,6 +448,120 @@ export class ApprovalPicker implements Component {
     ];
   }
 
+  /**
+   * The review as one typed form. Effort and context are per model (shown for the selected one),
+   * each prefilled from the same state as the terminal's lines; the action has no preselection.
+   */
+  portable(review: ApprovalReview): PortableDialog {
+    const fields: PortableField[] = [
+      {
+        kind: "select",
+        name: "model",
+        label: "Model",
+        options: this.models.map((entry, index) => ({
+          value: `m${index}`,
+          label: entry.name,
+          ...(entry.note ? { description: entry.note } : {}),
+        })),
+        initial: `m${this.state.modelIndex}`,
+      },
+    ];
+    this.models.forEach((entry, index) => {
+      const showIf = { field: "model", values: [`m${index}`] };
+      const levels = this.levels(entry.spec);
+      if (levels.length) {
+        const current = this.effort(entry.spec);
+        fields.push({
+          kind: "select",
+          name: `effort_m${index}`,
+          label: "Effort",
+          options: (current === undefined ? [MODEL_DEFAULT, ...levels] : levels).map((value) => ({
+            value,
+            label: value,
+          })),
+          initial: current ?? MODEL_DEFAULT,
+          showIf,
+        });
+      }
+      fields.push({
+        kind: "select",
+        name: `context_m${index}`,
+        label: `Context${this.contextDetails(index)}`,
+        options: [
+          { value: "keep", label: "Keep conversation" },
+          { value: "clear", label: "Compact to plan" },
+        ],
+        initial: this.contextFor(index),
+        showIf,
+      });
+    });
+    fields.push(
+      {
+        kind: "select",
+        name: "action",
+        label: APPROVAL_QUESTION,
+        options: ACTIONS.map((id) => ({ value: id, label: ACTION_LABELS[id] })),
+      },
+      {
+        kind: "text",
+        name: "feedback",
+        label: "What should change?",
+        multiline: true,
+        showIf: { field: "action", values: ["keep"] },
+      },
+    );
+    const changes: PortableNode[] = review.changes?.length
+      ? [{ t: "markdown", text: `## Changes\n\n${review.changes.map((change) => `- ${change}`).join("\n")}` }]
+      : [];
+    return {
+      version: 1,
+      title: APPROVAL_QUESTION,
+      kind: "plan",
+      display: "full",
+      presentation: {
+        t: "section",
+        children: [
+          ...changes,
+          { t: "markdown", text: review.plan },
+          { t: "form", formId: "plan-approval", fields, submitLabel: "Submit", cancelLabel: "Keep planning" },
+        ],
+      },
+    };
+  }
+
+  /** The typed reply, applied to this picker's state; anything that does not fit approves nothing. */
+  decodePortable(reply: PortableAnswer): ApprovalResult | undefined {
+    if (reply.kind !== "form") return undefined;
+    const { values } = reply;
+    const action = ACTIONS.find((id) => id === values.action);
+    if (!action) return undefined;
+    this.state.selectedId = action;
+    if (action !== "implement") {
+      const feedback = action === "keep" && typeof values.feedback === "string" ? values.feedback.trim() : "";
+      return { choice: { kind: action }, effortSource: "fallback", ...(feedback ? { feedback } : {}) };
+    }
+    const index = this.models.findIndex((_, i) => values.model === `m${i}`);
+    const context = values[`context_m${index}`];
+    if (index < 0 || (context !== "keep" && context !== "clear")) return undefined;
+    const spec = this.models[index]?.spec;
+    const levels = this.levels(spec);
+    if (spec && levels.length) {
+      const chosen = values[`effort_m${index}`];
+      const current = this.effort(spec);
+      const level =
+        chosen === MODEL_DEFAULT && current === undefined ? undefined : levels.find((value) => value === chosen);
+      if (level === undefined && !(chosen === MODEL_DEFAULT && current === undefined)) return undefined;
+      if (level !== current) {
+        this.state.efforts.set(modelId(spec), level);
+        this.state.manuallyAdjusted.add(modelId(spec));
+      }
+    }
+    this.state.modelIndex = index;
+    // Keeping the preselected context leaves the automatic default in charge.
+    if (context !== this.contextFor(index)) this.state.context = context;
+    return this.implementResult(index, context);
+  }
+
   /** RPC selects by unique labels, never by a possibly colliding truncated model name. */
   async selectRPC(ui: Pick<ExtensionUIContext, "select">): Promise<ApprovalResult | undefined> {
     const workers = this.models.filter((entry) => entry.worker && entry.note);
@@ -515,6 +647,7 @@ export async function pickApproval(
   state: ApprovalState,
   signal?: AbortSignal,
   remote?: RemoteUi,
+  review?: ApprovalReview,
 ): Promise<(ApprovalResult & { remote?: boolean }) | undefined> {
   if (!ctx.hasUI || signal?.aborted) return undefined;
   const planning =
@@ -571,6 +704,10 @@ export async function pickApproval(
             sig,
           );
           components.push(component);
+          if (remote.present && review)
+            return remote
+              .present(component.portable(review), { signal: sig })
+              .then((reply) => (sig.aborted ? undefined : component.decodePortable(reply)));
           return component.selectRPC(remote);
         },
         signal,

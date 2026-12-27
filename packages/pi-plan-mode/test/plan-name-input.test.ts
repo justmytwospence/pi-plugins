@@ -206,3 +206,14 @@ test("UI guards and RPC abort never accept stale answers or open another dialog"
     assert.equal(input.mock.calls.length, stage === "select" ? 0 : 1);
   }
 });
+
+test("a capable remote host gets one prefilled name field", async () => {
+  const present = vi.fn(async () => ({ kind: "form" as const, values: { name: "other-name" } }));
+  const ctx = {
+    mode: "tui",
+    hasUI: true,
+    ui: { custom: () => new Promise<string | undefined>(() => {}) },
+  } as unknown as ExtensionContext;
+  assert.equal(await promptPlanName(ctx, options, undefined, { present } as never), "other-name");
+  assert.match(JSON.stringify(present.mock.calls[0]), /"prefill":"my-plan"/u);
+});

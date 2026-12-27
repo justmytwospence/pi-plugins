@@ -77,6 +77,7 @@ import {
 } from "./main-chat.ts";
 import { buildMcpCatalog, readConfiguredMcpServers } from "./mcp-tools.ts";
 import { modelCatalog, normalizeEffort } from "./model-catalog.ts";
+import { type PortableFormValue, remoteUi } from "./pifi-remote.ts";
 import { exportPlanToFile } from "./plan-export.ts";
 import { plansDirectoryPath, planTitle, readPlan, writePlanFile } from "./plan-file.ts";
 import { expandHome, runPlanCompleteHook } from "./plan-hook.ts";
@@ -100,6 +101,7 @@ import {
 import { PlannerActivity } from "./planner-activity.ts";
 import { buildPlannerTranscript } from "./planners.ts";
 import { extensionsForProvider, resolveProviderExtensions } from "./provider-extensions.ts";
+import { type RemoteAction, type RemoteField, type RemoteView, type RemoteViews, remoteViews } from "./remote-view.ts";
 import { routedModel } from "./routed-model.ts";
 import {
   configuredAlwaysOffer,
@@ -236,7 +238,7 @@ export default async function plan(pi: ExtensionAPI, dependencies: PlanDependenc
   });
   let settings: PlanModeSettings = { thinkingLevel: "inherit" };
   let run: PlanRun | undefined;
-  let app: { close(): void; render(): void; hosted: boolean } | undefined;
+  let app: { close(): void; render(): void; hosted: boolean; offer(): void } | undefined;
   /**
    * Planners a restart cut off (or that had failed) when the run was restored: nothing resumes them
    * by itself; the planning screen offers to, and the status line says so.
@@ -1155,7 +1157,8 @@ export default async function plan(pi: ExtensionAPI, dependencies: PlanDependenc
   // --- The app -----------------------------------------------------------------------------------
 
   async function openApp(ctx: ExtensionCommandContext, task: string) {
-    if (app) return;
+    // Already open: a phone that dismissed its card gets the controls again.
+    if (app) return app.offer();
     if (foreignBlocked > 0) {
       ctx.ui.notify("Answer the open question first; then /planners.", "warning");
       return;
@@ -1165,9 +1168,14 @@ export default async function plan(pi: ExtensionAPI, dependencies: PlanDependenc
     await openPlanningView(ctx, family, (tui, theme, keybindings, done, viewport) => {
       const rows = () => Math.max(1, viewport().height);
       let refreshImplementation: (() => void) | undefined;
+      // PiFi's typed controls for this screen (remote-view.ts), when this session has a phone client.
+      let controls: RemoteViews | undefined;
+      let remoteImplement: ImplementModel | undefined;
+      let terminalUsed = false;
       const render = () => {
         refreshImplementation?.();
         tui.requestRender();
+        controls?.refresh();
       };
       let page: Component & { typing?: boolean; focused?: boolean } = undefined as never;
       let focused = true;
@@ -1209,6 +1217,8 @@ export default async function plan(pi: ExtensionAPI, dependencies: PlanDependenc
       const close = () => {
         if (closed) return;
         closed = true;
+        controls?.stop(runtimeActive && epoch === branchEpoch ? "terminal" : "pi");
+        remoteImplement?.dispose();
         unsubscribeScheme?.();
         for (const timer of schemeTimers) clearTimeout(timer);
         clearInterval(ticker);
@@ -1219,7 +1229,7 @@ export default async function plan(pi: ExtensionAPI, dependencies: PlanDependenc
         updateStatus();
         done();
       };
-      app = { close, render, hosted: family !== undefined };
+      app = { close, render, hosted: family !== undefined, offer: () => controls?.start() };
       updateStatus();
 
       /**
@@ -1329,45 +1339,16 @@ export default async function plan(pi: ExtensionAPI, dependencies: PlanDependenc
           merger: () => (run?.mergerShown ? mainAgent : undefined),
           actions: () => laneActions(),
           onAction: (id) => onLaneAction(id),
-          say: (agent, text) => {
-            const planner = run?.agents.find((candidate) => candidate.id === agent.id);
-            if (!planner) return;
-            // A slash command acts on the planner's session; `//text` sends "/text" as a message.
-            void runLaneCommand(text, planner, laneCommandHost)
-              .then((handled) => {
-                if (!handled && !closed && epoch === branchEpoch)
-                  return planner.say(text.startsWith("//") ? text.slice(1) : text, ctx);
-              })
-              .catch((error: unknown) => {
-                if (!closed && epoch === branchEpoch) planner.note(errorText(error), "error");
-              });
-          },
+          say: (agent, text) => sayTo(agent.id, text),
           mergerShare: {
             get: () => mergerShare,
             set: (share) => {
               mergerShare = share;
             },
           },
-          sayToMerger: (text) => {
-            // M is your main session: its commands are Pi's own, so a command goes to your editor.
-            if (text.startsWith("/") && !text.startsWith("//")) {
-              close();
-              ctx.ui.setEditorText(text);
-              ctx.ui.notify(
-                "Press Enter to run it in your session; /planners brings the planning screen back.",
-                "info",
-              );
-              return;
-            }
-            // Like typing in your main editor: a new turn, or a steer while your agent is working.
-            const message = text.startsWith("//") ? text.slice(1) : text;
-            pi.sendUserMessage(message, ctx.isIdle() ? undefined : { deliverAs: "steer" });
-          },
+          sayToMerger,
           hide: close,
-          stopAll: () => {
-            for (const agent of run?.agents ?? []) void agent.stop().catch(() => undefined);
-            if (mainAgent.working) ctx.abort();
-          },
+          stopAll,
           rowsAvailable: rows,
           requestRender: render,
           renders,
@@ -1392,6 +1373,38 @@ export default async function plan(pi: ExtensionAPI, dependencies: PlanDependenc
         });
         if (onActions) lanesPage.focusActions();
         return lanesPage;
+      };
+
+      const sayTo = (id: string, text: string) => {
+        const planner = run?.agents.find((candidate) => candidate.id === id);
+        if (!planner) return;
+        // A slash command acts on the planner's session; `//text` sends "/text" as a message.
+        void runLaneCommand(text, planner, laneCommandHost)
+          .then((handled) => {
+            if (!handled && !closed && epoch === branchEpoch)
+              return planner.say(text.startsWith("//") ? text.slice(1) : text, ctx);
+          })
+          .catch((error: unknown) => {
+            if (!closed && epoch === branchEpoch) planner.note(errorText(error), "error");
+          });
+      };
+
+      const sayToMerger = (text: string) => {
+        // M is your main session: its commands are Pi's own, so a command goes to your editor.
+        if (text.startsWith("/") && !text.startsWith("//")) {
+          close();
+          ctx.ui.setEditorText(text);
+          ctx.ui.notify("Press Enter to run it in your session; /planners brings the planning screen back.", "info");
+          return;
+        }
+        // Like typing in your main editor: a new turn, or a steer while your agent is working.
+        const message = text.startsWith("//") ? text.slice(1) : text;
+        pi.sendUserMessage(message, ctx.isIdle() ? undefined : { deliverAs: "steer" });
+      };
+
+      const stopAll = () => {
+        for (const agent of run?.agents ?? []) void agent.stop().catch(() => undefined);
+        if (mainAgent.working) ctx.abort();
       };
 
       /** Every plan you can implement or export: plan M (your main agent's) first, then A and B. */
@@ -1727,11 +1740,7 @@ export default async function plan(pi: ExtensionAPI, dependencies: PlanDependenc
             label: "System 1 tool picks",
             section: "Preferences",
             value: () => (settings.jevToolSelection === false ? "off" : "on"),
-            cycle: () => {
-              const next = settings.jevToolSelection === false;
-              settings = { ...settings, jevToolSelection: next };
-              saveSettings({ jevToolSelection: next });
-            },
+            cycle: () => setJev(settings.jevToolSelection === false),
             description: "Preselect the planners' tools from the task using the classifier selected in /system1.",
           },
           {
@@ -1742,11 +1751,7 @@ export default async function plan(pi: ExtensionAPI, dependencies: PlanDependenc
             ...(renderBlock
               ? {}
               : {
-                  cycle: () => {
-                    const next = settings.renderedPlans === false;
-                    settings = { ...settings, renderedPlans: next };
-                    saveSettings({ renderedPlans: next });
-                  },
+                  cycle: () => setRendered(settings.renderedPlans === false),
                 }),
             description: renderBlock
               ? `Show each finished plan as a styled page in its lane (drawn by terminal-browser). Unavailable here: ${renderBlock}.`
@@ -1768,8 +1773,7 @@ export default async function plan(pi: ExtensionAPI, dependencies: PlanDependenc
                   : settings.defaultImplementationContext === "keep"
                     ? "clear"
                     : undefined;
-              settings = { ...settings, defaultImplementationContext: next };
-              saveSettings({ defaultImplementationContext: next ?? null });
+              setDefaultContext(next);
             },
             description:
               "How implementation starts: automatic compacts to the plan when another model implements, the prompt cache is cold or the conversation is large; or always this conversation, or always compacted to the plan (same session).",
@@ -1780,10 +1784,7 @@ export default async function plan(pi: ExtensionAPI, dependencies: PlanDependenc
             value: () => configuredPlanExportPath(settings),
             text: {
               get: () => configuredPlanExportPath(settings),
-              set: (value) => {
-                settings = { ...settings, defaultPlanExportPath: value || undefined };
-                saveSettings({ defaultPlanExportPath: value || null });
-              },
+              set: setExportPath,
               placeholder: "PLAN.md",
             },
             description: "Default file for Export (relative to the project).",
@@ -1799,22 +1800,42 @@ export default async function plan(pi: ExtensionAPI, dependencies: PlanDependenc
           rowsAvailable: rows,
           requestRender: render,
           createTextArea,
-          onChange: (row) => {
-            if (row.id.startsWith("planner") || row.id.startsWith("effort")) {
-              const planners = draft.planners.filter((spec): spec is ModelSpec => spec !== undefined);
-              saveSettings({ planners });
-            }
-            if (row.id.startsWith("scouts")) {
-              const map = Object.fromEntries(
-                Object.entries(draft.scouts).filter((entry): entry is [string, ModelSpec] => entry[1] !== undefined),
-              );
-              settings = { ...settings, scoutModelMap: map };
-              saveSettings({ scoutModelMap: map });
-            }
-            if (row.id === "time") saveSettings({ plannerTimeoutSeconds: draft.timeLimit * 60 });
-          },
+          onChange: (row) => saveRow(row.id),
         });
+        shownSettings = optionsPage;
         return optionsPage;
+      };
+      let shownSettings: Component | undefined;
+
+      const saveRow = (id: string) => {
+        if (id.startsWith("planner") || id.startsWith("effort")) {
+          const planners = draft.planners.filter((spec): spec is ModelSpec => spec !== undefined);
+          saveSettings({ planners });
+        }
+        if (id.startsWith("scouts")) {
+          const map = Object.fromEntries(
+            Object.entries(draft.scouts).filter((entry): entry is [string, ModelSpec] => entry[1] !== undefined),
+          );
+          settings = { ...settings, scoutModelMap: map };
+          saveSettings({ scoutModelMap: map });
+        }
+        if (id === "time") saveSettings({ plannerTimeoutSeconds: draft.timeLimit * 60 });
+      };
+      const setJev = (on: boolean) => {
+        settings = { ...settings, jevToolSelection: on };
+        saveSettings({ jevToolSelection: on });
+      };
+      const setRendered = (on: boolean) => {
+        settings = { ...settings, renderedPlans: on };
+        saveSettings({ renderedPlans: on });
+      };
+      const setDefaultContext = (next: ImplementationContextChoice | undefined) => {
+        settings = { ...settings, defaultImplementationContext: next };
+        saveSettings({ defaultImplementationContext: next ?? null });
+      };
+      const setExportPath = (value: string) => {
+        settings = { ...settings, defaultPlanExportPath: value || undefined };
+        saveSettings({ defaultPlanExportPath: value || null });
       };
 
       // --- Tools -------------------------------------------------------------------------------
@@ -1822,7 +1843,7 @@ export default async function plan(pi: ExtensionAPI, dependencies: PlanDependenc
       let tree:
         | { roots: ToolNode[]; others: OtherTool[]; touched: boolean; preselection?: ToolPreselection }
         | undefined;
-      const toolsPage = () => {
+      const ensureTree = () => {
         if (!tree) {
           const toolsets = settings.plannerToolsets ?? {};
           const catalogMcp = Object.values(toolsets).some((toolset) => toolset.mcp)
@@ -1885,7 +1906,11 @@ export default async function plan(pi: ExtensionAPI, dependencies: PlanDependenc
             };
           }
         }
-        const current = tree;
+        return tree;
+      };
+
+      const toolsPage = () => {
+        const current = ensureTree();
         const preselection = current.preselection;
         current.preselection = undefined;
         const count = draft.planners.filter(Boolean).length;
@@ -1907,7 +1932,7 @@ export default async function plan(pi: ExtensionAPI, dependencies: PlanDependenc
 
       // --- Implement ---------------------------------------------------------------------------
 
-      const implementPage = (first: PlanSource) => {
+      const implementModel = (first: PlanSource) => {
         let author = first;
         const ready = sources;
         let context: ImplementationContextChoice = defaultImplementationContext(implementationContextInfo(ctx), false);
@@ -1919,6 +1944,7 @@ export default async function plan(pi: ExtensionAPI, dependencies: PlanDependenc
         let effortRequest: ImplementationEffortRequest | undefined;
         let effortRevision = 0;
         let alive = true;
+        let settled: Promise<void> = Promise.resolve();
         const remembered = (spec: ModelSpec) =>
           efforts.get(formatModelKey(spec)) ?? normalizedSpec(ctx, spec, recommendation ?? sessionLevel);
         const here = sessionSpec ?? firstPlanner;
@@ -1959,7 +1985,7 @@ export default async function plan(pi: ExtensionAPI, dependencies: PlanDependenc
             return;
           const pending = request.pick(target, controller.signal);
           effortPending = true;
-          void pending.then((result) => {
+          settled = pending.then((result) => {
             if (!alive || revision !== effortRevision) return;
             effortPending = false;
             if (!controller.signal.aborted && request.isCurrent() && authorCurrent()) {
@@ -1973,18 +1999,76 @@ export default async function plan(pi: ExtensionAPI, dependencies: PlanDependenc
         const resetTarget = () => {
           target = remembered(here);
         };
+        const setAuthor = (next: PlanSource) => {
+          author = next;
+          resetTarget();
+          chooseEffort();
+        };
+        const levels = () =>
+          implementationCatalog.efforts(target).filter((level): level is ThinkingLevel => level !== undefined);
+        const setEffort = (level: ThinkingLevel) => {
+          target = { ...target, thinkingLevel: level };
+          efforts.set(formatModelKey(target), target);
+        };
+        const setContext = (next: ImplementationContextChoice) => {
+          context = next;
+          refreshEffort();
+        };
+        const implementNow = () => {
+          if (defaultPending()) return;
+          if (!authorCurrent() || !effortRequest?.isCurrent()) {
+            ctx.ui.notify("Implementation choice expired; reopen Implement to approve it again.", "warning");
+            return;
+          }
+          close();
+          void implement(ctx, author, target, context);
+        };
+        // Planner updates arrive through app.render(), before the next screen paint.
+        // Refresh here rather than initiating classifier work inside component.render().
+        const refresh = () => {
+          if (!alive) return;
+          const latest = ready().find((source) => source.id === author.id);
+          if (!latest || (latest.revision === author.revision && latest.plan === author.plan)) return;
+          setAuthor(latest);
+        };
+        const dispose = () => {
+          alive = false;
+          effortController?.abort();
+          effortRequest?.dispose();
+        };
+        chooseEffort();
+        return {
+          author: () => author,
+          context: () => context,
+          target: () => target,
+          levels,
+          defaultPending,
+          settled: () => settled,
+          setAuthor,
+          setEffort,
+          setContext,
+          refresh,
+          implement: implementNow,
+          dispose,
+        };
+      };
+      type ImplementModel = ReturnType<typeof implementModel>;
+
+      const implementPage = (first: PlanSource) => {
+        const model = implementModel(first);
+        const ready = sources;
         const optionRows: OptionRow[] = [
           {
             id: "plan",
             label: "Plan",
-            value: () =>
-              `${author.id}${author.id === MERGED_ID ? " (merged)" : ""} · ${author.name}${author.revision > 1 ? ` v${author.revision}` : ""}`,
+            value: () => {
+              const author = model.author();
+              return `${author.id}${author.id === MERGED_ID ? " (merged)" : ""} · ${author.name}${author.revision > 1 ? ` v${author.revision}` : ""}`;
+            },
             cycle: (direction) => {
               const list = ready();
-              const index = list.findIndex((source) => source.id === author.id);
-              author = list[(index + direction + list.length) % list.length] ?? author;
-              resetTarget();
-              chooseEffort();
+              const index = list.findIndex((source) => source.id === model.author().id);
+              model.setAuthor(list[(index + direction + list.length) % list.length] ?? model.author());
             },
             description: "Which plan to implement.",
             hidden: () => ready().length < 2,
@@ -1993,75 +2077,45 @@ export default async function plan(pi: ExtensionAPI, dependencies: PlanDependenc
             id: "effort",
             label: "Effort",
             value: () =>
-              implementationCatalog.efforts(target).some(Boolean)
-                ? defaultPending()
+              model.levels().length
+                ? model.defaultPending()
                   ? theme.fg("dim", "choosing...")
-                  : effortText(theme, target.thinkingLevel)
+                  : effortText(theme, model.target().thinkingLevel)
                 : theme.fg("dim", "n/a"),
             cycle: (direction) => {
-              const levels = implementationCatalog
-                .efforts(target)
-                .filter((level): level is ThinkingLevel => level !== undefined);
-              if (levels.length) {
-                const index = Math.max(0, levels.indexOf(target.thinkingLevel ?? sessionLevel));
-                target = { ...target, thinkingLevel: levels[(index + direction + levels.length) % levels.length] };
-                efforts.set(formatModelKey(target), target);
-              }
+              const levels = model.levels();
+              if (!levels.length) return;
+              const index = Math.max(0, levels.indexOf(model.target().thinkingLevel ?? sessionLevel));
+              const next = levels[(index + direction + levels.length) % levels.length];
+              if (next) model.setEffort(next);
             },
             description: "System 1 picks the default from the plan. Left/Right overrides it for this approval.",
           },
           {
             id: "context",
             label: "Context",
-            value: () => (context === "clear" ? "compact to plan (same session)" : "keep conversation"),
-            cycle: () => {
-              context = context === "clear" ? "keep" : "clear";
-              refreshEffort();
-            },
+            value: () => (model.context() === "clear" ? "compact to plan (same session)" : "keep conversation"),
+            cycle: () => model.setContext(model.context() === "clear" ? "keep" : "clear"),
             description: "Keep this conversation, or compact it to the approved plan (same session).",
           },
         ];
         const implementationPage = new OptionsPage(theme, {
           title: "Implement",
-          context: () => `plan ${author.id}`,
+          context: () => `plan ${model.author().id}`,
           step: "Implement",
           rows: optionRows,
-          next: {
-            label: "implement",
-            run: () => {
-              if (defaultPending()) return;
-              if (!authorCurrent() || !effortRequest?.isCurrent()) {
-                ctx.ui.notify("Implementation choice expired; reopen Implement to approve it again.", "warning");
-                return;
-              }
-              close();
-              void implement(ctx, author, target, context);
-            },
-          },
+          next: { label: "implement", run: () => model.implement() },
           back: { label: "back to the plans", run: () => show(lanes(true)) },
           rowsAvailable: rows,
           requestRender: render,
         });
-        // Planner updates arrive through app.render(), before the next screen paint.
-        // Refresh here rather than initiating classifier work inside component.render().
-        const refresh = () => {
-          if (!alive) return;
-          const latest = ready().find((source) => source.id === author.id);
-          if (!latest || (latest.revision === author.revision && latest.plan === author.plan)) return;
-          author = latest;
-          resetTarget();
-          chooseEffort();
-        };
-        refreshImplementation = refresh;
+        refreshImplementation = model.refresh;
         const dispose = implementationPage.dispose.bind(implementationPage);
         implementationPage.dispose = () => {
-          alive = false;
-          if (refreshImplementation === refresh) refreshImplementation = undefined;
-          effortController?.abort();
-          effortRequest?.dispose();
+          if (refreshImplementation === model.refresh) refreshImplementation = undefined;
+          model.dispose();
           dispose();
         };
-        chooseEffort();
         return implementationPage;
       };
 
@@ -2104,25 +2158,29 @@ export default async function plan(pi: ExtensionAPI, dependencies: PlanDependenc
             run: () => {
               const chosen = source;
               show(lanes(true));
-              void exportPlanToFile(
-                chosen.plan,
-                path.trim() || undefined,
-                ctx.cwd,
-                undefined,
-                () => true,
-                configuredPlanExportPath(settings),
-              )
-                .then((result) => {
-                  ctx.ui.notify(`Plan ${chosen.id} exported to ${result.path}.`, "info");
-                  hook(ctx, chosen);
-                })
-                .catch((error: unknown) => ctx.ui.notify(`Export failed: ${errorText(error)}`, "error"));
+              exportSource(chosen, path);
             },
           },
           back: { label: "back to the plans", run: () => show(lanes(true)) },
           rowsAvailable: rows,
           requestRender: render,
         });
+      };
+
+      const exportSource = (chosen: PlanSource, path: string) => {
+        void exportPlanToFile(
+          chosen.plan,
+          path.trim() || undefined,
+          ctx.cwd,
+          undefined,
+          () => true,
+          configuredPlanExportPath(settings),
+        )
+          .then((result) => {
+            ctx.ui.notify(`Plan ${chosen.id} exported to ${result.path}.`, "info");
+            hook(ctx, chosen);
+          })
+          .catch((error: unknown) => ctx.ui.notify(`Export failed: ${errorText(error)}`, "error"));
       };
 
       // --- Starting planners --------------------------------------------------------
@@ -2198,6 +2256,516 @@ export default async function plan(pi: ExtensionAPI, dependencies: PlanDependenc
         void agent.start(prompt, context);
       };
 
+      // --- PiFi's typed controls -------------------------------------------------------------------
+
+      // The same screens as forms for a phone. Their fields and actions call the handlers above.
+      let remoteScreen: "main" | "tools" | "implement" | "export" = "main";
+      let remoteExport: { source: string; path: string } | undefined;
+      let remoteToolNote: string | undefined;
+      const questionIds = new WeakMap<object, number>();
+      let questionCount = 0;
+
+      const backToMain = () => {
+        remoteImplement?.dispose();
+        remoteImplement = undefined;
+        remoteExport = undefined;
+        remoteScreen = "main";
+      };
+      const closeAction: RemoteAction = { value: "close", label: "Close the planning screen", run: close };
+      const backAction: RemoteAction = { value: "back", label: "Back", run: backToMain };
+      const choices = (values: readonly string[]) => values.map((value) => ({ value, label: value }));
+      const planLabel = (source: PlanSource) =>
+        `${source.id}${source.id === MERGED_ID ? " (merged)" : ""} · ${source.name}${source.revision > 1 ? ` v${source.revision}` : ""}`;
+
+      const settingsView = (): RemoteView => {
+        const specs: ModelSpec[] = [];
+        for (const spec of [...models, ...draft.planners, ...Object.values(draft.scouts)])
+          if (spec && !specs.some((known) => sameModel(known, spec))) specs.push(spec);
+        const keyOf = (spec: ModelSpec | undefined) =>
+          spec ? `m${specs.findIndex((known) => sameModel(known, spec))}` : "none";
+        const specAt = (value: PortableFormValue) => specs[Number(String(value).slice(1))];
+        const modelOptions = specs.map((spec, index) => ({
+          value: `m${index}`,
+          label: catalog.name(spec),
+          description: formatModelKey(spec),
+        }));
+        let taskChanged = false;
+        const fields: RemoteField[] = [
+          {
+            kind: "text",
+            name: "task",
+            label: "Task (empty: plan what the conversation is about)",
+            multiline: true,
+            value: draft.task,
+            set: (value) => {
+              draft.task = value.trim();
+              taskChanged = true;
+            },
+          },
+        ];
+        for (const [index, id] of IDS.entries()) {
+          const slot = index as 0 | 1;
+          const current = draft.planners[slot];
+          const planner = `planner${id}`;
+          fields.push({
+            kind: "choice",
+            name: planner,
+            label: `Planner ${id}`,
+            value: keyOf(current),
+            options: modelOptions,
+            set: (value) => {
+              const spec = specAt(value);
+              if (!spec) return;
+              draft.planners[slot] = withEffort(spec, draft.planners[slot].thinkingLevel);
+              saveRow(`planner-${id}`);
+            },
+          });
+          specs.forEach((spec, n) => {
+            const level = withEffort(spec, current.thinkingLevel).thinkingLevel;
+            if (!level) return;
+            fields.push({
+              kind: "choice",
+              name: `effort${id}_m${n}`,
+              label: `Planner ${id} effort`,
+              showIf: { field: planner, values: [`m${n}`] },
+              value: level,
+              options: choices(effortsOf(spec)),
+              set: (value) => {
+                draft.planners[slot] = { ...draft.planners[slot], thinkingLevel: value as ThinkingLevel };
+                saveRow(`effort-${id}`);
+              },
+            });
+          });
+          const scout = scoutFor(current);
+          fields.push({
+            kind: "choice",
+            name: `scouts${id}`,
+            label: `Planner ${id} subagents`,
+            value: keyOf(scout),
+            options: [{ value: "none", label: "none", description: "No subagents" }, ...modelOptions],
+            set: (value) => {
+              const key = formatModelKey(draft.planners[slot]);
+              const spec = value === "none" ? undefined : specAt(value);
+              draft.scouts[key] = spec
+                ? withEffort(spec, draft.scouts[key]?.thinkingLevel ?? SUBAGENT_EFFORT)
+                : undefined;
+              saveRow(`scouts-${id}`);
+            },
+          });
+          if (scout?.thinkingLevel)
+            fields.push({
+              kind: "choice",
+              name: `scoutEffort${id}`,
+              label: `Planner ${id} subagent effort`,
+              showIf: { field: `scouts${id}`, values: [keyOf(scout)] },
+              value: scout.thinkingLevel,
+              options: choices(effortsOf(scout)),
+              set: (value) => {
+                const key = formatModelKey(draft.planners[slot]);
+                const chosen = draft.scouts[key];
+                if (!chosen || !sameModel(chosen, scout)) return;
+                draft.scouts[key] = { ...chosen, thinkingLevel: value as ThinkingLevel };
+                saveRow(`scouts-effort-${id}`);
+              },
+            });
+        }
+        const times = [...new Set<number>([...TIME_LIMITS, draft.timeLimit])].sort((a, b) => a - b);
+        fields.push(
+          {
+            kind: "choice",
+            name: "time",
+            label: "Time limit per turn",
+            value: String(draft.timeLimit),
+            options: times.map((minutes) => ({ value: String(minutes), label: `${minutes} min` })),
+            set: (value) => {
+              draft.timeLimit = Number(value);
+              saveRow("time");
+            },
+          },
+          {
+            kind: "choice",
+            name: "jev",
+            label: "System 1 tool picks",
+            value: settings.jevToolSelection === false ? "off" : "on",
+            options: choices(["on", "off"]),
+            set: (value) => setJev(value === "on"),
+          },
+        );
+        if (!renderBlock)
+          fields.push({
+            kind: "choice",
+            name: "rendered",
+            label: "Rendered plans (terminal)",
+            value: settings.renderedPlans === false ? "off" : "on",
+            options: choices(["on", "off"]),
+            set: (value) => setRendered(value === "on"),
+          });
+        fields.push(
+          {
+            kind: "choice",
+            name: "context",
+            label: "Implement with",
+            value: settings.defaultImplementationContext ?? "automatic",
+            options: [
+              { value: "automatic", label: "automatic" },
+              { value: "keep", label: "this conversation" },
+              { value: "clear", label: "compact to plan" },
+            ],
+            set: (value) =>
+              setDefaultContext(value === "automatic" ? undefined : (value as ImplementationContextChoice)),
+          },
+          {
+            kind: "text",
+            name: "export",
+            label: "Export to",
+            value: configuredPlanExportPath(settings),
+            placeholder: "PLAN.md",
+            set: (value) => setExportPath(value.trim()),
+          },
+        );
+        return {
+          title: "Planner settings",
+          kind: "question",
+          fields,
+          actions: [
+            { value: "save", label: "Save settings" },
+            {
+              value: "tools",
+              label: "Save and choose tools",
+              run: async () => {
+                const current = ensureTree();
+                const preselection = current.preselection;
+                current.preselection = undefined;
+                const picked = await preselection?.pending.catch(() => undefined);
+                if (picked && picked.isCurrent?.() !== false) picked.apply(current.touched);
+                remoteToolNote = picked?.message;
+                remoteScreen = "tools";
+              },
+            },
+            closeAction,
+          ],
+          // The terminal's open task box keeps its own text: rebuild that page.
+          submit: () => {
+            if (taskChanged && page === shownSettings) show(settingsPage());
+            else render();
+          },
+        };
+      };
+
+      const toolsView = (): RemoteView => {
+        const current = ensureTree();
+        const paths = (nodes: readonly ToolNode[], parent: string): Array<{ leaf: ToolNode; label: string }> =>
+          nodes.flatMap((node) => {
+            const label = parent ? `${parent} · ${node.label}` : node.label;
+            return node.children ? paths(node.children, label) : [{ leaf: node, label }];
+          });
+        const count = draft.planners.length;
+        return {
+          title: "Planner tools",
+          kind: "question",
+          ...(remoteToolNote ? { context: [{ t: "text", text: remoteToolNote }] } : {}),
+          fields: paths(current.roots, "").map(({ leaf, label }, index) => ({
+            kind: "choice",
+            name: `tool${index}`,
+            label,
+            value: leaf.selected ? "on" : "off",
+            options: choices(["on", "off"]),
+            set: (value) => {
+              leaf.selected = value === "on";
+              current.touched = true;
+            },
+          })),
+          actions: [
+            backAction,
+            {
+              value: "start",
+              label: `Start planning with ${count} planners`,
+              run: async () => {
+                backToMain();
+                await startRun(ctx);
+              },
+            },
+          ],
+          submit: render,
+        };
+      };
+
+      const implementView = (model: ImplementModel): RemoteView => {
+        model.refresh();
+        const author = model.author();
+        const list = sources();
+        const levels = model.levels();
+        let planChanged = false;
+        const fields: RemoteField[] = [
+          {
+            kind: "choice",
+            name: "plan",
+            label: "Plan",
+            value: author.id,
+            options: list.map((source) => ({ value: source.id, label: planLabel(source) })),
+            set: (value) => {
+              const next = sources().find((source) => source.id === value);
+              if (!next) return;
+              planChanged = true;
+              model.setAuthor(next);
+            },
+          },
+        ];
+        if (levels.length)
+          fields.push({
+            kind: "choice",
+            name: "effort",
+            label: "Effort",
+            value: model.target().thinkingLevel ?? levels[0] ?? "",
+            options: choices(levels),
+            set: (value) => model.setEffort(value as ThinkingLevel),
+          });
+        fields.push({
+          kind: "choice",
+          name: "context",
+          label: "Context",
+          value: model.context(),
+          options: [
+            { value: "keep", label: "keep conversation" },
+            { value: "clear", label: "compact to plan (same session)" },
+          ],
+          set: (value) => model.setContext(value as ImplementationContextChoice),
+        });
+        return {
+          title: `Implement plan ${author.id}`,
+          kind: "plan",
+          context: [{ t: "markdown", text: author.plan }],
+          fields,
+          actions: [
+            backAction,
+            {
+              value: "implement",
+              label: "Implement",
+              run: async () => {
+                await model.settled();
+                // Another plan has its own default effort: show it before it can be approved.
+                if (!planChanged && !closed) model.implement();
+              },
+            },
+          ],
+          submit: render,
+        };
+      };
+
+      const exportView = (chosen: { source: string; path: string }): RemoteView => {
+        const list = sources();
+        const source = list.find((candidate) => candidate.id === chosen.source) ?? list[0];
+        return {
+          title: "Export plan",
+          kind: "plan",
+          context: source ? [{ t: "markdown", text: source.plan }] : [],
+          fields: [
+            {
+              kind: "choice",
+              name: "plan",
+              label: "Plan",
+              value: source?.id ?? "",
+              options: list.map((candidate) => ({ value: candidate.id, label: planLabel(candidate) })),
+              set: (value) => (chosen.source = String(value)),
+            },
+            {
+              kind: "text",
+              name: "path",
+              label: "Path",
+              value: chosen.path,
+              placeholder: "PLAN.md",
+              set: (value) => (chosen.path = value),
+            },
+          ],
+          actions: [
+            backAction,
+            {
+              value: "export",
+              label: "Export",
+              run: () => {
+                const picked = sources().find((candidate) => candidate.id === chosen.source) ?? source;
+                backToMain();
+                if (picked) exportSource(picked, chosen.path);
+              },
+            },
+          ],
+        };
+      };
+
+      /** The planning screen: every plan, the planners' questions, a message line, and the actions. */
+      const plansView = (current: PlanRun): RemoteView => {
+        const context: NonNullable<RemoteView["context"]> = [
+          { t: "text", text: current.task || "(from the conversation)" },
+        ];
+        const fields: RemoteField[] = [];
+        const answers: Array<() => void> = [];
+        for (const agent of current.agents) {
+          const status = pendingResume.has(agent.id) ? "cut off" : agent.status;
+          context.push({
+            t: "section",
+            title: `Planner ${agent.id} · ${agent.name} · ${status}`,
+            children: [
+              ...(agent.plan ? [{ t: "markdown" as const, text: agent.plan }] : []),
+              ...(agent.error ? [{ t: "text" as const, text: agent.error }] : []),
+              ...(agent.plan || agent.error
+                ? []
+                : [{ t: "text" as const, text: agent.stats.lastActivity || "No plan yet." }]),
+              ...(agent.status === "failed" && isAuthError(agent.error)
+                ? [{ t: "text" as const, text: `Log in to ${agent.spec.provider} again from the terminal.` }]
+                : []),
+            ],
+          });
+          const pending = agent.pending;
+          if (!pending) continue;
+          const picked: PortableFormValue[] = [];
+          pending.questions.forEach((question, index) => {
+            fields.push({
+              kind: "choice",
+              name: `question_${agent.id}_${index}`,
+              label: `${agent.id}: ${question.question}`,
+              value: "later",
+              options: [
+                { value: "later", label: "Answer later" },
+                { value: "skip", label: "Skip these questions" },
+                ...question.options.map((option, n) => ({
+                  value: `o${n}`,
+                  label: option.label,
+                  ...(option.description ? { description: option.description } : {}),
+                })),
+              ],
+              allowOther: { label: "Type something." },
+              set: (value) => (picked[index] = value),
+            });
+          });
+          // A planner takes all of its answers at once, as the terminal's question list does.
+          answers.push(() => {
+            if (agent.pending !== pending) return;
+            if (picked.includes("skip")) return agent.answer(undefined);
+            const given = pending.questions.flatMap((question, index) => {
+              const value = picked[index];
+              if (value === undefined) return [];
+              const base = { id: question.id, header: question.header, question: question.question };
+              if (typeof value === "object" && "other" in value)
+                return [{ ...base, answer: value.other.trim(), wasCustom: true }];
+              const n = Number(String(value).slice(1));
+              const option = question.options[n];
+              return option ? [{ ...base, answer: option.label, wasCustom: false, optionIndex: n + 1 }] : [];
+            });
+            if (given.length === pending.questions.length) agent.answer(given);
+            else if (given.length) ctx.ui.notify(`Answer all of planner ${agent.id}'s questions at once.`, "warning");
+          });
+        }
+        if (current.merged)
+          context.push({
+            t: "section",
+            title: `Plan M · ${current.merged.name} v${current.merged.revision}`,
+            children: [{ t: "markdown", text: current.merged.plan }],
+          });
+        const targets = [...current.agents.map((agent) => agent.id), ...(current.mergerShown ? [MERGED_ID] : [])];
+        let to = targets[0] ?? "";
+        let message = "";
+        if (to)
+          fields.push(
+            {
+              kind: "choice",
+              name: "to",
+              label: "Message to",
+              value: to,
+              options: targets.map((id) => ({
+                value: id,
+                label: id === MERGED_ID ? "M (your agent)" : `Planner ${id}`,
+              })),
+              set: (value) => (to = String(value)),
+            },
+            {
+              kind: "text",
+              name: "message",
+              label: "Message",
+              multiline: true,
+              value: "",
+              set: (value) => (message = value.trim()),
+            },
+          );
+        const actions: RemoteAction[] = [{ value: "refresh", label: "Send and refresh" }];
+        for (const action of laneActions()) {
+          const { id, label, description, toMerger } = action;
+          // Logging in is a terminal dialog.
+          if (id.startsWith("login:")) continue;
+          actions.push({
+            value: id,
+            label,
+            description,
+            run: () => {
+              if (id === "implement") {
+                const first = sources()[0];
+                if (!first) return;
+                remoteImplement = implementModel(first);
+                remoteScreen = "implement";
+                return remoteImplement.settled();
+              }
+              if (id === "export") {
+                const first = sources()[0];
+                if (!first) return;
+                remoteExport = { source: first.id, path: configuredPlanExportPath(settings) };
+                remoteScreen = "export";
+                return;
+              }
+              if (toMerger !== undefined) return sayToMerger(toMerger);
+              onLaneAction(id);
+            },
+          });
+        }
+        if (current.agents.some((agent) => agent.working))
+          actions.push({ value: "stop", label: "Stop the planners", run: stopAll });
+        actions.push(closeAction);
+        return {
+          title: "Planners",
+          kind: "plan",
+          context,
+          fields,
+          actions,
+          submit: () => {
+            for (const answer of answers) answer();
+            if (!message) return;
+            if (to === MERGED_ID) sayToMerger(message);
+            else sayTo(to, message);
+          },
+        };
+      };
+
+      const present = remoteUi(pi)?.present;
+      if (present)
+        controls = remoteViews(present, {
+          view: () => {
+            if (remoteScreen === "implement" && remoteImplement && sources().length)
+              return implementView(remoteImplement);
+            if (remoteScreen === "export" && remoteExport && sources().length) return exportView(remoteExport);
+            if (run) return plansView(run);
+            return remoteScreen === "tools" ? toolsView() : settingsView();
+          },
+          signature: () =>
+            JSON.stringify([
+              run?.id,
+              run?.merged?.revision,
+              run?.mergerShown,
+              // A new plan's default effort arrives after the card: show it before it can be approved.
+              remoteImplement?.defaultPending(),
+              run?.agents.map((agent) => {
+                if (agent.pending && !questionIds.has(agent.pending)) questionIds.set(agent.pending, ++questionCount);
+                return [
+                  agent.id,
+                  agent.pending ? questionIds.get(agent.pending) : agent.working || agent.status,
+                  agent.revision,
+                ];
+              }),
+            ]),
+          // Dismissed on the phone with nobody at the terminal: close. In use there, keep it.
+          dismissed: () => {
+            if (!terminalUsed) close();
+          },
+          failed: (error) => ctx.ui.notify(`Phone controls for /planners stopped: ${errorText(error)}`, "warning"),
+        });
+
       // Open where you left off: the plans, or a new plan's settings.
       page = run ? lanes() : settingsPage();
       const component: Component & {
@@ -2224,6 +2792,7 @@ export default async function plan(pi: ExtensionAPI, dependencies: PlanDependenc
         },
         handleInput: (data) => {
           if (!closed && epoch === branchEpoch) {
+            terminalUsed = true;
             page.handleInput?.(data);
             publishFocus();
           }
@@ -2238,11 +2807,14 @@ export default async function plan(pi: ExtensionAPI, dependencies: PlanDependenc
       };
       (component as { handleMouse?: unknown }).handleMouse = (event: unknown) => {
         if (!closed && epoch === branchEpoch) {
+          terminalUsed = true;
           const result = (page as { handleMouse?(event: unknown): unknown }).handleMouse?.(event);
           publishFocus();
           return result;
         }
       };
+      // Synchronously, while this custom prompt opens: PiFi then knows a phone can answer it.
+      controls?.start();
       return component;
     });
   }

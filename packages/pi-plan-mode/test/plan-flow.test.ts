@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type ExtensionContext, initTheme } from "@earendil-works/pi-coding-agent";
@@ -127,6 +127,8 @@ function setup(
     configureContext?: (ctx: ExtensionContext) => void;
     pickTools?: typeof pickToolsWithJev;
     pickImplementationEffort?: typeof pickImplementationEffort;
+    /** Read and write the real settings file (under PI_CODING_AGENT_DIR). */
+    persist?: boolean;
   } = {},
 ) {
   const mock = createMockPi({ thinkingLevel: options.thinkingLevel ?? "high" });
@@ -136,12 +138,16 @@ function setup(
     ...(options.pickTools ? { pickTools: options.pickTools } : {}),
     pickImplementationEffort:
       options.pickImplementationEffort ?? (async () => ({ kind: "fallback", reason: "fixture unavailable" })),
-    readSettings: async () => ({
-      thinkingLevel: "inherit",
-      planners: [{ provider: "anthropic", modelId: "claude-sonnet-5-5", thinkingLevel: "low" }],
-      jevToolSelection: false,
-      ...options.settings,
-    }),
+    ...(options.persist
+      ? {}
+      : {
+          readSettings: async () => ({
+            thinkingLevel: "inherit" as const,
+            planners: [{ provider: "anthropic", modelId: "claude-sonnet-5-5", thinkingLevel: "low" as const }],
+            jevToolSelection: false,
+            ...options.settings,
+          }),
+        }),
     createSession: sessions.factory,
   });
   let harness: ReturnType<typeof createCustomSelectorHarness> | undefined;
@@ -1467,4 +1473,205 @@ test("another dialog waiting on you closes the planning screen, and /planners wa
   harness()?.handleInput("\u001b");
   harness()?.handleInput("\r");
   await reopened;
+});
+
+// --- PiFi's typed controls -------------------------------------------------------------------
+
+type Field = {
+  kind: "select" | "text";
+  name: string;
+  label: string;
+  options?: { value: string; label: string }[];
+  initial?: string;
+  prefill?: string;
+  showIf?: { field: string; values: string[] };
+};
+type Card = {
+  spec: { title: string; presentation: { children: Record<string, unknown>[] } };
+  signal: AbortSignal;
+  answer(reply: unknown): void;
+};
+
+/** A phone on PiFi's `present`: each card waits for the test to answer it. */
+function phone(mock: ReturnType<typeof createMockPi>) {
+  const cards: Card[] = [];
+  mock.eventBus.on("pifi.remote-ui.v1", (data) => {
+    (data as { ui: unknown }).ui = {
+      present: (spec: Card["spec"], opts: { signal: AbortSignal }) =>
+        new Promise((resolve) => {
+          cards.push({ spec, signal: opts.signal, answer: resolve });
+          opts.signal.addEventListener("abort", () => resolve({ kind: "cancel" }), { once: true });
+        }),
+    };
+  });
+  const card = () => {
+    const last = cards.at(-1);
+    assert.ok(last, "a card is shown");
+    return last;
+  };
+  const fields = () => card().spec.presentation.children.find((node) => node.t === "form")?.fields as Field[];
+  const field = (name: string) => {
+    const found = fields().find((candidate) => candidate.name === name);
+    assert.ok(found, `field ${name} in ${fields().map((candidate) => candidate.name)}`);
+    return found;
+  };
+  /** As a client submits: every visible field, from `changes`, else what it was shown with. */
+  const submit = async (changes: Record<string, unknown> = {}) => {
+    const values: Record<string, unknown> = {};
+    for (const item of fields()) {
+      if (item.showIf && !item.showIf.values.includes(values[item.showIf.field] as string)) continue;
+      values[item.name] = changes[item.name] ?? (item.kind === "text" ? item.prefill : item.initial);
+    }
+    card().answer({ kind: "form", values });
+    await flush();
+  };
+  const dismiss = async () => {
+    card().answer({ kind: "cancel" });
+    await flush();
+  };
+  const body = () => JSON.stringify(card().spec.presentation);
+  return { cards, card, fields, field, submit, dismiss, body };
+}
+
+async function remoteScreen(options: Parameters<typeof setup>[0] = {}) {
+  const state = setup(options);
+  await state.ready;
+  const remote = phone(state.mock);
+  const opened = state.mock.commands.get("planners")?.handler("plan it", state.context.ctx);
+  await flush();
+  const app = state.harness();
+  assert.ok(app && opened);
+  return { ...state, remote, app, opened };
+}
+
+function agentDirectory() {
+  const previous = process.env.PI_CODING_AGENT_DIR;
+  const directory = mkdtempSync(join(tmpdir(), "plan-remote-"));
+  process.env.PI_CODING_AGENT_DIR = directory;
+  onTestFinished(() => {
+    if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previous;
+    rmSync(directory, { recursive: true, force: true });
+  });
+  return directory;
+}
+
+test("/planners settings changed from a phone go through the terminal's handlers and are saved", async () => {
+  const directory = agentDirectory();
+  const { remote, app, opened } = await remoteScreen({ persist: true });
+  assert.equal(remote.card().spec.title, "Planner settings");
+  const planner = remote.field("plannerA");
+  const other = planner.options?.find((option) => option.value !== planner.initial)?.value;
+  assert.ok(other);
+  await remote.submit({
+    plannerA: other,
+    [`effortA_${other}`]: "high",
+    time: "60",
+    context: "clear",
+    export: "docs/plan.md",
+    task: "plan the migration",
+  });
+  assert.equal(remote.cards.length, 2, "the settings are shown again");
+  assert.equal(remote.field("plannerA").initial, other);
+  assert.equal(remote.field(`effortA_${other}`).initial, "high");
+  assert.match(app.render().join("\n"), /plan the migration/u);
+  assert.match(app.render().join("\n"), /60 min/u);
+  let saved = "";
+  for (let attempt = 0; attempt < 100 && !saved.includes("docs/plan.md"); attempt++) {
+    await flush();
+    saved = readdirSync(directory)
+      .filter((name) => name.endsWith(".json"))
+      .map((name) => readFileSync(join(directory, name), "utf8"))
+      .join("\n");
+  }
+  const settings = JSON.parse(saved);
+  assert.equal(settings.plannerTimeoutSeconds, 3600);
+  assert.equal(settings.defaultImplementationContext, "clear");
+  assert.equal(settings.defaultPlanExportPath, "docs/plan.md");
+  assert.match(JSON.stringify(settings.planners[0]), /:high/u);
+
+  // A reply that does not fit the card changes nothing.
+  remote.card().answer({ kind: "form", values: { next: "save", time: "999" } });
+  await flush();
+  assert.equal(remote.field("time").initial, "60");
+
+  // Nobody has typed at the terminal: dismissing on the phone closes the screen.
+  await remote.dismiss();
+  await opened;
+});
+
+test("/planners keeps a screen in use when the phone dismisses, and offers the controls again", async () => {
+  const state = await remoteScreen();
+  const { remote, app } = state;
+  app.handleInput("\u001b[B");
+  await remote.dismiss();
+  assert.match(app.render().join("\n"), /System 1 tool picks/u, "still open");
+  await state.mock.commands.get("planners")?.handler("", state.context.ctx);
+  await flush();
+  assert.equal(remote.cards.length, 2);
+  app.handleInput("\u001b");
+  await state.opened;
+  assert.equal(remote.card().signal.aborted, true);
+  assert.equal(remote.card().signal.reason, "terminal");
+});
+
+test("a phone starts the planners, sees their plans, exports and implements one", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "plan-remote-export-"));
+  onTestFinished(() => rmSync(cwd, { recursive: true, force: true }));
+  const state = await remoteScreen({
+    configureContext: (ctx) => {
+      (ctx as { cwd: string }).cwd = cwd;
+    },
+  });
+  const { remote, app, sessions } = state;
+  await remote.submit({ next: "tools" });
+  assert.equal(remote.card().spec.title, "Planner tools");
+  assert.equal(remote.field("next").initial, "back");
+  await remote.submit({ next: "start" });
+  await flush();
+  assert.equal(sessions.prompts.length, 2);
+  assert.equal(remote.card().spec.title, "Planners");
+  assert.match(remote.body(), /# Plan from claude-sonnet-5-5/u);
+  assert.match(app.render().join("\n"), /Plan from/u, "the terminal shows the same run");
+
+  await remote.submit({ to: "A", message: "use less code" });
+  await flush();
+  assert.ok(sessions.prompts.some((prompt) => prompt.text === "use less code"));
+
+  await remote.submit({ next: "export" });
+  assert.equal(remote.card().spec.title, "Export plan");
+  await remote.submit({ next: "export", path: "out.md" });
+  for (let attempt = 0; attempt < 100 && !existsSync(join(cwd, "out.md")); attempt++) await flush();
+  assert.match(readFileSync(join(cwd, "out.md"), "utf8"), /# Plan from/u);
+
+  await remote.submit({ next: "implement" });
+  assert.match(remote.card().spec.title, /^Implement plan/u);
+  assert.equal(remote.field("next").initial, "back");
+  const shown = remote.field("plan").initial;
+  const another = remote.field("plan").options?.find((option) => option.value !== shown)?.value;
+  // Choosing another plan shows it first; it is not implemented unseen.
+  await remote.submit({ plan: another, next: "implement" });
+  assert.equal(remote.field("plan").initial, another);
+  assert.equal(state.mock.sentUserMessages.length, 0);
+  await remote.submit({ effort: "medium", context: "keep", next: "implement" });
+  await state.opened;
+  await flush();
+  assert.equal(state.mock.thinkingLevels.at(-1), "medium");
+  assert.equal(state.mock.sentUserMessages.length, 1);
+  assert.match(state.mock.sentUserMessages[0]?.text ?? "", /# Plan from/u);
+});
+
+test("a planner's questions are answered from a phone", async () => {
+  const { remote, sessions, opened } = await remoteScreen({ ask: true });
+  await remote.submit({ next: "tools" });
+  await remote.submit({ next: "start" });
+  await flush();
+  assert.equal(remote.field("question_A_0").initial, "later");
+  assert.doesNotMatch(remote.body(), /# Plan from/u);
+  await remote.submit({ question_A_0: "o1", question_B_0: { other: "Rust" } });
+  await flush();
+  assert.match(remote.body(), /# Plan from/u);
+  assert.equal(sessions.prompts.length, 2);
+  await remote.submit({ next: "close" });
+  await opened;
 });

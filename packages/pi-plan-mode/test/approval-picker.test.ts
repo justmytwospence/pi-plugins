@@ -798,3 +798,43 @@ test("no UI and pre-aborted signals never open a dialog; abort propagates to RPC
   assert.equal(await pickApproval(rpcContext(abortSelect), input, createApprovalState(), active.signal), undefined);
   assert.equal(abortSelect.mock.calls.length, 1);
 });
+
+test("a typed remote review carries the plan and per-model settings from the same state", () => {
+  const worker: ModelSpec = { provider: "test", modelId: "worker", thinkingLevel: "high" };
+  const { component, state } = fixture({
+    input: { planning: planner, alternates: [{ model: worker, name: "Worker", kind: "worker" }] },
+  });
+  const dialog = component.portable({ plan: "# Plan", changes: ["smaller"] });
+  const root = dialog.presentation;
+  assert(root.t === "section");
+  assert.deepEqual(
+    root.children.map((node) => node.t),
+    ["markdown", "markdown", "form"],
+  );
+  const form = root.children[2];
+  assert(form?.t === "form");
+  const field = (name: string) => form.fields.find((item) => item.name === name);
+  assert.deepEqual(field("context_m1")?.showIf, { field: "model", values: ["m1"] });
+  const action = field("action");
+  assert(action?.kind === "select" && action.initial === undefined);
+
+  for (const values of [{}, { action: "implement", model: "m7" }, { action: "implement", model: "m0" }] as Record<
+    string,
+    string
+  >[])
+    assert.equal(component.decodePortable({ kind: "form", values }), undefined);
+  assert.equal(component.decodePortable({ kind: "cancel" }), undefined);
+  assert.deepEqual(component.decodePortable({ kind: "form", values: { action: "keep", feedback: " less " } }), {
+    choice: { kind: "keep" },
+    effortSource: "fallback",
+    feedback: "less",
+  });
+  const effort = field("effort_m1");
+  assert(effort?.kind === "select");
+  const picked = component.decodePortable({
+    kind: "form",
+    values: { action: "implement", model: "m1", context_m1: "keep", effort_m1: effort.initial as string },
+  });
+  assert.deepEqual(picked?.choice, { kind: "here", alternate: 0 });
+  assert.equal(state.context, "keep");
+});

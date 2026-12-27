@@ -662,6 +662,7 @@ export function registerInlinePlanMode(pi: ExtensionAPI, host: InlineHost): Inli
             pickerState,
             signal,
             remoteUi(pi),
+            { plan, ...(previous && changes ? { changes } : {}) },
           );
           if (!current() || readPlan(planFile) !== plan || (!signal?.aborted && request && !request.isCurrent()))
             return text(
@@ -750,7 +751,8 @@ export function registerInlinePlanMode(pi: ExtensionAPI, host: InlineHost): Inli
             ) as never;
           }
           if (choice === undefined || choice.kind === "keep") {
-            // You say what should change in the chat, as your next message.
+            // You say what should change in the chat, as your next message, or in a remote dialog's field.
+            const feedback = choice ? picked?.feedback : undefined;
             const details: ExitDetails = {
               plan,
               planFile,
@@ -763,11 +765,13 @@ export function registerInlinePlanMode(pi: ExtensionAPI, host: InlineHost): Inli
                 content: [
                   {
                     type: "text",
-                    text: "The user declined the plan and wants to keep planning. Stop here: their next message says what should change.",
+                    text: feedback
+                      ? `The user declined the plan and wants to keep planning. What should change, in their words:\n${feedback}`
+                      : "The user declined the plan and wants to keep planning. Stop here: their next message says what should change.",
                   },
                 ],
                 details,
-                terminate: true,
+                terminate: !feedback,
               },
               { id, kind: "plan" },
             ) as never;

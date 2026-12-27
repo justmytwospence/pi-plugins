@@ -330,3 +330,13 @@ describe("the approval dialog's rule rows", () => {
     expect(await askApproval(ctx as never, approval(), "Allow?")).toEqual({ choice: "Edit the rule..." });
   });
 });
+
+test("a capable remote host answers through a typed dialog, not the legacy select", async () => {
+  const select = vi.fn();
+  const present = vi.fn(async () => ({ kind: "action" as const, actionId: "block" }));
+  const ui = { select, present } as unknown as RemoteUi;
+  const dialog = open(approval({ actionIds: Object.fromEntries(OPTIONS.map((o) => [o, o === "Block" ? "block" : `id:${o}`])) }), 60, { ui, title: "Allow?", signal: new AbortController().signal });
+  expect(await dialog.answer).toEqual({ choice: "Block" });
+  expect(present).toHaveBeenCalledOnce();
+  expect(select).not.toHaveBeenCalled();
+});

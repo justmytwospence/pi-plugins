@@ -6,6 +6,7 @@ import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-c
 import type { Component, EditorTheme, Focusable } from "@earendil-works/pi-tui";
 import { Spacer, Text } from "@earendil-works/pi-tui";
 import { requestEditorFactory, type SuiteEditor } from "./editor-contract.ts";
+import { remoteUi } from "./pifi-remote.ts";
 
 const FALLBACK = Symbol("text-input-fallback");
 
@@ -69,7 +70,8 @@ export interface TextInputOptions {
 export async function askText(pi: ExtensionAPI, ctx: ExtensionContext, title: string, options: TextInputOptions = {}): Promise<string | undefined> {
   const initial = options.initial;
   const native = () => (initial !== undefined ? ctx.ui.editor(title, initial) : ctx.ui.input(title, options.placeholder));
-  const suite = ctx.mode === "tui" ? requestEditorFactory(pi.events) : undefined;
+  // Remote clients see Pi's own dialogs, never a custom component.
+  const suite = ctx.mode === "tui" && !remoteUi(pi) ? requestEditorFactory(pi.events) : undefined;
   if (!suite || typeof ctx.ui.custom !== "function") return native();
   const hint = options.hint ?? "enter submit · esc then esc (or :q) cancel";
   const answer = await ctx.ui.custom<string | undefined | typeof FALLBACK>((tui, theme, keybindings, done) => {

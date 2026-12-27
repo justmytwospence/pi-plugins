@@ -38,6 +38,7 @@ import {
 import { beginComposition, type EditorCreator, editorOwnsCancel, inline, type ProseEditor } from "./editor.ts";
 import type { CallView } from "./view.ts";
 import { raceRemote, type RemoteUi } from "./pifi-remote.ts";
+import { askApprovalPortable } from "./portable.ts";
 
 /** Pi 1.5's `blocked` option for inline `ctx.ui.custom()` (OSC 7501 program status). The 1.2.0 types here lack it, hence the cast; older Pi ignores it. */
 const blockedOn = (kind: "question" | "permission" | "auth", message: string) => ({ blocked: { kind, message } }) as never;
@@ -66,6 +67,12 @@ export interface Approval {
   editText?: string;
   /** Opens the rule field at once with this complaint about `editText`, an edit that was not a rule. */
   editError?: string;
+  /** A stable ID for each of `options`; with them a capable remote client gets typed dialogs. */
+  actionIds?: Readonly<Record<string, string>>;
+  /** The exact shell command, for remote clients (the terminal draws `view`). */
+  command?: string;
+  /** Where the call runs, for remote clients. */
+  directory?: string;
 }
 
 /** The user's answer: a choice from the options, for a refusal with a message the message, for an edit the edited text. */
@@ -94,7 +101,10 @@ export async function askApproval(
   const run = async (): Promise<ApprovalAnswer | undefined> => {
     if (ctx.mode === "tui" && mirror) {
       try {
-        const result = await raceRemote<ApprovalAnswer>(native, (signal) => askApprovalWithDialogs(mirror.ui, approval, mirror.title, signal), mirror.signal);
+        const result = await raceRemote<ApprovalAnswer>(native, (signal) =>
+          mirror.ui.present && approval.actionIds
+            ? askApprovalPortable(mirror.ui.present.bind(mirror.ui), approval, approval.actionIds, signal)
+            : askApprovalWithDialogs(mirror.ui, approval, mirror.title, signal), mirror.signal);
         return mirror.signal.aborted ? undefined : result.value;
       } catch {
         return undefined;

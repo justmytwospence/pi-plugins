@@ -2256,3 +2256,61 @@ test("the default is the compact one-tier-down row and your own model never begi
   assert.equal(beginBuild.mock.calls.length, 0);
   assert.equal(implementHere.mock.calls[0]?.[1].implementer, undefined);
 });
+
+test("feedback typed in a remote plan review goes back to the agent without ending the turn", async () => {
+  const h = await setup();
+  await h.tool(ENTER_TOOL).execute("enter", {}, undefined, undefined, h.context.ctx);
+  writeFileSync(h.inline().planFile as string, "# Plan\n");
+  const ctx = h.context.ctx as unknown as { mode: string; ui: Record<string, unknown> };
+  ctx.mode = "tui";
+  ctx.ui.custom = () => new Promise(() => {});
+  h.mock.eventBus.on("pifi.remote-ui.v1", (data) => {
+    (data as { ui: unknown }).ui = {
+      present: async () => ({ kind: "form", values: { action: "keep", feedback: "smaller" } }),
+    };
+  });
+  const result = await h.tool(EXIT_TOOL).execute("exit", {}, undefined, undefined, h.context.ctx);
+  assert.equal(result.details.outcome, "kept");
+  assert.match((result.content[0] as { text: string }).text, /smaller/u);
+  assert.equal((result as { terminate?: boolean }).terminate, false);
+});
+
+/** A TUI session whose plan review is answered from a phone, card by card. */
+async function remoteReview(replies: Record<string, string>[], editor?: string) {
+  const h = await setup();
+  await h.tool(ENTER_TOOL).execute("enter", {}, undefined, undefined, h.context.ctx);
+  const planFile = h.inline().planFile as string;
+  writeFileSync(planFile, "# Plan\n");
+  const ctx = h.context.ctx as unknown as { mode: string; cwd: string; ui: Record<string, unknown> };
+  ctx.mode = "tui";
+  ctx.cwd = mkdtempSync(join(tmpdir(), "remote-review-"));
+  ctx.ui.custom = () => new Promise(() => {});
+  if (editor) ctx.ui.editor = async () => editor;
+  const shown: string[] = [];
+  h.mock.eventBus.on("pifi.remote-ui.v1", (data) => {
+    (data as { ui: unknown }).ui = {
+      present: async (spec: { presentation: unknown }) => {
+        shown.push(JSON.stringify(spec.presentation));
+        const values = replies.shift();
+        return values ? { kind: "form", values } : { kind: "cancel" };
+      },
+    };
+  });
+  const result = await h.tool(EXIT_TOOL).execute("exit", {}, undefined, undefined, h.context.ctx);
+  return { result, shown, planFile, cwd: ctx.cwd };
+}
+
+test("a plan edited from a remote review is saved to the plan file and reviewed again", async () => {
+  const review = await remoteReview([{ action: "edit" }], "# Plan\n\nRevised from the phone.");
+  assert.notEqual(review.result.details.outcome, "approved");
+  assert.equal(review.shown.length, 2);
+  assert.match(review.shown[1] ?? "", /Revised from the phone/u);
+  assert.match(readFileSync(review.planFile, "utf8"), /Revised from the phone/u);
+});
+
+test("a plan saved from a remote review takes its name from the typed card and never implements", async () => {
+  const review = await remoteReview([{ action: "save" }, { name: "from-phone" }]);
+  assert.equal(review.result.details.outcome, "saved");
+  assert.equal(review.shown.length, 2);
+  assert.match((review.result.content[0] as { text: string }).text, /from-phone/u);
+});

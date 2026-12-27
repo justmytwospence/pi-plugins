@@ -18,6 +18,7 @@ import { askWithDialogs } from "./rpc.ts";
 import { NO_UI_MESSAGE, normalize, type Params, ParamsSchema, type Question, TOOL_NAME, validate } from "./schema.ts";
 import { offerUserWords } from "./user-words.ts";
 import { raceRemote, remoteUi } from "./pifi-remote.ts";
+import { askPresentation, decodeAnswers } from "./portable.ts";
 import { ASK_SERVICE_CHANNEL, type AskServiceFn, type AskServiceRequest } from "./service.ts";
 
 const LABEL_WIDTH = 60;
@@ -61,13 +62,13 @@ export default function askUserQuestion(pi: ExtensionAPI) {
     executionMode: "sequential",
     renderShell: "self",
 
-    async execute(_toolCallId, params, signal, _onUpdate, ctx) {
+    async execute(toolCallId, params, signal, _onUpdate, ctx) {
       const questions = normalize(params as Params);
       if (!ctx.hasUI) return errorResult(questions, "no_ui", NO_UI_MESSAGE);
       const invalid = validate(questions);
       if (invalid) return errorResult(questions, invalid.error, invalid.message);
       if (signal?.aborted) return toolResult({ questions, answers: [], cancelled: true });
-      const result = await whileBlocked(pi.events, blockedLabel(questions), () => ask(pi, ctx, questions, signal));
+      const result = await whileBlocked(pi.events, blockedLabel(questions), () => ask(pi, ctx, questions, signal, toolCallId));
       return toolResult({ questions, ...result }, await imageBlocks(result.images ?? [], ctx.model));
     },
 
@@ -118,7 +119,7 @@ function firstText(content: readonly { type: string; text?: string }[]): string 
 }
 
 /** The dialog in the terminal UI; native dialogs elsewhere, or if the terminal dialog cannot show. */
-async function ask(pi: ExtensionAPI, ctx: ExtensionContext, questions: Question[], signal: AbortSignal | undefined): Promise<DialogResult> {
+async function ask(pi: ExtensionAPI, ctx: ExtensionContext, questions: Question[], signal: AbortSignal | undefined, toolCallId?: string): Promise<DialogResult> {
   if (ctx.mode === "tui") {
     try {
       const dialog = (sig: AbortSignal | undefined) =>
@@ -127,9 +128,11 @@ async function ask(pi: ExtensionAPI, ctx: ExtensionContext, questions: Question[
           blockedOn("question", blockedLabel(questions)),
         );
       const remote = remoteUi(pi);
-      const result = remote
-        ? (await raceRemote<DialogResult>((sig) => dialog(sig), (sig) => askWithDialogs(remote, questions, sig), signal)).value
-        : await dialog(signal);
+      const elsewhere = async (sig: AbortSignal) => {
+        if (!remote?.present) return askWithDialogs(remote!, questions, sig);
+        return decodeAnswers(questions, await remote.present(askPresentation(questions, toolCallId), { signal: sig }));
+      };
+      const result = remote ? (await raceRemote<DialogResult>((sig) => dialog(sig), elsewhere, signal)).value : await dialog(signal);
       if (result) return result;
     } catch {
       // Fall through to the native dialogs rather than lose the questions.

@@ -125,6 +125,8 @@ Exec mode, `finish_plan`, completion review, model handoffs and fresh-child hand
 
 **Settings → Tools → Planning → Review → Implement**
 
+In a PiFi terminal session with typed dialogs, the same screen is also offered to the phone as forms, one card at a time: the settings, the tools, then the plans with the planners' questions, a message line, and the Implement, Export, merge, resume, stop and discard actions. They call the same handlers as the keys, and a changed setting is saved as it is in the terminal. A card is replaced when the planners ask, finish or submit a plan; the first answer wins, so a stale card changes nothing. Closing the card also closes the screen unless you have typed at it in the terminal; running `/planners` again brings the card back. Logging in to a provider stays in the terminal. Without typed dialogs nothing changes, and RPC sessions still cannot open `/planners`.
+
 ### 1. Settings
 
 One page with the task, the planners, and your preferences. Up/Down (or Ctrl+K/Ctrl+J, Ctrl+P/Ctrl+N, `k`/`j`) pick a row, Left/Right (or Ctrl+H/Ctrl+L, `h`/`l`; Space also steps forward) change its value, Enter edits a text row or goes on, Esc closes.

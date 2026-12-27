@@ -1236,6 +1236,20 @@ export default function toolGate(pi: ExtensionAPI) {
                 agentCase: q.agentCase,
                 note: q.note,
                 options,
+                actionIds: {
+                  [ALLOW_ONCE]: "allow-once",
+                  [BLOCK]: "block",
+                  ...(labels
+                    ? {
+                        [labels.session]: "allow-session",
+                        [labels.project]: "allow-project",
+                        ...(labels.everywhere ? { [labels.everywhere]: "allow-everywhere" } : {}),
+                        ...(labels.edit ? { [labels.edit]: "edit-rule" } : {}),
+                      }
+                    : {}),
+                },
+                ...(SHELL_TOOLS.has(q.tool) ? { directory: shellDir(q.tool, q.input, ctx.cwd) } : { directory: ctx.cwd }),
+                ...(SHELL_TOOLS.has(q.tool) && typeof q.input.command === "string" ? { command: q.input.command } : {}),
                 ...(grant ? { grant } : {}),
                 ...(labels?.edit ? { editRow: labels.edit, editText: draft ?? items.join("\n"), ...(problem ? { editError: problem } : {}) } : {}),
               },

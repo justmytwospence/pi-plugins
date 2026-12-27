@@ -8,6 +8,8 @@ The global [System 1](/plugins/pi-system1/) configuration (`/system1`) sets an o
 
 ## PiFi
 
+With a current PiFi terminal connector, review, edit, save and change implementation settings without leaving the phone. The `/planners` view uses the same settings and validation as the terminal; changing a setting is not approval of a plan.
+
 The optional package-local adapter marks "Implement this plan?" as a plan dialog: PiFi shows the plan in its reader and the answers docked above the input, with the original plan text and any changes since the last version. On hosts with adapter contract v2, a **Plan** tracker above the input shows while planners run or a plan waits for your answer and opens to the current plan (the plan workflow itself is the Mode chip); `enter_plan_mode` and `exit_plan_mode` are one-line rows (`Proposed plan <title> · approved`) that open to the plan. Older hosts show the latest plan in a **Plan** session panel and the workflow status in a composer pill. Plan text by itself never implies approval or execution.
 
 Approval stays in the existing Pi interaction, including revision, saving for later, cancellation and acceptance. The terminal and remote dialog race uses the first answer and closes both owners on completion or failure; a failed dialog is not silently reopened. Reloading adapters restores only persisted display state, not historical approvals, notifications or tool execution. Older PiFi hosts retain the legacy plan/status panels, without duplicate panels on newer hosts; contract v2 hosts get only the tracker. The terminal layout and footer geometry are unchanged.

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Plan review and `/planners` from a phone
+
+- In a PiFi session with typed dialogs, the plan review and the plan's name are single forms (plan and changes as Markdown, model, effort, context, approve, edit, save, keep planning with feedback).
+- `/planners` offers its settings, tools, plans, questions, messages, implement and export as typed forms that use the screen's own handlers. The terminal screen is unchanged.
+- Cache: no request-shaping change.
+
 ### Choose who implements at approval; plan model pairs removed
 
 - The `*plan` models (`opusplan`, `fableplan`, `astraplan`, `solplan`, `carbonplan`, ...) are gone from `/model`. You plan on the model you are on; on a premium or strong model (Fable, Opus, Astra, Sol, Carbon, Neon) the approval offers the model one tier down (the default), two tiers down, or your own model, taken from the shared model-family table.

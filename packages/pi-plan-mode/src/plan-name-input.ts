@@ -9,7 +9,7 @@ import {
   truncateToWidth,
   wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
-import { type RemoteUi, raceRemote } from "./pifi-remote.ts";
+import { type PortableAnswer, type PortableDialog, type RemoteUi, raceRemote } from "./pifi-remote.ts";
 
 interface PlanNameOptions {
   suggestion?: string;
@@ -123,6 +123,35 @@ async function askNameWithDialogs(
   return signal?.aborted ? undefined : value;
 }
 
+/** The same prompt as a typed remote dialog: one editable, prefilled name. */
+function namePresentation(options: PlanNameOptions): PortableDialog {
+  return {
+    version: 1,
+    title: TITLE,
+    kind: "plan",
+    display: "dock",
+    presentation: {
+      t: "section",
+      children: [
+        { t: "text", text: `Saved as Markdown in ${display(options.directory)}` },
+        {
+          t: "form",
+          formId: "plan-name",
+          fields: [{ kind: "text", name: "name", label: TITLE, prefill: options.suggestion ?? "" }],
+          submitLabel: "Save",
+          cancelLabel: CANCEL,
+        },
+      ],
+    },
+  };
+}
+
+/** `savePlanSnapshot` validates the name, as for the terminal's. */
+function decodeName(reply: PortableAnswer): string | undefined {
+  const name = reply.kind === "form" ? reply.values.name : undefined;
+  return typeof name === "string" ? name : undefined;
+}
+
 export async function promptPlanName(
   ctx: ExtensionContext,
   options: PlanNameOptions,
@@ -142,7 +171,10 @@ export async function promptPlanName(
       if (!remote) return await terminal(signal);
       const { value } = await raceRemote<string>(
         (sig) => terminal(sig),
-        (sig) => askNameWithDialogs(remote, options, sig),
+        (sig) =>
+          remote.present
+            ? remote.present(namePresentation(options), { signal: sig }).then(decodeName)
+            : askNameWithDialogs(remote, options, sig),
         signal,
       );
       return value;
