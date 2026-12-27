@@ -1,6 +1,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { expect, test } from "vitest";
 import extension from "../src/index.ts";
+import { CHECKPOINT_ENTRY } from "../src/session.ts";
 import { gitRepo } from "./helpers.ts";
 
 function load() {
@@ -53,4 +54,31 @@ test("/diff web view fails outside a git repository", async () => {
   const req: any = { version: 1, name: "diff", args: "", probe: false, ctx };
   pi.events.emit("pifi.web-command.v1", req);
   await expect(req.view).rejects.toThrow("Not a git repository");
+});
+
+test("/diff web view offers recorded turns as scopes, latest first", async () => {
+  const repo = gitRepo();
+  repo.write("file.txt", "before\n");
+  repo.run("add", "-A");
+  repo.run("commit", "-qm", "test: initialize fixture");
+  const tree = repo.run("rev-parse", "HEAD^{tree}").toString().trim();
+  repo.write("file.txt", "after\n");
+  const branch = Array.from({ length: 14 }, (_, i) => [
+    { id: `u${i}`, type: "message", message: { role: "user", content: `prompt ${i}` } },
+    { id: `c${i}`, type: "custom", customType: CHECKPOINT_ENTRY, data: { checkpoints: [{ entryId: `u${i}`, kind: "pre", root: repo.run("rev-parse", "--show-toplevel").toString().trim(), tree }] } },
+  ]).flat();
+  const { pi, handlers } = load();
+  const ctx = { cwd: repo.root, mode: "tui", hasUI: true, sessionManager: { getBranch: () => branch }, ui: { notify() {} } };
+  await handlers.get("session_start")!({}, ctx);
+  const req: any = { version: 1, name: "diff", args: "turn 2", probe: false, ctx };
+  pi.events.emit("pifi.web-command.v1", req);
+  const view = await req.view;
+  const commands = view.actions.map((a: any) => a.command);
+  expect(commands).toContain("/diff turn 1");
+  expect(commands).toContain("/diff turn 12");
+  expect(commands).not.toContain("/diff turn 2");
+  expect(commands).not.toContain("/diff turn 13");
+  expect(view.actions.length).toBeLessThanOrEqual(30);
+  const turns = view.body.children.find((c: any) => c.title === "Turns");
+  expect(turns.children[0].rows[0]).toEqual(["1", "prompt 13"]);
 });

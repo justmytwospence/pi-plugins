@@ -10,12 +10,15 @@ import { Type } from "typebox";
 import { suggestBranch } from "./branch.ts";
 import type { Exec } from "./exec.ts";
 import { fetchIssues, fetchStatuses, type IssueSummary, listOpenIssues, setStatus } from "./github.ts";
+import { onWebCommand, section, table, text as webText, type WebView } from "./pifi-web.ts";
 import { startIssues, startReport } from "./start.ts";
 import { ghTitles, type TitleSource, titledMessage } from "./titles.ts";
 import { resolveWorkflow } from "./workflow.ts";
 
 const TOOL = "issue";
 const COMPLETION_TTL_MS = 60_000;
+/** A web view takes at most 30 actions. */
+const WEB_ACTIONS = 30;
 /** Title lookups hold up the finished message, so they give up quickly. */
 const TITLE_TIMEOUT_MS = 5_000;
 
@@ -32,6 +35,24 @@ const PARAMS = Type.Object({
 export function startMessage(numbers: number[], branch: string): string {
   const s = numbers.length > 1 ? "s" : "";
   return `Start GitHub issue${s} ${numbers.map((n) => `#${n}`).join(" ")} on branch \`${branch}\` with the issue tool (action=start), then start its worktree session as the result says.`;
+}
+
+/** Bare `/issue` as a PiFi web view: the open issues by number, each action running `/issue <n>`. */
+export function issuesWebView(open: readonly IssueSummary[]): WebView {
+  const title = "Start an issue";
+  if (!open.length) return { title, body: webText("No open issues in this repository.") };
+  const more = open.length - WEB_ACTIONS;
+  return {
+    title,
+    body: section(undefined, [
+      table(["Issue", "Title", "Milestone"], open.map((i) => [`#${i.number}`, i.title, i.milestone ?? ""])),
+      ...(more > 0 ? [webText(`${more} more without a button: run /issue <number>.`)] : []),
+    ]),
+    actions: open.slice(0, WEB_ACTIONS).map((i) => {
+      const label = `#${i.number} ${i.title}`;
+      return { label: label.length > 80 ? `${label.slice(0, 79)}…` : label, command: `/issue ${i.number}` };
+    }),
+  };
 }
 
 export default function piIssues(pi: ExtensionAPI, deps: { exec?: Exec; inHerdr?: () => boolean; hasPifi?: () => boolean; titles?: TitleSource } = {}) {
@@ -91,6 +112,9 @@ export default function piIssues(pi: ExtensionAPI, deps: { exec?: Exec; inHerdr?
     issues.catch(() => cache.delete(cwd));
     return issues;
   };
+
+  // Only the bare command: with numbers, `/issue` keeps its one handler from every surface.
+  onWebCommand(pi, [TOOL], (_name, args) => args === "", async (_name, _args, ctx) => issuesWebView(await openIssues(ctx.cwd)));
 
   pi.registerCommand(TOOL, {
     description: "Start GitHub issues in a worktree: /issue [number...] (no number: pick one)",

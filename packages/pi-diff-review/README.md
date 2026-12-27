@@ -61,6 +61,8 @@ No `npm install` is needed to run it: the package.json has no `dependencies`; Pi
 
 Untracked files are included and ignored files never are. Every scope compares two git tree objects; the working tree is snapshotted through a temporary index, so HEAD, the staged contents and the stash are never changed, and commits made in between do not matter. A diff over 32 MB is refused.
 
+In PiFi's web app, `/diff [scope]` is a read-only view of the same scopes, with a button for each other scope and for each of the latest 12 recorded turns. Line comments there go through PiFi's own diff review, not this package's viewer.
+
 Turn boundaries come from pi-rewind's `rewind-checkpoint` entries when pi-rewind is loaded (detected by its `/rewind-undo` command); without it, this extension records the same snapshots itself as `diff-review-checkpoint` entries, before each user message and when each agent run ends, only in sessions with a UI (pi-rewind likewise, unless `PI_REWIND_ALWAYS=1`).
 
 ## Marking reviewed

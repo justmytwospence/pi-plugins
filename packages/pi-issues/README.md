@@ -22,7 +22,7 @@ Alternatively, `pi install git:github.com/justmytwospence/pi-plugins` loads ever
 
 ## Use
 
-- `/issue` picks an open issue (or `/issue 76 81` names them; Tab completes numbers), asks for the branch (Enter takes the suggestion), and asks the agent to start it.
+- `/issue` picks an open issue (or `/issue 76 81` names them; Tab completes numbers), asks for the branch (Enter takes the suggestion), and asks the agent to start it. In PiFi's web app, bare `/issue` instead lists the open issues by number, with a button for each of the first 30 that runs `/issue <number>`; the plugin stays the only one starting it.
 - The `issue` tool: `action=start` with `issues` (and optional `branch`) links the branch, makes the worktree, sets In progress and returns the task for the worktree session; `action=status` sets a status by name (`Backlog`, `Todo`, `In progress`, `In review`, `Done`, `Not planned`), optionally in another `repo`.
 
 The branch is the one given, else the issue's linked branch (or its open pull request's), else one the issue body's first lines name (``Branch `trip-day` ``), else a short slug of the title.

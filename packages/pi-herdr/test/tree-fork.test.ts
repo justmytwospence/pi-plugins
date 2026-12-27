@@ -5,7 +5,8 @@ import { BorderedLoader, initTheme, SessionManager, TreeSelectorComponent, type 
 import { getKeybindings, KeybindingsManager, setKeybindings, TUI_KEYBINDINGS, visibleWidth } from "@earendil-works/pi-tui";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { FORK_BOUNDARY } from "../src/fork-session.ts";
-import { FORK_DESTINATIONS, FORK_TITLE, openForkPane, registerTreeFork } from "../src/tree-fork.ts";
+import { FORK_DESTINATIONS, FORK_POINT_LIMIT, FORK_TITLE, forkAnswer, forkDialog, openForkPane, registerTreeFork } from "../src/tree-fork.ts";
+import type { PortableAnswer, PortableDialog } from "../src/pifi-remote.ts";
 import { fakeCall } from "./core/fake.ts";
 import { theme } from "../node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme.js";
 import type { Call } from "../src/core/herdr.ts";
@@ -139,7 +140,7 @@ function fixture(handlers: Parameters<typeof fakeCall>[0] = {}, width = 120) {
   const before = snapshot();
   const assertNoSourceActions = () => { for (const spy of Object.values(forbidden)) expect(spy).not.toHaveBeenCalled(); };
   const assertUntouched = () => { expect(snapshot()).toEqual(before); assertNoSourceActions(); };
-  const holds = () => pi.events.emit.mock.calls.map((args) => args as unknown as [string, { active: boolean; id: string; label?: string }]);
+  const holds = () => pi.events.emit.mock.calls.map((args) => args as unknown as [string, { active: boolean; id: string; label?: string }]).filter(([channel]) => channel === "herdr:blocked");
   const assertReleased = () => {
     const events = holds(); expect(events.length % 2).toBe(0);
     const starts = events.filter(([, e]) => e.active);
@@ -1082,4 +1083,81 @@ test.each(["agent_not_ready", "timeout", "socket", "closed", "parse", "invalid_r
   expect(f.ui.notify).toHaveBeenCalledWith(expect.stringContaining(`Session file retained: ${file}. Fork pane: new-pane`), "error");
   if (code === "agent_not_ready") expect(f.ui.notify).toHaveBeenCalledWith(expect.stringContaining("waiting on a startup dialog; answer it in that pane"), "error");
   f.assertReleased(); f.assertUntouched(); f.ui.select.mockResolvedValue(undefined); await f.runHere(); expect(f.ui.select).toHaveBeenCalledTimes(2); f.assertReleased();
+});
+
+/** PiFi's `present`, answering through `reply`; the terminal picker stays open. */
+function remotePresent(f: ReturnType<typeof fixture>, reply: (spec: PortableDialog, signal: AbortSignal) => Promise<PortableAnswer>) {
+  const present = vi.fn((spec: PortableDialog, opts?: { signal?: AbortSignal }) => reply(spec, opts!.signal!));
+  f.pi.events.emit.mockImplementation((...args: unknown[]) => {
+    if (args[0] === "pifi.remote-ui.v1") (args[1] as { ui?: unknown }).ui = { present };
+  });
+  return present;
+}
+
+const form = (values: Record<string, string>): PortableAnswer => ({ kind: "form", values });
+const treeForm = (spec: PortableDialog) => {
+  if (spec.presentation.t !== "section") throw new Error("expected a section");
+  const node = spec.presentation.children.find((child) => child.t === "form");
+  if (node?.t !== "form") throw new Error("expected a form");
+  return node.fields;
+};
+
+test("a typed remote answer picks the entry, destination and name, and closes the terminal picker", async () => {
+  const f = fixture();
+  f.screens.picker.mockImplementation(() => {});
+  const present = remotePresent(f, async () => form({ entry: f.tip, destination: FORK_DESTINATIONS[1]!, title: "  Phone fork " }));
+  await f.run();
+  const spec = present.mock.calls[0]![0];
+  expect(spec).toMatchObject({ version: 1, title: "Fork session tree", kind: "question" });
+  const [entry, destination] = treeForm(spec);
+  expect(entry).toMatchObject({ name: "entry", initial: f.tip });
+  expect(entry?.kind === "select" && entry.options.map((o) => o.value)).toEqual([f.question, f.tip]);
+  expect(destination?.kind === "select" && destination.options.map((o) => o.value)).toEqual(FORK_DESTINATIONS);
+  expect(f.screens.resolved.mock.calls).toEqual([["picker", undefined]]);
+  expect(f.ui.select).not.toHaveBeenCalled();
+  expect(f.screens.loader).not.toHaveBeenCalled();
+  expect(f.fake.of("pane.split")).toHaveLength(1);
+  expect(f.ui.notify).toHaveBeenCalledWith("Fork opened: Phone fork (available-fork, new-pane). Original session unchanged.", "info");
+  f.assertReleased(); f.assertUntouched();
+});
+
+test("the terminal picker winning retires the remote form and keeps the terminal flow", async () => {
+  const f = fixture();
+  let remote!: AbortSignal;
+  remotePresent(f, (_spec, signal) => { remote = signal; return new Promise(() => {}); });
+  await f.run();
+  expect(remote.aborted).toBe(true);
+  expect(f.ui.select).toHaveBeenCalledWith(FORK_TITLE, FORK_DESTINATIONS);
+  expect(f.fake.of("tab.create")).toHaveLength(1);
+});
+
+test("a remote cancel forks nothing and a rejected form leaves the terminal picker to answer", async () => {
+  const cancelled = fixture();
+  cancelled.screens.picker.mockImplementation(() => {});
+  remotePresent(cancelled, async () => ({ kind: "cancel" }));
+  await cancelled.run();
+  expect(cancelled.ui.select).not.toHaveBeenCalled();
+  expect(cancelled.fake.log).toEqual([]);
+  cancelled.assertReleased(); cancelled.assertUntouched();
+
+  const refused = fixture();
+  remotePresent(refused, async () => { throw new Error("cannot serialize"); });
+  await refused.run();
+  expect(refused.fake.of("tab.create")).toHaveLength(1);
+});
+
+test("remote fork answers are checked and the listed fork points are bounded", () => {
+  expect(forkAnswer({ kind: "cancel" })).toBeUndefined();
+  for (const answer of [form({ entry: "a" }), form({ entry: "a", destination: "Elsewhere" }), { kind: "confirm", confirmed: true } as PortableAnswer]) {
+    expect(() => forkAnswer(answer)).toThrow("Invalid fork answer.");
+  }
+  expect(() => forkAnswer(form({ entry: "a", destination: FORK_DESTINATIONS[0]!, title: "two\nlines" }))).toThrow("one line");
+  const nodes = Array.from({ length: FORK_POINT_LIMIT + 3 }, (_, i) => ({
+    entry: { type: "message", id: `e${i}`, parentId: null, timestamp: new Date(i * 1000).toISOString(), message: { role: "user", content: `prompt ${i}` } },
+    children: [],
+  }));
+  const fields = treeForm(forkDialog(nodes as never, null));
+  const options = fields[0]?.kind === "select" ? fields[0].options : [];
+  expect(options).toHaveLength(FORK_POINT_LIMIT);
+  expect(options[0]?.value).toBe("e3");
 });

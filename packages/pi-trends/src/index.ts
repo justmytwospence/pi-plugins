@@ -7,7 +7,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
-import { Key, matchesKey, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { Key, matchesKey, truncateToWidth, type TUI, visibleWidth } from "@earendil-works/pi-tui";
 import { formatCost, formatDuration, formatTokens, METRICS, type Metric, normalize, plot, slots, sparkline, window } from "./chart.ts";
 import { projectConfigFile } from "./project-config.ts";
 import { collectTurns, type TurnStat } from "./turns.ts";
@@ -298,6 +298,37 @@ async function showOverlay(ctx: ExtensionCommandContext, turns: TurnStat[]): Pro
   );
 }
 
+/** Width of the plain line PiFi shows, which a phone can hold. */
+const MIRROR_WIDTH = 60;
+
+/** The web view offers the detail of this many recent calls (a view takes at most 30 actions). */
+const WEB_CALLS = 12;
+
+function callWebView(turns: TurnStat[], index: number) {
+  const actions = [{ label: "All calls", command: "/trends" }];
+  const call = turns.find((t) => t.index === index);
+  if (!call) return { title: "Trends", body: webText(`No model call ${index} in this session.`), actions };
+  const percent = call.contextPercent === undefined ? "" : ` (${Math.round(call.contextPercent)}%)`;
+  return {
+    title: `Trends: call ${call.index}`,
+    body: webTable(["Metric", "Value"], [
+      ["Prompt", String(call.prompt)],
+      ["Model", call.model ?? "-"],
+      ["Effort", call.effort],
+      ["Context", `${formatTokens(call.contextTokens)}${percent}`],
+      ["Input", formatTokens(call.input)],
+      ["Output", formatTokens(call.output)],
+      ["Cache read", formatTokens(call.cacheRead)],
+      ["Cache write", formatTokens(call.cacheWrite)],
+      ["Cost", formatCost(call.cost)],
+      ["Tool calls", String(call.toolCalls)],
+      ["Duration", formatDuration(call.durationMs)],
+      ...(call.compacted ? [["Compacted", "before this call"]] : []),
+    ]),
+    actions,
+  };
+}
+
 export default function trendsExtension(pi: ExtensionAPI): void {
   registerReportRenderer(pi);
   const config = loadConfig();
@@ -305,6 +336,39 @@ export default function trendsExtension(pi: ExtensionAPI): void {
   let lastCtx: ExtensionContext | undefined;
   let turns: TurnStat[] = [];
   let requestRender: (() => void) | undefined;
+
+  /** PiFi mirrors only string widgets, never a component factory. */
+  let mirrored: string | undefined;
+
+  const inPiFi = (): boolean => {
+    const probe: { version: 1; ui?: unknown } = { version: 1 };
+    try {
+      pi.events?.emit?.("pifi.remote-ui.v1", probe);
+    } catch {
+      // optional host
+    }
+    return probe.ui !== undefined;
+  };
+
+  const webLine = () => renderWidgetLine(turns, MIRROR_WIDTH, { fg: (_color, text) => text });
+
+  const mount = (ctx: ExtensionContext) => {
+    const options = { placement: config.placement ?? "belowEditor" };
+    mirrored = inPiFi() ? webLine() : undefined;
+    const component = (tui: TUI, theme: Theme) => {
+      requestRender = () => tui.requestRender();
+      return {
+        invalidate() {},
+        render: (width: number) => [renderWidgetLine(turns, width, theme)],
+        dispose() {
+          requestRender = undefined;
+        },
+      };
+    };
+    // The lines go first: the terminal replaces them with the component before it draws.
+    for (const content of mirrored === undefined ? [component] : [[mirrored], component])
+      ctx.ui.setWidget(WIDGET_KEY, content as never, options);
+  };
 
   const refresh = (ctx?: ExtensionContext) => {
     if (ctx) lastCtx = ctx;
@@ -314,31 +378,21 @@ export default function trendsExtension(pi: ExtensionAPI): void {
     } catch {
       turns = [];
     }
-    requestRender?.();
+    if (mirrored !== undefined && lastCtx.hasUI && webLine() !== mirrored) mount(lastCtx);
+    else requestRender?.();
   };
 
   const applyWidget = (ctx: ExtensionContext) => {
     if (!ctx.hasUI) return;
     if (!showWidget) {
       requestRender = undefined;
+      mirrored = undefined;
       ctx.ui.setWidget(WIDGET_KEY, undefined);
       return;
     }
+    mirrored = undefined;
     refresh(ctx);
-    ctx.ui.setWidget(
-      WIDGET_KEY,
-      (tui, theme) => {
-        requestRender = () => tui.requestRender();
-        return {
-          invalidate() {},
-          render: (width: number) => [renderWidgetLine(turns, width, theme)],
-          dispose() {
-            requestRender = undefined;
-          },
-        };
-      },
-      { placement: config.placement ?? "belowEditor" },
-    );
+    mount(ctx);
   };
 
   const toggle = (ctx: ExtensionContext, next = !showWidget) => {
@@ -358,9 +412,12 @@ export default function trendsExtension(pi: ExtensionAPI): void {
   }
 
   // PiFi's web app shows the trends as a view instead of the TUI overlay.
-  onWebCommand(pi, ["trends"], (_n, args) => args === "", (_n, _args, ctx) => {
+  // `/trends <call>` shows one call's detail there.
+  onWebCommand(pi, ["trends"], (_n, args) => /^\d*$/.test(args), (_n, args, ctx) => {
     const turns = turnsFor(ctx, pi.getThinkingLevel());
+    if (args) return callWebView(turns, Number(args));
     const actions = [
+      ...[...turns].reverse().slice(0, WEB_CALLS).map((t) => ({ label: `Call ${t.index}`, command: `/trends ${t.index}` })),
       { label: "Widget on", command: "/trends widget on" },
       { label: "Widget off", command: "/trends widget off" },
     ];

@@ -914,3 +914,30 @@ test.each(["caller", "inbox"])("shutdown during startup's %s publication cannot 
     vi.useRealTimers();
   }
 });
+
+test("/children is a registered command with a web view in herdr, and nothing outside it", async () => {
+  vi.stubEnv("HERDR_ENV", "");
+  const outside = fakePi();
+  const absent = vi.fn();
+  piHerdr({ ...(outside.pi as object), registerCommand: absent } as unknown as ExtensionAPI);
+  expect(absent).not.toHaveBeenCalled();
+
+  inHerdr();
+  const { f } = herdr();
+  const p = fakePi();
+  const commands = new Map<string, { handler(args: string, ctx: unknown): Promise<unknown> }>();
+  piHerdr({ ...(p.pi as object), registerCommand: (name: string, command: never) => void commands.set(name, command) } as unknown as ExtensionAPI, { call: f.call, exec: async () => ({ code: 0, stdout: "", stderr: "" }), pollMs: 60_000 });
+  expect([...commands.keys()]).toContain("children");
+  const probe: { accept?: boolean } & Record<string, unknown> = { version: 1, name: "children", args: "", probe: true };
+  p.pi.events.emit("pifi.web-command.v1", probe);
+  expect(probe.accept).toBe(true);
+  const notes: string[] = [];
+  const ctx = ctxOf([]);
+  ctx.ui.notify = ((message: string) => void notes.push(message)) as never;
+  await p.emit("session_start", {}, ctx);
+  await commands.get("children")!.handler("", ctx);
+  await commands.get("children")!.handler("nobody", ctx);
+  expect(notes).toEqual(expect.arrayContaining(["No herdr children in this session.", "No herdr child named nobody."]));
+  expect(ctx.customs).toEqual([]);
+  await p.emit("session_shutdown", {}, ctx);
+});

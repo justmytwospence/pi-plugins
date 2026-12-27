@@ -1,15 +1,97 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, statSync } from "node:fs";
-import { BorderedLoader, TreeSelectorComponent, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { BorderedLoader, TreeSelectorComponent, type ExtensionAPI, type SessionTreeNode } from "@earendil-works/pi-coding-agent";
 import { type Call, errorText, splitDirection } from "./core/herdr.ts";
 import { slugName } from "./core/children.ts";
 import { captureForkNameContext, generateForkTitle } from "./fork-name.ts";
 import { projectForkTree } from "./fork-points.ts";
 import { createTreeFork } from "./fork-session.ts";
+import { type PortableAnswer, type PortableDialog, raceRemote, remoteUi } from "./pifi-remote.ts";
 import { PI_CHILD } from "./session.ts";
 
 export const FORK_TITLE = "Open fork in Herdr?";
 export const FORK_DESTINATIONS = ["New tab", "Split beside this pane", "New space"];
+
+/** A remote dialog lists at most this many fork points (the newest), within the dialog's size limit. */
+export const FORK_POINT_LIMIT = 100;
+
+/** What a fork picker answered; the terminal picker gives the entry only. */
+export interface ForkChoice {
+  entryId: string;
+  destination?: string;
+  title?: string;
+}
+
+function entryText(entry: SessionTreeNode["entry"]): { role: string; text: string } {
+  const message = (entry as { message?: { role?: string; content?: unknown } }).message;
+  const content = message?.content;
+  const text = typeof content === "string"
+    ? content
+    : Array.isArray(content)
+      ? content.map((block) => (block?.type === "text" && typeof block.text === "string" ? block.text : "")).join("\n")
+      : "";
+  return { role: message?.role === "user" ? "You" : "Answer", text: text.trim() || "(image)" };
+}
+
+const cut = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
+
+/** The projected tree as one typed remote form: fork points by entry id, destination and name. */
+export function forkDialog(tree: readonly SessionTreeNode[], leafId: string | null): PortableDialog {
+  const points: SessionTreeNode["entry"][] = [];
+  const stack = [...tree].reverse();
+  while (stack.length) {
+    const node = stack.pop()!;
+    points.push(node.entry);
+    for (let i = node.children.length - 1; i >= 0; i--) stack.push(node.children[i]!);
+  }
+  const newest = new Set([...points].sort((a, b) => String(b.timestamp).localeCompare(String(a.timestamp))).slice(0, FORK_POINT_LIMIT));
+  const options = points.filter((entry) => newest.has(entry)).map((entry) => {
+    const { role, text } = entryText(entry);
+    return {
+      value: entry.id,
+      label: `${role}: ${cut(text.replace(/\s+/gu, " "), 100)}`,
+      ...(entry.id === leafId ? { description: "Current position" } : {}),
+      preview: cut(text, 400),
+    };
+  });
+  const omitted = points.length - options.length;
+  return {
+    version: 1,
+    title: "Fork session tree",
+    kind: "question",
+    display: "full",
+    presentation: {
+      t: "section",
+      children: [
+        ...(omitted ? [{ t: "text" as const, text: `${omitted} older fork points are only listed in the terminal.` }] : []),
+        {
+          t: "form",
+          formId: "tree-fork",
+          submitLabel: "Fork",
+          fields: [
+            { kind: "select", name: "entry", label: "Fork from", options, ...(options.some((o) => o.value === leafId) ? { initial: leafId! } : {}) },
+            { kind: "select", name: "destination", label: "Open in", options: FORK_DESTINATIONS.map((d) => ({ value: d, label: d })) },
+            { kind: "text", name: "title", label: "Name (optional)", placeholder: "Named from the conversation" },
+          ],
+        },
+      ],
+    },
+  };
+}
+
+/** The remote form's answer; undefined when cancelled. Anything else malformed forks nothing. */
+export function forkAnswer(answer: PortableAnswer): ForkChoice | undefined {
+  if (answer.kind === "cancel") return undefined;
+  if (answer.kind !== "form") throw new Error("Invalid fork answer.");
+  const { entry, destination, title = "" } = answer.values;
+  if (typeof entry !== "string" || typeof destination !== "string" || !FORK_DESTINATIONS.includes(destination) || typeof title !== "string") {
+    throw new Error("Invalid fork answer.");
+  }
+  if (/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/u.test(title) || title.trim().length > 60) {
+    throw new Error("Fork name must be one line, at most 60 characters.");
+  }
+  return { entryId: entry, destination, ...(title.trim() ? { title: title.trim() } : {}) };
+}
 
 interface ForkDependencies {
   call: Call;
@@ -153,15 +235,41 @@ export function registerTreeFork(pi: ExtensionAPI, deps: ForkDependencies): void
           let context = entryId === undefined ? undefined : captureForkNameContext(manager, entryId);
           let destination: string | undefined;
           let title: string | undefined;
+          let remoteChoice: ForkChoice | undefined;
           pi.events.emit("herdr:blocked", { active: true, id: hold, label: direct ? "Fork current session" : "Fork session tree" });
           try {
             if (projection) {
               const { tree, leafId: leaf, ids } = projection;
-              entryId = await ctx.ui.custom<string | undefined>((tui, _theme, _kb, done) => {
-                const picker = new TreeSelectorComponent(tree, leaf, tui.terminal.rows, (id) => done(id), () => done(undefined), undefined, leaf ?? undefined, "default");
+              const pick = (signal?: AbortSignal) => ctx.ui.custom<string | undefined>((tui, _theme, _kb, done) => {
+                let settled = false;
+                const finish = (id: string | undefined) => {
+                  if (settled) return;
+                  settled = true;
+                  signal?.removeEventListener("abort", cancel);
+                  done(id);
+                };
+                const cancel = () => finish(undefined);
+                const picker = new TreeSelectorComponent(tree, leaf, tui.terminal.rows, finish, cancel, undefined, leaf ?? undefined, "default");
                 picker.getTreeList().onLabelEdit = undefined;
+                signal?.addEventListener("abort", cancel, { once: true });
+                if (signal?.aborted) cancel();
                 return picker;
               });
+              const remote = remoteUi(pi);
+              if (!remote?.present) entryId = await pick();
+              else {
+                // The terminal tree and PiFi's typed form ask the same question; the first answer wins.
+                const winner = await raceRemote<ForkChoice>(
+                  async (signal) => {
+                    const id = await pick(signal);
+                    return id === undefined ? undefined : { entryId: id };
+                  },
+                  // A dialog PiFi cannot take leaves the terminal picker the only one.
+                  (signal) => remote.present!(forkDialog(tree, leaf), { signal }).catch(() => new Promise<never>(() => {})).then(forkAnswer),
+                );
+                if (winner.from === "remote") remoteChoice = winner.value;
+                entryId = winner.value?.entryId;
+              }
               assert();
               if (entryId === undefined) return;
               if (!ids.has(entryId)) throw new Error("Selected entry is not an available fork point.");
@@ -169,10 +277,10 @@ export function registerTreeFork(pi: ExtensionAPI, deps: ForkDependencies): void
             }
             if (!context) return;
             const nameContext = context;
-            destination = await ctx.ui.select(FORK_TITLE, FORK_DESTINATIONS);
+            destination = remoteChoice?.destination ?? await ctx.ui.select(FORK_TITLE, FORK_DESTINATIONS);
             assert();
             if (!destination) return;
-            title = direct && explicitTitle ? explicitTitle : await ctx.ui.custom<string | undefined>((tui, theme, _kb, done) => {
+            title = direct && explicitTitle ? explicitTitle : remoteChoice?.title ?? await ctx.ui.custom<string | undefined>((tui, theme, _kb, done) => {
               const loader = new BorderedLoader(tui, theme, "Naming fork…");
               let settled = false;
               const finish = (result: string | undefined) => {

@@ -71,3 +71,29 @@ describe("pi-issues", () => {
     );
   });
 });
+
+describe("pi-issues web view", () => {
+  it("lists open issues by number for bare /issue and leaves numbered commands to the handler", async () => {
+    const exec = fakeExec(repo(), (line) =>
+      line.startsWith("gh issue list")
+        ? JSON.stringify(Array.from({ length: 32 }, (_, i) => ({ number: i + 1, title: i ? "Short" : "x".repeat(120), milestone: i ? null : { title: "Launch" } })))
+        : undefined,
+    );
+    let listen: ((data: unknown) => void) | undefined;
+    const sent: string[] = [];
+    piIssues({ on: () => undefined, registerTool: () => undefined, registerCommand: () => undefined, sendUserMessage: (m: string) => sent.push(m), events: { on: (_c: string, fn: (data: unknown) => void) => void (listen = fn) } } as any, { exec });
+    const numbered: any = { version: 1, name: "issue", args: "76", probe: true };
+    listen!(numbered);
+    expect(numbered.accept).toBeUndefined();
+    const request: any = { version: 1, name: "issue", args: "", probe: false, ctx: { cwd: ROOT } };
+    listen!(request);
+    const view = await request.view;
+    expect(view.actions).toHaveLength(30);
+    expect(view.actions[0].label).toHaveLength(80);
+    expect(view.actions[1]).toEqual({ label: "#2 Short", command: "/issue 2" });
+    expect(view.body.children[0].rows).toHaveLength(32);
+    expect(view.body.children[0].rows[0][2]).toBe("Launch");
+    expect(view.body.children[1].text).toBe("2 more without a button: run /issue <number>.");
+    expect(sent).toEqual([]);
+  });
+});

@@ -361,8 +361,9 @@ export default function contextExtension(pi: ExtensionAPI): void {
     }
   }
 
-  // PiFi's web app shows the breakdown as a view instead of the TUI overlay.
-  onWebCommand(pi, ["context"], () => true, (_n, _args, ctx) => {
+  // PiFi's web app shows the breakdown as a view instead of the TUI overlay. `/context <part>`
+  // shows one part's detail there; the terminal dialog takes no argument.
+  onWebCommand(pi, ["context"], () => true, (_n, args, ctx) => {
     const usage = ctx.getContextUsage();
     const contextWindow = usage?.contextWindow ?? ctx.model?.contextWindow ?? 0;
     const breakdown = collectContextBreakdown({
@@ -373,6 +374,7 @@ export default function contextExtension(pi: ExtensionAPI): void {
     });
     const report = assembleReport(breakdown, usage, contextWindow);
     const pct = contextWindow ? ` (${((report.used / contextWindow) * 100).toFixed(1)}%)` : "";
+    const share = (tokens: number) => (contextWindow ? `${((tokens / contextWindow) * 100).toFixed(1)}%` : "-");
     const previews: Array<[PreviewKey, string]> = [
       ["systemPrompt", "System prompt"],
       ["memoryFiles", "Memory"],
@@ -381,18 +383,24 @@ export default function contextExtension(pi: ExtensionAPI): void {
       ["toolResults", "Tool results"],
       ["contextFiles", "Context"],
     ];
-    const CAP = 20_000;
+    const code = (body: string, cap: number) => ({ t: "code", text: body.length > cap ? `${body.slice(0, cap)}\n… (truncated)` : body, lang: "markdown" });
+    const present = previews.filter(([key]) => breakdown.previews[key]);
+    const chosen = present.find(([key]) => key === args);
+    if (chosen) {
+      const [key, label] = chosen;
+      const tokens = report.parts.find((part) => part.label === label)?.tokens ?? 0;
+      return {
+        title: `Context: ${label}`,
+        body: section(undefined, [webText(`${formatTokens(tokens)} tokens (${share(tokens)} of the window)`), code(breakdown.previews[key], 100_000)]),
+        actions: [{ label: "Overview", command: "/context" }],
+      };
+    }
     const children = [
       webText(`${formatTokens(report.used)} of ${formatTokens(contextWindow)} tokens${pct}`),
-      webTable(["Part", "Tokens", "Share"], report.parts.map((p) => [p.label, formatTokens(p.tokens), contextWindow ? `${((p.tokens / contextWindow) * 100).toFixed(1)}%` : "-"])),
-      ...previews.flatMap(([key, label]) => {
-        const body = breakdown.previews[key];
-        if (!body) return [];
-        const cut = body.length > CAP ? `${body.slice(0, CAP)}\n… (truncated)` : body;
-        return [section(label, [{ t: "code", text: cut, lang: "markdown" }], true)];
-      }),
+      webTable(["Part", "Tokens", "Share"], report.parts.map((p) => [p.label, formatTokens(p.tokens), share(p.tokens)])),
+      ...present.map(([key, label]) => section(label, [code(breakdown.previews[key], 20_000)], true)),
     ];
-    return { title: "Context", body: section(undefined, children) };
+    return { title: "Context", body: section(undefined, children), actions: present.map(([key, label]) => ({ label, command: `/context ${key}` })) };
   });
 
   pi.registerCommand("context", {

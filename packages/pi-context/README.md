@@ -61,6 +61,8 @@ In the dialog: `↑`/`↓` or the mouse wheel select a row, `Enter` or a click o
 
 Outside the TUI (`pi --mode rpc` and friends) the command prints the same rows as a plain-text notification.
 
+In PiFi's web app, `/context` shows the same breakdown as a view, with a button per part; `/context <part>` (such as `/context skills`) shows that part's preview, up to 100,000 characters.
+
 ## How it counts
 
 The breakdown follows the three things a request carries: the system prompt, the tool declarations, and the messages.

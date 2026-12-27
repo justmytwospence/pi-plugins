@@ -64,6 +64,7 @@ import { withIntents } from "./intent.ts";
 import { SelfLocation, type LocationDependencies } from "./location.ts";
 import { PI_CHILD } from "./session.ts";
 import { registerTreeFork } from "./tree-fork.ts";
+import { onWebCommand } from "./pifi-web.ts";
 import { loadConfig } from "./config.ts";
 import { sessionDirFor } from "./session-dir.ts";
 import { blockedSummary, type SummaryRegistry, turnSummary } from "./summary.ts";
@@ -762,6 +763,20 @@ export default function piHerdr(pi: ExtensionAPI, dependencies: HerdrDependencie
     if (childrenActivity.available && branchCurrent() && lastCtx?.mode === "tui") safely(() => pi.events.emit(ACTIVITY_SECTION, { section: childrenActivity.section }));
   };
   pi.events.on(ACTIVITY_HOST, () => offerChildren());
+  // Children's details for someone who is not at the terminal: PiFi shows the view, the terminal the dialog.
+  if (typeof pi.registerCommand === "function") {
+    onWebCommand(pi, ["children"], () => true, (_name, args) => childrenActivity.webView(args));
+    pi.registerCommand("children", {
+      description: "Read-only details of this session's herdr children: /children [name]",
+      handler: async (args, ctx) => {
+        if (ctx.mode !== "tui" || !ctx.hasUI || !childrenActivity.available) return ctx.ui.notify("/children requires interactive Pi in Herdr.", "warning");
+        const name = args.trim();
+        if (name && !children.records.has(name)) return ctx.ui.notify(`No herdr child named ${name}.`, "warning");
+        if (!name && !childrenActivity.entries(Date.now()).length) return ctx.ui.notify("No herdr children in this session.", "info");
+        await (name ? childrenActivity.section.open(name, ctx.ui) : childrenActivity.section.openDialog!(ctx.ui));
+      },
+    });
+  }
 
   // The bridge. Listeners go in at load, so nothing emitted before session_start is missed.
   for (const channel of ACTIVITY_CHANNELS) {

@@ -32,6 +32,48 @@ const ctxWith = (entries: unknown[]) => ({
   sessionManager: { getBranch: () => entries },
 });
 
+describe("trends widget", () => {
+  const toggle = (pifi: boolean) => {
+    let command: any;
+    const calls: unknown[] = [];
+    extension({
+      on: () => {},
+      registerCommand: (_name: string, value: unknown) => void (command = value),
+      registerEntryRenderer: () => {},
+      registerShortcut: () => {},
+      registerFlag: () => {},
+      registerMessageRenderer: () => {},
+      getThinkingLevel: () => "off",
+      events: {
+        on: () => {},
+        emit: (channel: string, data: any) => {
+          if (pifi && channel === "pifi.remote-ui.v1") data.ui = {};
+        },
+      },
+    } as any);
+    const ctx = {
+      ...ctxWith([]),
+      hasUI: true,
+      ui: { setWidget: (_key: string, content: unknown) => void calls.push(content) },
+    };
+    return { run: (args: string) => command.handler(args, ctx), calls };
+  };
+
+  it("gives PiFi a plain line before the terminal's component", async () => {
+    const { run, calls } = toggle(true);
+    await run("widget on");
+    expect(calls).toEqual([["trends: no model calls yet"], expect.any(Function)]);
+    await run("widget off");
+    expect(calls.at(-1)).toBeUndefined();
+  });
+
+  it("sets only the component without PiFi", async () => {
+    const { run, calls } = toggle(false);
+    await run("widget on");
+    expect(calls).toEqual([expect.any(Function)]);
+  });
+});
+
 describe("trends web view", () => {
   it("accepts only the bare command", async () => {
     const pi = load();
@@ -56,5 +98,19 @@ describe("trends web view", () => {
     expect(view.body.children[0].t).toBe("list");
     expect(view.body.children[1].t).toBe("table");
     expect(view.body.children[1].rows).toHaveLength(1);
+  });
+
+  it("offers each recent call's detail", async () => {
+    const entries = [
+      { type: "message", timestamp: "2026-01-01T00:00:01Z", message: { role: "user", content: "hi" } },
+      { type: "message", timestamp: "2026-01-01T00:00:05Z", message: { role: "assistant", provider: "p", model: "m", usage, content: [{ type: "text" }] } },
+    ];
+    const overview = await ask(load(), "", false, ctxWith(entries));
+    expect(overview.view.actions.map((a: any) => a.command)).toEqual(["/trends 1", "/trends widget on", "/trends widget off"]);
+    const { view } = await ask(load(), "1", false, ctxWith(entries));
+    expect(view.title).toBe("Trends: call 1");
+    expect(view.body.rows).toContainEqual(["Model", "p/m"]);
+    expect(view.actions).toEqual([{ label: "All calls", command: "/trends" }]);
+    expect((await ask(load(), "9", false, ctxWith(entries))).view.body.text).toBe("No model call 9 in this session.");
   });
 });

@@ -18,7 +18,7 @@ import { embeddedEditorFactory } from "./editor.ts";
 import { diffTrees, repoRoot, snapshot } from "./git.ts";
 import { openInSplit, withZoom } from "./herdr.ts";
 import { type FileDiff, parseDiff } from "./parse.ts";
-import { onWebCommand, section, text as webText } from "./pifi-web.ts";
+import { onWebCommand, section, table, text as webText } from "./pifi-web.ts";
 import { defaultScope, parseScopeArgs, resolveScope, type ScopeRequest } from "./scopes.ts";
 import {
 	CHECKPOINT_ENTRY,
@@ -48,6 +48,9 @@ const SCOPE_COMPLETIONS = [
 	{ value: "staged", label: "staged", description: "the index vs HEAD" },
 	{ value: "branch", label: "branch", description: "vs the merge base with the default branch" },
 ];
+
+/** The web view offers this many recorded turns as scopes (a view takes at most 30 actions). */
+const WEB_TURNS = 12;
 
 export default function (pi: ExtensionAPI) {
 	let config: Config = loadConfig();
@@ -309,11 +312,23 @@ export default function (pi: ExtensionAPI) {
 			children.push(section(title, [{ t: "diff", patch }], true));
 		}
 		if (more) children.push(webText("… more files not shown"));
+		// Recorded turns, latest first: `turn n` counts back from the latest.
+		const turns = inputs(ctx, r).turns.slice(-WEB_TURNS).reverse();
+		if (turns.length) {
+			children.push(section("Turns", [table(["Turn", "Prompt"], turns.map((t, i) => [String(i + 1), t.prompt.replace(/\s+/g, " ").trim().slice(0, 120)]))], true));
+		}
 		const kinds = ["unreviewed", "turn", "session", "head", "staged", "branch"] as const;
+		const scopes = kinds.flatMap((k) => {
+			if (k === "turn" && turns.length) {
+				return turns.flatMap((_t, i) => (req.kind === "turn" && req.turn === i + 1 ? [] : [{ label: i ? `Turn -${i + 1}` : "Last turn", command: `/diff turn ${i + 1}` }]));
+			}
+			return k === req.kind ? [] : [{ label: k[0]!.toUpperCase() + k.slice(1), command: `/diff ${k}` }];
+		});
+		const title = `Diff: ${data.scope.label}`;
 		return {
-			title: `Diff: ${data.scope.label}`,
+			title: title.length > 200 ? `${title.slice(0, 199)}…` : title,
 			body: section(undefined, children),
-			actions: kinds.filter((k) => k !== req.kind).map((k) => ({ label: k[0]!.toUpperCase() + k.slice(1), command: `/diff ${k}` })),
+			actions: scopes,
 		};
 	});
 

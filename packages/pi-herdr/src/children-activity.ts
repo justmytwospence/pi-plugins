@@ -13,8 +13,13 @@ import { randomUUID } from "node:crypto";
 import { type Component, matchesKey, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { type ActivityEntry, type ActivityPill, type ActivitySection, INPUT_CONTEXT } from "./activity.ts";
 import type { ChildRecord, Children } from "./core/children.ts";
+import { section, table, text as webText, type WebView } from "./pifi-web.ts";
 
 export const CHILDREN_SOURCE_ID = "herdr";
+
+/** A web view takes at most 30 actions, and one of the list's is a child per row. */
+const WEB_ACTIONS = 30;
+const WEB_READ_CHARS = 20_000;
 
 export interface ChildrenActivityDeps {
   /** Something shown changed: whoever shows the source should redraw. */
@@ -38,6 +43,8 @@ export interface ChildDetailsSource {
 }
 
 const where = (rec: ChildRecord) => (rec.peer ? `peer${rec.machine ? ` on ${rec.machine}` : ""}` : rec.where === "worktree" && rec.branch ? `worktree ${rec.branch}` : rec.where);
+
+const statusOf = (rec: ChildRecord) => (rec.closed ? "closed" : rec.awaiting ? "working on a turn this session asked for" : "idle");
 
 function elapsed(ms: number): string {
   const s = Math.max(0, Math.floor(ms / 1000));
@@ -128,8 +135,7 @@ export class ChildDetails implements Component {
     if (!rec) {
       out.push(row(th.fg("dim", "This child is no longer known.")));
     } else {
-      const status = rec.closed ? "closed" : rec.awaiting ? "working on a turn this session asked for" : "idle";
-      out.push(row(`${th.bold(rec.name)}  ${th.fg("muted", `${where(rec)} · pane ${rec.paneId} · ${status}`)}`));
+      out.push(row(`${th.bold(rec.name)}  ${th.fg("muted", `${where(rec)} · pane ${rec.paneId} · ${statusOf(rec)}`)}`));
       out.push(row(th.fg("dim", `${rec.cwd}${rec.model ? ` · ${rec.model}` : ""}${rec.thinking ? ` · ${rec.thinking}` : ""}${rec.session ? ` · ${rec.session}` : ""}`)));
     }
     out.push(rule);
@@ -315,6 +321,50 @@ export class ChildrenActivity {
     const peers = live.length - running;
     const parts = [running ? `${running} child${running === 1 ? "" : "ren"}` : "", peers ? `${peers} awaited` : ""].filter(Boolean);
     return parts.length ? { label: parts.join(" · ") } : undefined;
+  }
+
+  /** `/children [name]` as a PiFi web view: the list, or one child's details. Read-only, like the dialog. */
+  async webView(name: string): Promise<WebView> {
+    const title = "Herdr children";
+    const stale = { title, body: webText("This session's herdr children are no longer current.") };
+    if (!this.current()) return stale;
+    const all = { label: "All children", command: "/children" };
+    if (!name) {
+      const rows = this.entries(this.now()).sort((a, b) => Number(b.status === "running") - Number(a.status === "running"));
+      if (!rows.length) return { title, body: webText("No herdr children in this session.") };
+      return {
+        title,
+        body: table(["Name", "State", "Where and task"], rows.map((r) => [r.label, r.stats, r.detail.slice(0, 200)])),
+        actions: rows.slice(0, WEB_ACTIONS).map((r) => ({ label: r.label.slice(0, 80), command: `/children ${r.key}` })),
+      };
+    }
+    const rec = this.children.records.get(name);
+    if (!rec) return { title, body: webText(`No herdr child named ${name.slice(0, 80)}.`), actions: [all] };
+    let latest: string;
+    try {
+      latest = await this.children.read(name);
+    } catch (error) {
+      latest = `(could not read: ${error instanceof Error ? error.message : String(error)})`;
+    }
+    if (!this.current() || this.children.records.get(name) !== rec) return stale;
+    const facts = [
+      ["Status", statusOf(rec)],
+      ["Where", where(rec)],
+      ["Pane", rec.paneId],
+      ["Directory", rec.cwd],
+      ...(rec.model ? [["Model", rec.model]] : []),
+      ...(rec.thinking ? [["Thinking", rec.thinking]] : []),
+      ...(rec.session ? [["Session", rec.session]] : []),
+    ];
+    return {
+      title: `${rec.peer ? "Awaited agent" : "Herdr child"} ${rec.name}`.slice(0, 200),
+      body: section(undefined, [
+        table(["Field", "Value"], facts),
+        section("Task", [{ t: "markdown", text: rec.task.slice(0, WEB_READ_CHARS) }]),
+        section("Latest", [{ t: "code", text: latest.length > WEB_READ_CHARS ? `… (earlier output omitted)\n${latest.slice(-WEB_READ_CHARS)}` : latest }]),
+      ]),
+      actions: [all, { label: "Refresh", command: `/children ${rec.name}` }],
+    };
   }
 
   private open(key: string, ui: unknown, current: () => boolean): Promise<void> {

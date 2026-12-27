@@ -46,4 +46,21 @@ describe("context web view", () => {
     expect(parts.rows.length).toBeGreaterThan(0);
     expect(ctx.ui.notify).not.toHaveBeenCalled();
   });
+
+  test("lists the parts as actions and shows one part's detail", async () => {
+    const pi = load();
+    const ask = async (args: string) => {
+      const req: any = { version: 1, name: "context", args, probe: false, ctx };
+      pi.events.emit("pifi.web-command.v1", req);
+      return await req.view;
+    };
+    const overview = await ask("");
+    expect(overview.actions).toContainEqual({ label: "System prompt", command: "/context systemPrompt" });
+    const detail = await ask("systemPrompt");
+    expect(detail.title).toBe("Context: System prompt");
+    expect(detail.body.children[0].text).toContain("tokens");
+    expect(detail.body.children[1]).toMatchObject({ t: "code", text: "x".repeat(4_000) });
+    expect(detail.actions).toEqual([{ label: "Overview", command: "/context" }]);
+    expect((await ask("nonsense")).title).toBe("Context");
+  });
 });
