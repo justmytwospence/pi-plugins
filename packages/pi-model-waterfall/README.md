@@ -2,7 +2,7 @@
 
 Starts new Pi sessions on the first eligible subscription model under quota. It is not a provider or virtual model: it uses `pi.setModel` once, when an interactive session starts (`startup` or `new`), then leaves model choice to you. It does nothing for resumed, forked or reloaded sessions, headless sessions, or when the command line names a model (`--model`, `-m`, `--provider`). The extension does not require the status footer.
 
-The default order is Anthropic Opus 5.5, OpenAI Sol, then Google AI Ultra Neon (`google-ai-ultra`). A rung is skipped when any applicable window is at 95% used or more, or when quota is unknown, stale, reset-due or unreadable. The 95% waterfall threshold is a safety margin, not proof of actual 100% exhaustion or provider rejection. No API-key or pay-as-you-go fallback is permitted.
+The default order is Anthropic Opus, OpenAI Sol, then Google AI Ultra Neon (`google-ai-ultra`). Each provider rung switches to the newest registered generation of its family (Opus 5.6 once Pi registers it), never a pinned release. A rung is skipped when any applicable window is at 95% used or more, or when quota is unknown, stale, reset-due or unreadable. The 95% waterfall threshold is a safety margin, not proof of actual 100% exhaustion or provider rejection. No API-key or pay-as-you-go fallback is permitted.
 
 - **Anthropic:** Pi's own subscription OAuth; the all-models weekly window must be known, a 5h window binds when reported, and weekly limits scoped to another model (such as Fable) are ignored while one naming Opus binds.
 - **OpenAI:** the signed-in Codex account's windows, and a blocked account (`limit_reached` or `allowed: false`) is skipped even below 95%.

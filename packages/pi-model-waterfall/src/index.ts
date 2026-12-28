@@ -3,7 +3,7 @@ import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { clampThinkingLevel } from "@earendil-works/pi-ai";
 import { neonQuotaIssue, neonQuotaVariant, createProviderUsageCollector, MUSE_NO_USAGE_REASON, readCodexUsage, readGoogleAiUltraToken, readPiAnthropicUsage, type ProviderUsage, type UsageSource } from "@justmytwospence/pi-subscription-usage";
 import { chooseWaterfall, inspectAllowance, HYBRID_THRESHOLD, forPhysicalModel, DEFAULT_WATERFALL_ORDER, HYBRID_RUNG, SUPPORTED_WATERFALL_MODELS, type ResolvedRung, type WaterfallCandidate, type WaterfallEntry, type WaterfallProvider } from "./decision.ts";
-import { TIERS, familyName, hybridTierModels, loadFamilyTable, type ModelInfo } from "./model-families.ts";
+import { TIERS, familyName, hybridTierModels, latestInFamily, loadFamilyTable, type ModelInfo } from "./model-families.ts";
 import { loadWaterfallConfig } from "./config.ts";
 import { WATERFALL_CHANNEL, type WaterfallRequest, type WaterfallRung, type WaterfallSnapshot } from "./waterfall-contract.ts";
 
@@ -21,7 +21,11 @@ export function resolveRungs(order: readonly WaterfallEntry[], registry: { getAl
   return order.map((entry): ResolvedRung => {
     if (!HYBRID_RUNG.test(entry)) {
       const model = SUPPORTED_WATERFALL_MODELS.find(supported => supported.provider === entry)!;
-      return { key: model.provider, provider: model.provider, id: model.id, gates: [{ provider: model.provider, id: model.id }] };
+      // The supported id names its family: a newer registered generation (Opus 5.6 over 5.5) takes the rung.
+      const registered = models().filter(item => item.api !== "pi-virtual" && item.provider === model.provider);
+      const latest = registered.length ? latestInFamily(loadFamilyTable(models()), `${model.provider}/${model.id}`, registered) : `${model.provider}/${model.id}`;
+      const id = latest.slice(model.provider.length + 1);
+      return { key: model.provider, provider: model.provider, id, gates: [{ provider: model.provider, id }] };
     }
     const key = entry, id = entry.slice("hybrid:".length);
     const broken = (error: string): ResolvedRung => ({ key, provider: key, id: key, gates: [], error });

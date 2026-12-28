@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it, vi } from "vitest";
-import modelWaterfall, { explicitModelArg } from "../src/index.ts";
+import modelWaterfall, { explicitModelArg, resolveRungs } from "../src/index.ts";
 import { queryWaterfall, WATERFALL_CHANNEL } from "../src/waterfall-contract.ts";
 import { dispatchProviderUsage, NEON_MODEL, parseGoogleModels, parseGoogleSummary } from "@justmytwospence/pi-subscription-usage";
 import { DEFAULT_WATERFALL_ORDER } from "../src/decision.ts";
@@ -429,5 +429,19 @@ describe("hybrid waterfall rung", () => {
     f = fixture(hybridModels()); await settle(f);
     assert.equal(f.pi.setModel.mock.calls.length, 0);
     assert.match(f.output[0][0], /no subscription under quota/);
+  });
+});
+
+describe("resolveRungs", () => {
+  it("advances a provider rung to the newest registered generation of its family", () => {
+    const registry = { getAll: () => [
+      { provider: "anthropic", id: "claude-opus-5-5" }, { provider: "anthropic", id: "claude-opus-5-6" },
+      { provider: "anthropic", id: "claude-sonnet-5-7" }, { provider: "openai", id: "gpt-6.2-sol" },
+      { provider: "openai", id: "gpt-6.9-sol", api: "pi-virtual" },
+    ] };
+    const rungs = resolveRungs(["anthropic", "openai", "google-ai-ultra"], registry);
+    assert.deepEqual(rungs.map(r => `${r.provider}/${r.id}`), ["anthropic/claude-opus-5-6", "openai/gpt-6.2-sol", "google-ai-ultra/gemini-4-neon"]);
+    assert.deepEqual(rungs[0].gates, [{ provider: "anthropic", id: "claude-opus-5-6" }]);
+    assert.deepEqual(resolveRungs(["anthropic"], undefined).map(r => r.id), ["claude-opus-5-5"]);
   });
 });
